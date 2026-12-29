@@ -448,13 +448,16 @@ Get-Process cais | Where-Object Id -ne $p.Id | ForEach-Object { "vigia: memoria 
 "tamanho do arquivo: $([math]::Round((Get-Item $Exe).Length / 1MB, 2)) MB"
 
 # versao nova deixada na pasta entra sozinha no lugar da antiga
-$pasta = Split-Path (Resolve-Path $Exe); Copy-Item $Exe "$pasta\Cais-novo.exe"; (Get-Item "$pasta\Cais-novo.exe").LastWriteTime = Get-Date
+# e uma janela de Arquivos de uma versao mais antiga ainda, aberta, nao atrapalha
+$pasta = Split-Path (Resolve-Path $Exe); Copy-Item $Exe "$pasta\Cais-velho.exe"; $janela = Start-Process "$pasta\Cais-velho.exe" "--arquivos" -PassThru; Start-Sleep 4
+Copy-Item $Exe "$pasta\Cais-novo.exe"; (Get-Item "$pasta\Cais-novo.exe").LastWriteTime = Get-Date
 Start-Sleep 14
-"troca de versao: a antiga saiu $($p.HasExited), sobrou arquivo novo $(Test-Path "$pasta\Cais-novo.exe"), sobrou o velho $(Test-Path "$pasta\Cais-velho.exe")"
+"troca de versao: a antiga saiu $($p.HasExited), sobrou arquivo novo $(Test-Path "$pasta\Cais-novo.exe"), velhos: $((Get-ChildItem "$pasta\Cais-velho*").Name)"
 $n = Get-Process cais -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne $p.Id } | Sort-Object StartTime | Select-Object -First 1
 if (-not $p.HasExited -or -not $n) { $falhas += "a versao nova nao entrou no lugar" } else { $p = $n }
 "ilha da versao nova: $([M]::IsWindowVisible([M]::FindWindow("CaisIlha", "Cais - ilha")))"; Start-Sleep 9
-"sobrou o velho, depois: $(Test-Path "$pasta\Cais-velho.exe")"
+"velhos depois, com a janela antiga aberta $(-not $janela.HasExited): $((Get-ChildItem "$pasta\Cais-velho*").Name)"
+if ($janela.HasExited) { $falhas += "a janela de Arquivos antiga nao ficou aberta para o teste" } else { Stop-Process -Id $janela.Id -Force }
 
 [F]::PostMessage([M]::FindWindow("CaisCentral", "Cais"), 0x10, 0, 0) | Out-Null
 if (-not $p.WaitForExit(5000)) { $falhas += "nao fechou quando pedi" }
