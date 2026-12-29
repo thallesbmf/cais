@@ -261,14 +261,14 @@ fn main() {
 /// sem precisar fechar nada à mão. Devolve `true` quando ela já foi aberta.
 fn trocar_versao() -> bool {
     let Ok(eu) = std::env::current_exe() else { return false };
-    let (nova, velha) = (eu.with_file_name("Cais-novo.exe"), eu.with_file_name("Cais-velho.exe"));
+    let nova = eu.with_file_name("Cais-novo.exe");
     let Ok(m) = std::fs::metadata(&nova) else { return false };
     let idade = m.modified().ok().and_then(|t| t.elapsed().ok()).unwrap_or_default();
     // ainda pode estar sendo copiada
     if idade < Duration::from_secs(3) || m.len() < 100_000 {
         return false;
     }
-    let _ = std::fs::remove_file(&velha);
+    let velha = nome_para_a_velha(&eu);
     if let Err(e) = std::fs::rename(&eu, &velha) {
         log!("versão nova: {e}");
         return false;
@@ -282,6 +282,23 @@ fn trocar_versao() -> bool {
         let _ = std::fs::rename(&velha, &eu);
     }
     abriu.is_ok()
+}
+
+/// Um nome livre para guardar a versão que está saindo. Uma janela de Arquivos aberta desde antes da
+/// última troca ainda segura o arquivo da versão dela, e esse não dá para apagar.
+fn nome_para_a_velha(eu: &std::path::Path) -> std::path::PathBuf {
+    apagar_velhas(eu);
+    let nomes = std::iter::once("Cais-velho.exe".to_string()).chain((2..).map(|n| format!("Cais-velho-{n}.exe")));
+    nomes.map(|n| eu.with_file_name(n)).find(|p| !p.exists()).unwrap()
+}
+
+/// Apaga as versões anteriores que ninguém mais usa.
+fn apagar_velhas(eu: &std::path::Path) {
+    for a in eu.parent().and_then(|p| std::fs::read_dir(p).ok()).into_iter().flatten().flatten() {
+        if a.file_name().to_string_lossy().starts_with("Cais-velho") {
+            let _ = std::fs::remove_file(a.path());
+        }
+    }
 }
 
 struct Cais {
@@ -1265,7 +1282,7 @@ impl Cais {
         if self.segundos == 9 {
             // a versão anterior, se esta acabou de entrar no lugar dela
             if let Ok(eu) = std::env::current_exe() {
-                let _ = std::fs::remove_file(eu.with_file_name("Cais-velho.exe"));
+                apagar_velhas(&eu);
             }
         }
         self.ilha.sujo |= self.est.atualizar_relogio();
