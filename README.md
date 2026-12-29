@@ -17,6 +17,7 @@ Uma ilha no alto da tela e uma dock embaixo, para o Windows 11. Feito em Rust, s
 - **Ponteiro do mouse** próprio, que balança no movimento, encolhe no clique e cresce quando você sacode. Parado, ele brinca: dança, pesca, solta pipa, dorme... são 32 números.
 - **Alt+Tab** próprio, com a miniatura viva de cada janela ou só os ícones.
 - **Volume de cada programa**: no painel de som, ou girando a roda do mouse em cima do ícone na dock.
+- **Notificações** saindo da própria ilha, com foto, texto e botão para copiar códigos. Um sininho guarda as que chegaram, com o *Não incomodar* do Windows junto.
 - **Número de mensagens** em cima dos ícones da dock (Discord, WhatsApp, Telegram...).
 - **Wi-Fi e Bluetooth** com listas próprias, e o aviso de volume na ilha.
 - **Bandeja**: os ícones dos programas (Discord, Steam...) ficam na setinha da ilha.
@@ -28,7 +29,7 @@ Clique com o botão direito na ilha para abrir os ajustes e para sair.
 
 Baixe o `Cais.exe` em [Releases](../../releases) e abra. O app ainda não tem assinatura digital, então o Windows pode mostrar um aviso azul: clique em **Mais informações** e depois em **Executar assim mesmo**.
 
-Os ajustes e o diário ficam em `%LOCALAPPDATA%\Cais`. O app não envia nada para a internet. Do teclado, ele só repara se a tecla Windows foi apertada sozinha, no Windows+E, no Alt+Tab e nas teclas de volume; as outras não são guardadas nem olhadas.
+Os ajustes e o diário ficam em `%LOCALAPPDATA%\Cais`. O app não envia nada para a internet. As notificações são lidas do próprio Windows, e o que elas dizem não é gravado em lugar nenhum. Do teclado, ele só repara se a tecla Windows foi apertada sozinha, no Windows+E, no Alt+Tab e nas teclas de volume; as outras não são guardadas nem olhadas.
 
 ## Como compilar
 

@@ -62,6 +62,8 @@ pub struct Canto {
     ate: Option<Instant>,
     /// Até quando deixar em paz: chegou uma ligação ou um alarme, que são do Windows.
     deixa: Option<Instant>,
+    /// A ilha já mostrou uma cujo aviso ainda nem apareceu: a ordem dos dois varia.
+    mostrada: Option<Instant>,
 }
 
 impl Canto {
@@ -98,7 +100,8 @@ impl Canto {
                 }
                 self.fora = false;
                 if esconder && self.deixa.is_none_or(|t| t < Instant::now()) {
-                    self.ate = Some(Instant::now() + PACIENCIA);
+                    let ja = self.mostrada.take().is_some_and(|t| t > Instant::now());
+                    self.ate = (!ja).then(|| Instant::now() + PACIENCIA);
                     self.tirar();
                 }
             }
@@ -147,12 +150,15 @@ impl Canto {
 
     /// A ilha mostrou a notificação: o aviso não volta mais.
     pub fn confirmar(&mut self) {
-        self.ate = None;
+        if self.ate.take().is_none() && !self.fora {
+            self.mostrada = Some(Instant::now() + PACIENCIA);
+        }
     }
 
     /// O próximo aviso, ou o que já está aí, fica com o Windows: os botões dele fazem falta.
     pub fn deixar(&mut self) {
         self.deixa = Some(Instant::now() + Duration::from_secs(5));
+        self.mostrada = None;
         self.devolver();
     }
 
