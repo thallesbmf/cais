@@ -106,6 +106,6 @@ pub fn tela_cheia(tela: RECT) -> bool {
         }
         // janela maximizada comum também cobre tudo, mas continua com barra de título
         let estilo = GetWindowLongW(h, GWL_STYLE) as u32;
-        estilo & WS_CAPTION.0 != WS_CAPTION.0
+        estilo & WS_CAPTION.0 != WS_CAPTION.0 && !IsZoomed(h).as_bool()
     }
 }

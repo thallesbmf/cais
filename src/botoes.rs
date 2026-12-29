@@ -158,6 +158,127 @@ fn varrer(h: HWND) -> std::result::Result<Achado, Achado> {
     Ok(if normal { Achado::Botoes(m) } else { Achado::Nada })
 }
 
+// ------------------------------------------------------------------ botões desenhados pelo programa
+
+/// Uma mancha de pixels diferentes do fundo: um sinal, uma letra.
+#[derive(Clone, Copy, Debug)]
+struct Mancha {
+    x0: i32,
+    y0: i32,
+    x1: i32,
+    y1: i32,
+}
+
+impl Mancha {
+    fn larg(&self) -> f32 {
+        (self.x1 - self.x0 + 1) as f32
+    }
+    fn alt(&self) -> f32 {
+        (self.y1 - self.y0 + 1) as f32
+    }
+    fn cx(&self) -> f32 {
+        (self.x0 + self.x1) as f32 / 2.0
+    }
+    fn cy(&self) -> f32 {
+        (self.y0 + self.y1) as f32 / 2.0
+    }
+}
+
+/// Alguns programas desenham os próprios botões, e o Windows não sabe onde eles ficam. Aqui eles
+/// são achados olhando: um traço, um quadrado e um "x", nessa ordem e à mesma distância um do
+/// outro. A imagem é o canto de cima à direita da janela.
+fn achar_desenhados(bgra: &[u8], w: i32, h: i32, e: f32) -> Option<Medida> {
+    let cor = |x: i32, y: i32| {
+        let i = ((y * w + x) * 4) as usize;
+        (bgra[i + 2] as u32) << 16 | (bgra[i + 1] as u32) << 8 | bgra[i] as u32
+    };
+    // o que se destaca do fundo da própria linha
+    let mut aceso = vec![false; (w * h) as usize];
+    for y in 0..h {
+        let mut c: Vec<u32> = (0..w).map(|x| cor(x, y)).collect();
+        c.sort_unstable_by_key(|p| (p >> 16) * 3 + (p >> 8 & 255) * 6 + (p & 255));
+        let fundo = c[c.len() / 2];
+        (0..w).for_each(|x| aceso[(y * w + x) as usize] = longe(cor(x, y), fundo) > 44);
+    }
+    let ve = |x: i32, y: i32| x >= 0 && y >= 0 && x < w && y < h && aceso[(y * w + x) as usize];
+    // junta os pixels vizinhos, até dois de distância, em manchas
+    let (mut visto, mut manchas) = (vec![false; aceso.len()], vec![]);
+    for i in 0..aceso.len() {
+        if !aceso[i] || visto[i] {
+            continue;
+        }
+        let (x, y) = (i as i32 % w, i as i32 / w);
+        let mut m = Mancha { x0: x, y0: y, x1: x, y1: y };
+        let mut pilha = vec![(x, y)];
+        visto[i] = true;
+        while let Some((x, y)) = pilha.pop() {
+            (m.x0, m.y0, m.x1, m.y1) = (m.x0.min(x), m.y0.min(y), m.x1.max(x), m.y1.max(y));
+            for (dx, dy) in (-2..=2).flat_map(|a| (-2..=2).map(move |b| (a, b))) {
+                let j = ((y + dy) * w + x + dx) as usize;
+                if ve(x + dx, y + dy) && !visto[j] {
+                    visto[j] = true;
+                    pilha.push((x + dx, y + dy));
+                }
+            }
+        }
+        manchas.push(m);
+    }
+    let sinal = |m: &Mancha| (6.5 * e..=19.0 * e).contains(&m.larg()) && m.alt() <= 19.0 * e && (5.0 * e..=36.0 * e).contains(&m.cy());
+    manchas.retain(sinal);
+    let xis = |m: &Mancha| {
+        let (cx, cy, r) = (m.cx().round() as i32, m.cy().round() as i32, (m.larg() * 0.16).round().max(1.0) as i32);
+        let perto = |x: i32, y: i32, r: i32| (-r..=r).any(|a| (-r..=r).any(|b| ve(x + a, y + b)));
+        let meio = perto(cx, cy, 1);
+        let pontas = [(m.x0, m.y0), (m.x1, m.y0), (m.x0, m.y1), (m.x1, m.y1)].iter().filter(|p| perto(p.0, p.1, r)).count();
+        // no meio de cada lado um "x" é vazio; uma letra ou um ícone cheio não
+        let lados = [(cx, m.y0), (cx, m.y1), (m.x0, cy), (m.x1, cy)].iter().filter(|p| perto(p.0, p.1, 0)).count();
+        meio && pontas >= 3 && lados <= 1 && (m.larg() - m.alt()).abs() <= 3.0 * e && m.larg() >= 7.0 * e
+    };
+    for a in manchas.iter().filter(|m| xis(m)) {
+        let sobra = w as f32 - a.cx();
+        if !(7.0 * e..=40.0 * e).contains(&sobra) {
+            continue;
+        }
+        let quadrado = |m: &&Mancha| (m.larg() - m.alt()).abs() <= 4.0 * e && m.alt() >= 6.5 * e && (m.cy() - a.cy()).abs() <= 3.5 * e;
+        for b in manchas.iter().filter(quadrado) {
+            let d = a.cx() - b.cx();
+            if !(18.0 * e..=62.0 * e).contains(&d) {
+                continue;
+            }
+            let traco = |m: &&Mancha| m.alt() <= 3.6 * e && (b.cx() - m.cx() - d).abs() <= 3.5 * e && (m.cy() - a.cy()).abs() <= 8.0 * e;
+            let Some(c) = manchas.iter().find(traco) else { continue };
+            let meio = (d / 2.0).min(23.0 * e);
+            return Some(Medida {
+                esquerda: (w as f32 - c.cx() + meio).round() as i32,
+                direita: (sobra - meio).max(0.0).round() as i32,
+                alto: ((a.cy() * 2.0).round() as i32 + 1).max(a.y1 + 3),
+                minimiza: true,
+                maximiza: true,
+            });
+        }
+    }
+    None
+}
+
+/// Tamanho do canto que é olhado, em pontos.
+const CANTO: (f32, f32) = (230.0, 46.0);
+
+fn canto(r: &RECT, e: f32) -> RECT {
+    RECT { left: r.right - (CANTO.0 * e) as i32, top: r.top, right: r.right, bottom: r.top + (CANTO.1 * e) as i32 }
+}
+
+fn copiar_da_tela(r: &RECT) -> Option<Tela> {
+    let t = Tela::nova(r.right - r.left, r.bottom - r.top)?;
+    unsafe {
+        let dc = GetDC(None);
+        let ok = BitBlt(t.dc, 0, 0, r.right - r.left, r.bottom - r.top, Some(dc), r.left, r.top, SRCCOPY);
+        ReleaseDC(None, dc);
+        ok.ok()?;
+        let _ = GdiFlush();
+    }
+    Some(t)
+}
+
 struct Um {
     dona: HWND,
     cam: Camada,
@@ -194,6 +315,9 @@ struct Ficha {
     /// Programas que demoram para montar a barra de título ganham mais algumas chances.
     chances: u8,
     de_novo: Option<Instant>,
+    /// Quando procurar botões desenhados pelo próprio programa, e quantas vezes ainda.
+    procurar: Option<(Instant, u8)>,
+    desenhados: bool,
 }
 
 /// O mouse desceu no espaço vazio ao lado das bolinhas: dali a janela é arrastada.
@@ -267,7 +391,7 @@ fn a_vista() -> Vec<Vista> {
             let (estilo, ex) = (GetWindowLongW(h, GWL_STYLE) as u32, GetWindowLongW(h, GWL_EXSTYLE) as u32);
             let do_sistema = matches!(c.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "Windows.UI.Core.CoreWindow" | "XamlExplorerHostIslandWindow");
             // sem barra de título e do tamanho da tela: jogo ou vídeo em tela cheia
-            let cheia = estilo & WS_CAPTION.0 != WS_CAPTION.0 && do_tamanho_da_tela(h, &r);
+            let cheia = estilo & WS_CAPTION.0 != WS_CAPTION.0 && !IsZoomed(h).as_bool() && do_tamanho_da_tela(h, &r);
             // alguns programas tiram o menu do sistema mas continuam com botões de verdade
             let tem_barra = estilo & WS_SYSMENU.0 != 0 || estilo & WS_CAPTION.0 == WS_CAPTION.0;
             let grande = r.right - r.left >= 100 && r.bottom - r.top >= 40;
@@ -362,10 +486,11 @@ impl Botoes {
         let Some(f) = self.fichas.get_mut(&h) else { return };
         f.pedida = false;
         match a {
-            Achado::Botoes(m) => (f.medida, f.chances) = (Some(m), 0),
+            Achado::Botoes(m) => (f.medida, f.chances, f.procurar, f.desenhados) = (Some(m), 0, None, false),
             Achado::Nada | Achado::Ocupada => {
                 if a == Achado::Nada {
                     f.medida = None;
+                    f.procurar = Some((daqui(260), 7));
                 }
                 if f.chances > 0 {
                     f.chances -= 1;
@@ -390,15 +515,29 @@ impl Botoes {
             let borda = unsafe { GetWindowLongW(v.h, GWL_STYLE) } as u32 & (WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX).0;
             // a largura só importa para janelas estreitas, em que os botões podem se rearrumar
             let quando = ((v.r.right - v.r.left).min(420), maximizada, dpi, borda);
-            let nova = Ficha { quando: Default::default(), medida: None, pedida: false, chances: 3, de_novo: None };
+            let nova = Ficha { quando: Default::default(), medida: None, pedida: false, chances: 3, de_novo: None, procurar: None, desenhados: false };
             let f = self.fichas.entry(v.h.0 as isize).or_insert(nova);
-            let vez = f.de_novo.is_some_and(|t| agora >= t) || (trocou && v.h == frente);
+            let vez = f.de_novo.is_some_and(|t| agora >= t) || (trocou && v.h == frente && !f.desenhados);
             if (f.quando != quando || vez) && !f.pedida && arrasto.is_none() {
                 if f.quando != quando {
                     f.chances = f.chances.max(1);
                 }
-                (f.quando, f.pedida, f.de_novo) = (quando, true, None);
+                (f.quando, f.pedida, f.de_novo, f.desenhados) = (quando, true, None, false);
                 let _ = serv.trabalho.send(Tarefa::Botoes(v.h.0 as isize));
+            }
+            if trocou && v.h == frente && f.medida.is_none() && f.procurar.is_none() && !f.pedida {
+                f.procurar = Some((daqui(300), 3));
+            }
+            if let Some((_, vezes)) = f.procurar.filter(|p| agora >= p.0 && v.h == frente && f.medida.is_none() && arrasto.is_none()) {
+                let c = canto(&v.r, dpi as f32 / 96.0);
+                let m = crate::janela::mouse();
+                let livre = !vistas[..n].iter().any(|o| cruza(&o.r, &c)) && !cruza(&c, &RECT { left: m.0, top: m.1, right: m.0 + 1, bottom: m.1 + 1 });
+                if livre {
+                    f.medida = copiar_da_tela(&c).and_then(|mut t| achar_desenhados(t.bytes(), c.right - c.left, c.bottom - c.top, dpi as f32 / 96.0));
+                    f.desenhados = f.medida.is_some();
+                    f.procurar = (vezes > 1 && f.medida.is_none()).then(|| (daqui(1300), vezes - 1));
+                    crate::registro::detalhar(|| format!("botões desenhados em {:?}: {:?}", classe(v.h), f.medida));
+                }
             }
             let Some(m) = f.medida else {
                 self.lista.retain(|u| u.dona != v.h);
@@ -687,15 +826,7 @@ fn amostra(u: &Um) -> Option<Vec<u32>> {
     if !u.faixa_livre || larg <= 0 || h <= 0 || h > 400 {
         return None;
     }
-    let mut t = Tela::nova(larg, h)?;
-    unsafe {
-        let dc = GetDC(None);
-        let ok = BitBlt(t.dc, 0, 0, larg, h, Some(dc), f.left, f.top, SRCCOPY);
-        ReleaseDC(None, dc);
-        ok.ok()?;
-        let _ = GdiFlush();
-    }
-    cor_da_barra(t.bytes(), larg as usize)
+    cor_da_barra(copiar_da_tela(&f)?.bytes(), larg as usize)
 }
 
 /// A cor de cada linha de um pedaço de barra de título, ou nada se aquilo não parece uma: uma
@@ -846,6 +977,49 @@ mod testes {
 
     fn pedaco(larg: usize, alt: usize, f: impl Fn(usize, usize) -> u32) -> Vec<u8> {
         (0..alt).flat_map(|y| (0..larg).map(move |x| (x, y))).flat_map(|(x, y)| f(x, y).to_le_bytes()).collect()
+    }
+
+    /// Um canto de janela com os três sinais desenhados à distância `d`.
+    fn canto_falso(d: i32, sobra: i32, meio: i32, fundo: u32, tinta: u32) -> Vec<u8> {
+        let (w, h) = (CANTO.0 as i32, CANTO.1 as i32);
+        let (xa, xb, xc) = (w - sobra, w - sobra - d, w - sobra - 2 * d);
+        pedaco(w as usize, h as usize, |x, y| {
+            let (x, y) = (x as i32, y as i32);
+            let xis = (x - xa).abs() <= 5 && (y - meio).abs() <= 5 && ((x - xa) - (y - meio)).abs().min(((x - xa) + (y - meio)).abs()) == 0;
+            let (bx, by) = ((x - xb).abs(), (y - meio).abs());
+            let quadrado = bx <= 5 && by <= 5 && (bx == 5 || by == 5);
+            let traco = (x - xc).abs() <= 5 && y == meio;
+            // um nome ao lado, e o conteúdo da página embaixo
+            let nome = (xc - 90..xc - 40).contains(&x) && (y - meio).abs() <= 4 && x % 4 != 0;
+            let pagina = y > 40 && x % 7 < 3;
+            if xis || quadrado || traco || nome || pagina { tinta } else { fundo }
+        })
+    }
+
+    #[test]
+    fn acha_botoes_desenhados() {
+        for (d, sobra, meio) in [(34, 17, 17), (46, 23, 16), (32, 16, 16), (28, 18, 14)] {
+            for (fundo, tinta) in [(0x141014, 0xFFFFFF), (0xF4F4F4, 0x202020), (0x171D25, 0x8B95A0)] {
+                let m = achar_desenhados(&canto_falso(d, sobra, meio, fundo, tinta), CANTO.0 as i32, CANTO.1 as i32, 1.0);
+                let m = m.unwrap_or_else(|| panic!("distância {d}"));
+                assert!((m.esquerda - (sobra + 2 * d + d / 2)).abs() <= 1 && m.alto > meio + 5, "{m:?}");
+            }
+        }
+        // sem os três sinais não há o que cobrir
+        let so_texto = pedaco(CANTO.0 as usize, CANTO.1 as usize, |x, y| if y > 10 && y < 22 && x % 5 < 2 { 0xFFFFFF } else { 0 });
+        assert_eq!(achar_desenhados(&so_texto, CANTO.0 as i32, CANTO.1 as i32, 1.0), None);
+        assert_eq!(achar_desenhados(&vec![30; (CANTO.0 * CANTO.1) as usize * 4], CANTO.0 as i32, CANTO.1 as i32, 1.0), None);
+    }
+
+    /// Com `CAIS_CANTOS`, confere fotos de verdade: arquivos com largura, altura e os pixels.
+    #[test]
+    fn cantos_de_verdade() {
+        let Some(p) = std::env::var_os("CAIS_CANTOS") else { return };
+        for a in std::fs::read_dir(p).unwrap().flatten() {
+            let b = std::fs::read(a.path()).unwrap();
+            let n = |i: usize| i32::from_le_bytes(b[i..i + 4].try_into().unwrap());
+            println!("{:?}: {:?}", a.file_name(), achar_desenhados(&b[8..], n(0), n(4), 1.0));
+        }
     }
 
     #[test]
