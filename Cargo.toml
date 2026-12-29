@@ -1,8 +1,8 @@
 [package]
 name = "cais"
-version = "0.8.3"
+version = "0.9.0"
 edition = "2021"
-rust-version = "1.82"
+rust-version = "1.95"
 description = "Ilha e dock para o Windows 11, leves, em Rust"
 publish = false
 
@@ -49,14 +49,17 @@ features = [
     "Win32_Media_KernelStreaming",
     "Win32_NetworkManagement_Ndis",
     "Win32_NetworkManagement_WiFi",
+    "Win32_Networking_WinHttp",
     "Win32_Security",
     "Win32_Security_Authentication_Identity",
+    "Win32_Security_Cryptography",
     "Win32_Storage_EnhancedStorage",
     "Win32_Storage_FileSystem",
     "Win32_Storage_Packaging_Appx",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_DataExchange",
+    "Win32_System_Diagnostics_Debug",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_IO",
     "Win32_System_LibraryLoader",
@@ -101,3 +104,5 @@ inherits = "release"
 lto = false
 codegen-units = 16
 opt-level = 2
+# os testes precisam, e assim eles e o app dividem as mesmas dependências
+panic = "unwind"

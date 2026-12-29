@@ -234,3 +234,13 @@ pub fn definir_inicio(sim: bool) {
         }
     }
 }
+
+/// Há quanto tempo ninguém mexe no mouse nem no teclado.
+pub fn sem_mexer() -> std::time::Duration {
+    use windows::Win32::UI::Input::KeyboardAndMouse::*;
+    let mut i = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+    unsafe {
+        let _ = GetLastInputInfo(&mut i);
+        std::time::Duration::from_millis(windows::Win32::System::SystemInformation::GetTickCount().wrapping_sub(i.dwTime) as u64)
+    }
+}

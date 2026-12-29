@@ -1,4 +1,5 @@
 //! A ilha: uma pílula preta no alto da tela que cresce e vira painel.
+pub mod assistente;
 mod notas;
 mod redes;
 mod som;
@@ -31,7 +32,7 @@ const CINZA: f32 = 0.56;
 const VERMELHO: u32 = 0xFF453A;
 const MARGEM: f32 = 44.0;
 /// Chaves de ligar e desligar nos ajustes.
-const CHAVES: usize = 30;
+const CHAVES: usize = 34;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Painel {
@@ -41,6 +42,7 @@ pub enum Painel {
     Som,
     Bandeja,
     Notas,
+    Assistente,
     Wifi,
     Bluetooth,
     Ajustes,
@@ -55,6 +57,7 @@ pub enum Aba {
     Mouse,
     Notas,
     Widgets,
+    Ia,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -62,6 +65,11 @@ pub enum Ajuste {
     Aba(Aba),
     Recolher,
     Grudada,
+    Ia,
+    Faro,
+    FaroGracas,
+    FaroAbaixa,
+    FaroTam,
     Data,
     Segundos,
     Barrinhas,
@@ -149,6 +157,16 @@ pub enum A {
     NotaTirar(usize),
     NotasLimpar,
     NotasQuieto,
+    IaEnviar,
+    IaParar,
+    IaNova,
+    IaSim,
+    IaNao,
+    IaCopiar(usize),
+    IaSugestao(usize),
+    IaChaveColar,
+    IaChaveCriar,
+    IaChaveApagar,
     Ajuste(Ajuste),
     Sair,
 }
@@ -159,15 +177,16 @@ enum Item {
     Rede,
     Volume,
     Relogio,
+    Ia,
     Sino,
     Bateria,
     Musica,
     Bandeja,
 }
 
-const ITENS: usize = 8;
+const ITENS: usize = 9;
 const ORDEM: [Item; ITENS] =
-    [Item::Controle, Item::Rede, Item::Volume, Item::Relogio, Item::Sino, Item::Bateria, Item::Musica, Item::Bandeja];
+    [Item::Controle, Item::Rede, Item::Volume, Item::Relogio, Item::Ia, Item::Sino, Item::Bateria, Item::Musica, Item::Bandeja];
 /// Ícones por linha no painel da bandeja.
 const COLUNAS: usize = 6;
 /// Segundos que o ponteiro pode esperar antes de começar a brincar.
@@ -207,11 +226,14 @@ pub struct Ilha {
     mesa: som::Mesa,
     mural: notas::Mural,
     pub redes: Redes,
+    pub ia: assistente::Conversa,
     chaves: [Suave; CHAVES],
     /// Aba aberta nos ajustes.
     pub aba: Aba,
     tempo_arrasto: Option<f32>,
     aberta_em: Instant,
+    /// Há uma chave da API guardada.
+    tem_chave: bool,
     primeira: bool,
     pub sujo: bool,
     /// Só as barrinhas da música mudaram: basta redesenhar o cantinho delas.
@@ -282,10 +304,12 @@ impl Ilha {
             mesa: Default::default(),
             mural: Default::default(),
             redes: Redes::default(),
+            ia: Default::default(),
             chaves: [Suave::nova(0.0, 18.0); CHAVES],
             aba: Aba::Ilha,
             tempo_arrasto: None,
             aberta_em: Instant::now(),
+            tem_chave: false,
             primeira: true,
             sujo: true,
             retoque: false,
@@ -318,6 +342,13 @@ impl Ilha {
                 30.0 + t + if est.cfg.barrinhas { 22.0 } else { 0.0 }
             }
             Item::Musica => 0.0,
+            Item::Ia => {
+                if est.cfg.ia {
+                    28.0
+                } else {
+                    0.0
+                }
+            }
             Item::Sino if est.cfg.notas && !est.notas.is_empty() => 28.0,
             Item::Sino => 0.0,
             Item::Bandeja if est.cfg.bandeja && est.bandeja.iter().any(|i| !i.oculto) => 26.0,
@@ -347,8 +378,9 @@ impl Ilha {
             Painel::Bluetooth => (340.0, self.redes.altura_bluetooth(est)),
             Painel::Som => (340.0, self.altura_som()),
             Painel::Notas => (380.0, self.altura_notas(est)),
+            Painel::Assistente => (assistente::LARG, self.ia.altura(est)),
             Painel::Ajustes => (
-                392.0,
+                448.0,
                 match self.aba {
                     Aba::Ilha => 658.0,
                     Aba::Dock => 660.0,
@@ -356,6 +388,8 @@ impl Ilha {
                     Aba::Mouse => 588.0,
                     Aba::Notas => 384.0,
                     Aba::Widgets => 502.0,
+                    Aba::Ia if est.cfg.faro => 544.0,
+                    Aba::Ia => 420.0,
                 },
             ),
         }
@@ -499,6 +533,10 @@ impl Ilha {
             c.widgets[2].ligado,
             c.widgets[3].ligado,
             c.grudada,
+            c.ia,
+            c.faro,
+            c.faro_gracas,
+            c.faro_abaixa,
         ]
     }
 
@@ -513,6 +551,7 @@ impl Ilha {
                 || self.titulo_ate.is_some()
                 || self.redes.esperando()
                 || self.quer_teclado()
+                || (self.painel == Some(Painel::Assistente) && self.ia.viva())
                 || (est.cfg.barrinhas && self.linha.alvo < 0.5 && (est.midia.tocando || self.barras[0] > 0.17)))
     }
 
@@ -526,6 +565,7 @@ impl Ilha {
             }
         }
         self.batida_da_nota(agora);
+        self.ia.batida();
         if self.confirma.is_some_and(|(_, t)| t <= agora) {
             self.confirma = None;
             self.sujo = true;
@@ -561,19 +601,31 @@ impl Ilha {
 
     /// Há um campo de texto na tela esperando digitação.
     pub fn quer_teclado(&self) -> bool {
-        self.painel == Some(Painel::Wifi) && self.redes.quer_teclado()
+        self.painel == Some(Painel::Wifi) && self.redes.quer_teclado() || self.escreve_ao_faro()
+    }
+
+    fn escreve_ao_faro(&self) -> bool {
+        self.painel == Some(Painel::Assistente) && self.tem_chave
     }
 
     pub fn letra(&mut self, c: char) {
         if self.quer_teclado() {
-            self.redes.letra(c);
+            match self.escreve_ao_faro() {
+                true => self.letra_ia(c),
+                false => self.redes.letra(c),
+            }
             self.aberta_em = Instant::now();
             self.sujo = true;
         }
     }
 
-    pub fn tecla(&mut self, k: VIRTUAL_KEY, serv: &Servicos) {
-        if self.quer_teclado() && self.redes.tecla(k, serv) {
+    pub fn tecla(&mut self, k: VIRTUAL_KEY, est: &mut Estado, serv: &Servicos) {
+        if self.escreve_ao_faro() {
+            self.aberta_em = Instant::now();
+            if self.tecla_ia(k, est, serv) {
+                self.fechar();
+            }
+        } else if self.quer_teclado() && self.redes.tecla(k, serv) {
             self.fechar();
         }
         self.sujo = true;
@@ -681,6 +733,8 @@ impl Ilha {
             self.sujo = true;
         } else if self.painel == Some(Painel::Notas) {
             self.rolar_notas(passos, est);
+        } else if self.painel == Some(Painel::Assistente) {
+            self.rolar_ia(passos);
         } else if self.painel != Some(Painel::Som) || !self.roda_som(passos, serv) {
             self.mudar_volume(passos, est, serv);
         }
@@ -731,12 +785,13 @@ impl Ilha {
             A::Ajuste(Ajuste::CursorTam) => est.cfg.cursor_tam = ((0.8 + v * 1.6) * 20.0).round() / 20.0,
             A::Ajuste(Ajuste::CursorBalanco) => est.cfg.cursor_balanco = (v * 1.6 * 20.0).round() / 20.0,
             A::Ajuste(Ajuste::CursorEspera) => est.cfg.cursor_espera = ESPERAS[(v * (ESPERAS.len() - 1) as f32).round() as usize],
+            A::Ajuste(Ajuste::FaroTam) => est.cfg.faro_tam = ((0.7 + v) * 20.0).round() / 20.0,
             A::Ajuste(Ajuste::WidgetsTam) => est.cfg.widgets_tam = ((0.8 + v * 0.8) * 20.0).round() / 20.0,
             A::Ajuste(Ajuste::NotasTempo) => est.cfg.notas_tempo = (3.0 + v * 12.0).round(),
             A::Ajuste(Ajuste::DockZoom) => est.cfg.dock_zoom = ((1.0 + v) * 20.0).round() / 20.0,
             _ => {}
         }
-        est.dock_mudou |= matches!(z.acao, A::Ajuste(Ajuste::DockTam | Ajuste::DockZoom | Ajuste::BotoesTam | Ajuste::CursorTam | Ajuste::CursorBalanco | Ajuste::CursorEspera | Ajuste::WidgetsTam));
+        est.dock_mudou |= matches!(z.acao, A::Ajuste(Ajuste::DockTam | Ajuste::DockZoom | Ajuste::BotoesTam | Ajuste::CursorTam | Ajuste::CursorBalanco | Ajuste::CursorEspera | Ajuste::WidgetsTam | Ajuste::FaroTam));
     }
 
     /// Ações sem volta pedem um segundo clique.
@@ -841,6 +896,16 @@ impl Ilha {
             }
             A::MudoDe(i) => self.calar_programa(i, serv),
             A::NotaAbrir | A::NotaFechar | A::NotaCodigo | A::NotaDaLista(_) | A::NotaTirar(_) | A::NotasLimpar | A::NotasQuieto => self.agir_nota(a, est, serv),
+            A::IaEnviar
+            | A::IaParar
+            | A::IaNova
+            | A::IaSim
+            | A::IaNao
+            | A::IaCopiar(_)
+            | A::IaSugestao(_)
+            | A::IaChaveColar
+            | A::IaChaveCriar
+            | A::IaChaveApagar => self.agir_ia(a, est, serv),
             A::Saida(i) => {
                 if let Some(s) = self.saidas.get(i) {
                     serv.audio.usar(&s.id);
@@ -879,7 +944,7 @@ impl Ilha {
                     Ajuste::TrocaIcones(s) => est.cfg.troca_icones = s,
                     Ajuste::Notas => est.cfg.notas ^= true,
                     Ajuste::NotasTexto => est.cfg.notas_texto ^= true,
-                    Ajuste::NotasTempo | Ajuste::WidgetsTam => {}
+                    Ajuste::NotasTempo | Ajuste::WidgetsTam | Ajuste::FaroTam => {}
                     Ajuste::Widget(q) => est.cfg.widgets[q as usize].ligado ^= true,
                     Ajuste::BateriaMedio(m) => est.cfg.bateria_medio = m,
                     Ajuste::NotasQuieto => self.agir_nota(A::NotasQuieto, est, serv),
@@ -888,6 +953,10 @@ impl Ilha {
                     Ajuste::DockTam | Ajuste::DockZoom => {}
                     Ajuste::Recolher => est.cfg.recolher ^= true,
                     Ajuste::Grudada => est.cfg.grudada ^= true,
+                    Ajuste::Ia => est.cfg.ia ^= true,
+                    Ajuste::Faro => est.cfg.faro ^= true,
+                    Ajuste::FaroGracas => est.cfg.faro_gracas ^= true,
+                    Ajuste::FaroAbaixa => est.cfg.faro_abaixa ^= true,
                     Ajuste::Data => est.cfg.data ^= true,
                     Ajuste::Segundos => est.cfg.segundos ^= true,
                     Ajuste::Barrinhas => est.cfg.barrinhas ^= true,
@@ -918,6 +987,7 @@ impl Ilha {
             self.retocar(est, tipos);
             return false;
         }
+        self.tem_chave = est.ia_chave.is_some();
         self.e = mon.escala * est.cfg.tamanho;
         let e = self.e;
         let mut mexe = false;
@@ -944,6 +1014,7 @@ impl Ilha {
             self.coberta && est.cfg.recolher && self.mouse.is_none() && self.painel.is_none() && self.aviso_ate.is_none() && !self.mural.na_tela();
         self.linha.ir(if quer_linha { 1.0 } else { 0.0 });
         self.aviso.ir(if self.aviso_ate.is_some() { 1.0 } else { 0.0 });
+        self.ia.medir(tipos);
         let (pw, ph) = self.tamanho_painel(est);
         self.pw.ir(pw);
         self.ph.ir(ph);
@@ -952,7 +1023,7 @@ impl Ilha {
             mexe |= self.chaves[i].passo(dt);
         }
         mexe |= self.linha.passo(dt) | self.aberto.passo(dt) | self.pw.passo(dt) | self.ph.passo(dt);
-        mexe |= self.aviso.passo(dt) | self.troca.passo(dt) | self.redes.passo(dt) | self.mesa.passo(dt) | self.mural.passo(dt);
+        mexe |= self.aviso.passo(dt) | self.troca.passo(dt) | self.redes.passo(dt) | self.mesa.passo(dt) | self.ia.passo(dt) | self.mural.passo(dt);
         let pisca = self.aberta_em.elapsed().as_millis() % 1060 < 560;
         let recortar = mexe;
 
@@ -1062,6 +1133,7 @@ impl Ilha {
                     Painel::Bluetooth => self.bluetooth(&mut ui, est),
                     Painel::Bandeja => self.bandeja(&mut ui, est),
                     Painel::Notas => self.lista_de_notas(&mut ui, est),
+                    Painel::Assistente => self.ia.desenhar(&mut ui, est, (self.pw.alvo, self.ph.alvo), Some(pisca), self.aberta_em.elapsed().as_secs_f32()),
                     Painel::Ajustes => self.ajustes(&mut ui, est),
                 }
             }
@@ -1159,6 +1231,11 @@ impl Ilha {
                         ui.circulo(cx + 5.5, cy - 5.5, 4.6, cor(0x000000, 1.0));
                         ui.circulo(cx + 5.5, cy - 5.5, 3.2, cor(VERMELHO, 1.0));
                     }
+                }
+                Item::Ia => {
+                    ui.zona(r, A::Abrir(Painel::Assistente));
+                    let viva = self.ia.ocupado;
+                    ui.icone(Ico::Faisca, cx, cy, 16.0, if viva { cor(est.acento, 1.0) } else { branco(0.92) });
                 }
                 Item::Bandeja => {
                     ui.zona(r, A::Abrir(Painel::Bandeja));
@@ -1420,8 +1497,18 @@ impl Ilha {
         let (w, c) = (self.pw.alvo, &est.cfg);
         ui.texto("Ajustes", 22.0, 32.0, 18.0, FORTE, branco(1.0), 200.0);
         ui.texto_dir(concat!("Cais ", env!("CARGO_PKG_VERSION")), w - 22.0, 33.0, 12.0, NORMAL, branco(0.38), 160.0);
-        self.escolha(ui, 54.0, &[(Aba::Ilha, "Ilha"), (Aba::Dock, "Dock"), (Aba::Janelas, "Janelas"), (Aba::Mouse, "Mouse"), (Aba::Notas, "Avisos"), (Aba::Widgets, "Widgets")].map(|(a, n)| (Ajuste::Aba(a), n, self.aba == a)));
+        self.escolha(ui, 54.0, &[(Aba::Ilha, "Ilha"), (Aba::Dock, "Dock"), (Aba::Janelas, "Janelas"), (Aba::Mouse, "Mouse"), (Aba::Notas, "Avisos"), (Aba::Widgets, "Widgets"), (Aba::Ia, "IA")].map(|(a, n)| (Ajuste::Aba(a), n, self.aba == a)));
         let linhas: &[(usize, Ajuste, &str, &str)] = match self.aba {
+            Aba::Ia if c.faro => &[
+                (30, Ajuste::Ia, "Assistente", "Ctrl+Shift+Espaço abre de qualquer lugar"),
+                (31, Ajuste::Faro, "Faro na tela", "Clique nele para conversar; arraste para onde quiser"),
+                (32, Ajuste::FaroGracas, "Fazer graça de vez em quando", ""),
+                (33, Ajuste::FaroAbaixa, "Só espiar quando uma janela cobre ele", ""),
+            ],
+            Aba::Ia => &[
+                (30, Ajuste::Ia, "Assistente", "Ctrl+Shift+Espaço abre de qualquer lugar"),
+                (31, Ajuste::Faro, "Faro na tela", "Um farolzinho que conversa e ajuda"),
+            ],
             Aba::Widgets => &[
                 (25, Ajuste::Widget(Qual::Bateria), "Bateria", "Notebook, fones, mouse, controle, iPhone..."),
                 (26, Ajuste::Widget(Qual::Relogio), "Relógio", ""),
@@ -1517,6 +1604,23 @@ impl Ilha {
             };
             ui.texto(&t, 22.0, y + 110.0, 12.0, NORMAL, branco(0.48), w - 44.0);
             ui.texto("Arraste cada um para onde quiser; um encaixa no outro", 22.0, y + 128.0, 12.0, NORMAL, branco(0.48), w - 44.0);
+        } else if self.aba == Aba::Ia {
+            let y = if c.faro {
+                self.deslizante(ui, y - 6.0, "Tamanho", c.faro_tam - 0.7, &porcento(c.faro_tam), Ajuste::FaroTam);
+                y + 38.0
+            } else {
+                y
+            };
+            ui.texto("Chave da API da Anthropic", 22.0, y, 13.5, MEDIO, branco(0.96), 240.0);
+            let t = match &est.ia_chave {
+                Some(f) => format!("Guardada neste PC, criptografada. Termina em {f}"),
+                None => "Ainda não há uma chave guardada".into(),
+            };
+            ui.texto(&t, 22.0, y + 20.0, 12.0, NORMAL, branco(0.48), w - 44.0);
+            self.ia.chave(ui, est, y + 38.0, w);
+            for (i, t) in ["Suas perguntas vão para a Anthropic, com a hora, a música e as baterias,", "e gastam o crédito da sua conta. Fora isso, o Cais não usa a internet."].iter().enumerate() {
+                ui.texto(t, 22.0, y + 106.0 + 17.0 * i as f32, 12.0, NORMAL, branco(0.48), w - 44.0);
+            }
         } else if self.aba == Aba::Dock {
             ui.texto("Esconder a dock", 22.0, y, 13.5, MEDIO, branco(0.96), 200.0);
             let m = |e: Esconder| (Ajuste::DockModo(e), c.dock_modo == e);

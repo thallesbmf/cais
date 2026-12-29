@@ -47,13 +47,13 @@ fn parte(t: f32, a: f32, b: f32) -> f32 {
 }
 
 /// Um pulo: 0 nas pontas do trecho, 1 no meio.
-fn arco(t: f32, a: f32, b: f32) -> f32 {
+pub fn arco(t: f32, a: f32, b: f32) -> f32 {
     let u = parte(t, a, b);
     4.0 * u * (1.0 - u)
 }
 
 /// Liga em `a`, desliga em `b`; `r` é o tempo de ligar e de desligar.
-fn faixa(t: f32, a: f32, b: f32, r: f32) -> f32 {
+pub fn faixa(t: f32, a: f32, b: f32, r: f32) -> f32 {
     entre(t, a, a + r) * (1.0 - entre(t, b, b + r))
 }
 
@@ -66,7 +66,7 @@ fn treme(t: f32, a: f32, f: f32, para: f32) -> f32 {
 }
 
 /// Um número de 0 a 1 que parece ao acaso, sempre o mesmo para o mesmo `n`.
-fn acaso(n: u32) -> f32 {
+pub fn acaso(n: u32) -> f32 {
     let mut x = n.wrapping_mul(0x9E37_79B9) ^ 0x5BD1_E995;
     x = (x ^ (x >> 15)).wrapping_mul(0x85EB_CA6B);
     x = (x ^ (x >> 13)).wrapping_mul(0xC2B2_AE35);

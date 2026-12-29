@@ -57,6 +57,34 @@ pub struct Nota {
 }
 
 impl Nota {
+    pub fn e_nossa(&self) -> bool {
+        self.id == -1
+    }
+
+    /// Uma nota do próprio Cais.
+    pub fn nossa(titulo: &str, texto: &str) -> Nota {
+        Nota {
+            id: -1,
+            app: String::new(),
+            nome: "Cais".into(),
+            icone: None,
+            foto: None,
+            redonda: false,
+            titulo: titulo.into(),
+            texto: texto.into(),
+            origem: String::new(),
+            quando: agora(),
+            urgente: false,
+            calado: false,
+            lida: false,
+            linhas: None,
+            abrir: String::new(),
+            por_link: false,
+            etiqueta: String::new(),
+            grupo: String::new(),
+        }
+    }
+
     /// O código de uso único que a mensagem traz, se traz um.
     pub fn codigo(&self) -> Option<String> {
         achar_codigo(&format!("{} {}", self.titulo, self.texto))

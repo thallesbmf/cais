@@ -334,10 +334,11 @@ impl Camada {
         }
     }
 
-    /// Pede ou devolve o teclado. Fora desses momentos a janela nunca rouba o foco.
-    pub fn focar(&mut self, sim: bool) {
+    /// Pede ou devolve o teclado. Fora desses momentos a janela nunca rouba o foco. Devolve `true` se
+    /// mudou algo.
+    pub fn focar(&mut self, sim: bool) -> bool {
         if sim == self.antes.is_some() {
-            return;
+            return false;
         }
         unsafe {
             let ex = GetWindowLongW(self.h, GWL_EXSTYLE) as u32;
@@ -359,6 +360,7 @@ impl Camada {
                 }
             }
         }
+        true
     }
 
     /// Os cliques passam direto para o que estiver embaixo.

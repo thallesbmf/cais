@@ -59,6 +59,8 @@ pub enum Nova {
     Quieto,
     /// A bateria de cada aparelho por perto.
     Baterias(Vec<crate::baterias::Carga>),
+    /// Mais um pedaço da conversa com o assistente.
+    Claude(crate::claude::Passo),
 }
 
 #[derive(Clone)]

@@ -283,16 +283,6 @@ fn tela_cheia() -> bool {
     matches!(unsafe { SHQueryUserNotificationState() }, Ok(QUNS_BUSY | QUNS_RUNNING_D3D_FULL_SCREEN | QUNS_PRESENTATION_MODE))
 }
 
-/// Há quanto tempo ninguém mexe no mouse nem no teclado.
-fn sem_mexer() -> Duration {
-    use windows::Win32::UI::Input::KeyboardAndMouse::*;
-    let mut i = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
-    unsafe {
-        let _ = GetLastInputInfo(&mut i);
-        Duration::from_millis(windows::Win32::System::SystemInformation::GetTickCount().wrapping_sub(i.dwTime) as u64)
-    }
-}
-
 // ------------------------------------------------------------------ perguntar direto por Bluetooth
 
 fn curto(n: u32) -> GUID {
@@ -448,10 +438,10 @@ impl Vigia {
             return None;
         };
         // parado, na base, dá para perguntar mais: é quando ele começa e termina de carregar
-        let parado = sem_mexer() > Duration::from_secs(40) && Instant::now() + VOLTA * 4 >= self.mouse_em;
+        let parado = crate::sistema::sem_mexer() > Duration::from_secs(40) && Instant::now() + VOLTA * 4 >= self.mouse_em;
         if (Instant::now() >= self.mouse_em || parado) && !tela_cheia() {
             for _ in 0..12 {
-                if sem_mexer() > Duration::from_millis(600) {
+                if crate::sistema::sem_mexer() > Duration::from_millis(600) {
                     break;
                 }
                 std::thread::sleep(Duration::from_millis(300));

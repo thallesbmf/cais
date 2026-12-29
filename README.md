@@ -19,6 +19,7 @@ Uma ilha no alto da tela e uma dock embaixo, para o Windows 11. Feito em Rust, s
 - **Volume de cada programa**: no painel de som, ou girando a roda do mouse em cima do ícone na dock.
 - **Notificações** saindo da própria ilha, com foto, texto e botão para copiar códigos. Um sininho guarda as que chegaram, com o *Não incomodar* do Windows junto.
 - **Widgets** na área de trabalho: bateria (notebook, fones, mouse, controles e até o iPhone), relógio, calendário e música.
+- **Faro**, um assistente com o Claude Haiku: responde perguntas, abre apps, acha arquivos, muda o volume, marca lembretes e olha a tela quando você deixa. Fica na ilha ou, se você quiser, na tela, como um farolzinho. Usa a sua própria chave da API da Anthropic.
 - **Número de mensagens** em cima dos ícones da dock (Discord, WhatsApp, Telegram...).
 - **Wi-Fi e Bluetooth** com listas próprias, e o aviso de volume na ilha.
 - **Bandeja**: os ícones dos programas (Discord, Steam...) ficam na setinha da ilha.
@@ -30,7 +31,9 @@ Clique com o botão direito na ilha para abrir os ajustes e para sair.
 
 Baixe o `Cais.exe` em [Releases](../../releases) e abra. O app ainda não tem assinatura digital, então o Windows pode mostrar um aviso azul: clique em **Mais informações** e depois em **Executar assim mesmo**.
 
-Os ajustes e o diário ficam em `%LOCALAPPDATA%\Cais`. O app não envia nada para a internet. As notificações são lidas do próprio Windows, e o que elas dizem não é gravado em lugar nenhum. Do teclado, ele só repara se a tecla Windows foi apertada sozinha, no Windows+E, no Alt+Tab e nas teclas de volume; as outras não são guardadas nem olhadas.
+Os ajustes e o diário ficam em `%LOCALAPPDATA%\Cais`. O app só usa a internet quando você pergunta algo ao Faro. Nessa hora vão para a API da Anthropic, com a sua chave: a conversa, a hora, o volume, a música que está tocando, as baterias e o que ele precisou olhar (nomes de janelas ou de arquivos encontrados). Uma foto da tela só vai quando você permite, uma de cada vez. A chave fica no seu computador, cifrada com a sua conta do Windows. Fechar janelas, abrir programas baixados e desligar o computador também pedem um sim antes.
+
+As notificações são lidas do próprio Windows, e o que elas dizem não é gravado em lugar nenhum. Do teclado, ele só repara se a tecla Windows foi apertada sozinha, no Windows+E, no Alt+Tab e nas teclas de volume; as outras não são guardadas nem olhadas.
 
 ## Como compilar
 
@@ -45,4 +48,5 @@ O programa sai em `target\release\cais.exe`.
 ## Créditos
 
 - Ideia inspirada no [Mac Island & Dock](https://github.com/cesarkali), de caliberda. As brincadeiras do ponteiro têm a ideia do [Animated Dynamic Cursor](https://github.com/Deepma1ya), de Deepma1ya. O código do Cais foi escrito do zero.
+- O jeito de perguntar a bateria ao mouse K-Snake X11 foi entendido com o [ksnake-x11-control](https://github.com/dluccz/ksnake-x11-control), de dluccz.
 - Ícones: [Phosphor Icons](https://phosphoricons.com) (MIT). Desenho: [tiny-skia](https://github.com/linebender/tiny-skia) (BSD). As licenças estão em `recursos/LICENCAS-DE-TERCEIROS.txt`.

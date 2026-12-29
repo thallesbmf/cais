@@ -553,6 +553,18 @@ pub fn iniciar(avisa: Avisa) -> Sender<Pedido> {
 /// A busca mais nova; as anteriores param sozinhas.
 static VEZ: AtomicU32 = AtomicU32::new(0);
 
+/// Procura arquivos e espera o resultado. Só em um fio à parte: pode levar um segundo.
+pub fn procurar_agora(busca: &str) -> Vec<Arquivo> {
+    let Some(mut f) = chamar("--procurar", 16, busca) else { return vec![] };
+    let r = match f.stdout.take().map(|o| Leitor(BufReader::new(o)).proxima()) {
+        Some(Some(Novidade::Recentes(v))) => v,
+        _ => vec![],
+    };
+    let _ = f.kill();
+    let _ = f.wait();
+    r
+}
+
 /// Procura arquivos em segundo plano. O resultado chega depois, com o número da vez.
 pub fn procurar(avisa: Avisa, busca: String, lado: u32) -> u32 {
     let vez = VEZ.fetch_add(1, Ordering::SeqCst) + 1;

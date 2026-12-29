@@ -205,14 +205,14 @@ impl Redes {
 }
 
 /// Três pontos que se acendem em sequência.
-fn esperando(ui: &mut Ui<A>, x: f32, cy: f32, t: f32) {
+pub(super) fn esperando(ui: &mut Ui<A>, x: f32, cy: f32, t: f32) {
     for i in 0..3 {
         let f = ((t * 5.0 - i as f32 * 0.9).sin() * 0.5 + 0.5) * 0.65 + 0.25;
         ui.circulo(x + i as f32 * 8.0, cy, 2.3, branco(f));
     }
 }
 
-fn botao_texto(ui: &mut Ui<A>, r: Ret, t: &str, fundo: Color, tinta: Color, a: A) {
+pub(super) fn botao_texto(ui: &mut Ui<A>, r: Ret, t: &str, fundo: Color, tinta: Color, a: A) {
     let s = ui.zona(r, a);
     ui.caixa(r, r.h / 2.0, fundo);
     if s {

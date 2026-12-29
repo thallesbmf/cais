@@ -20,6 +20,9 @@ jobs:
           key: cais-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
           restore-keys: cais-${{ hashFiles('Cargo.lock') }}-
       - run: cargo build --release --locked
+      # a versão de teste conversa com um Claude de mentira
+      - run: cargo build --profile rapido --features demo --locked
+      - run: cargo test --profile rapido --features demo --locked
       - name: Abrir e mexer no Cais
         shell: pwsh
         run: ./testes/windows.ps1

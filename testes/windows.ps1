@@ -119,7 +119,7 @@ Mover 300 400
 Get-Process | Where-Object { $_.ProcessName -like "*notepad*" } | Stop-Process -Force; Start-Sleep 2
 Clique ($cx + 40) $cy; Foto "7-calendario"
 Clique 60 200
-Clique ($cx + 40) $cy "d"; Clique ($cx - 85) ($r.t + 70); Foto "8-ajustes-dock"
+Clique ($cx + 40) $cy "d"; Clique ($cx - 115) ($r.t + 70); Foto "8-ajustes-dock"
 Clique 60 200
 
 # vidro: uma janela listrada atras da dock
@@ -281,6 +281,36 @@ Tecla 0x1B; Start-Sleep 1
 "Windows segurada: na frente $(NaFrente), menu do Cais $([M]::IsWindowVisible($ini))"; Foto "k-segurada"
 if (-not [M]::IsWindowVisible($ini) -or (NaFrente) -ne "CaisInicio") { $falhas += "segurar a tecla Windows nao abriu o menu do Cais" }
 Tecla 0x5B; Start-Sleep 1
+
+# o Faro: ligado pelos ajustes, com a internet de verdade e uma chave de mentira
+function DoFaro($n) { $h = [M]::FindWindow("CaisFaro", "Cais - $n"); $q = New-Object M+R; if ($h -ne 0) { [M]::GetWindowRect($h, [ref]$q) | Out-Null }; [pscustomobject]@{ h = $h; v = ($h -ne 0 -and [M]::IsWindowVisible($h)); l = $q.l; t = $q.t; r = $q.r; b = $q.b; x = [int](($q.l + $q.r) / 2); y = $q.b - 40 } }
+# o balao, sem a margem da sombra
+function Balao { $q = DoFaro "balao do Faro"; $q.l += 40; $q.t += 40; $q.r -= 40; $q.b -= 40; $q }
+function Escreve($t) { foreach ($c in $t.ToUpper().ToCharArray()) { Tecla ([byte][char]$c) 25; Start-Sleep -Milliseconds 15 } }
+function Processador($seg) { $q = Get-Process -Id $p.Id; $a = $q.TotalProcessorTime.TotalMilliseconds; Start-Sleep $seg; $q.Refresh(); [math]::Round($q.TotalProcessorTime.TotalMilliseconds - $a) }
+$chave = "sk-ant-api03-de-mentira-para-o-teste-0123456789abcdef"; $cofre = "$env:LOCALAPPDATA\Cais\chave.bin"; Remove-Item $cofre -ErrorAction SilentlyContinue
+[M]::GetWindowRect($ilha, [ref]$r) | Out-Null; Clique ($cx + 40) $cy "d"; Clique ($cx + 173) ($r.t + 70); Foto "zq-ajustes-ia"
+Clique ($cx + 190) ($r.t + 177); Clique 60 200; Start-Sleep 2; $f1 = DoFaro "Faro"; Foto "zr-faro"
+"Faro: a vista $($f1.v), em $($f1.l),$($f1.t)-$($f1.r),$($f1.b); balao $((DoFaro 'balao do Faro').v)"
+if (-not $f1.v) { $falhas += "o Faro nao apareceu" }
+Mover 60 300; Start-Sleep 9; "processador com o Faro acordado e o mouse quieto, em 10 s: $(Processador 10) ms"
+$q = Get-Process -Id $p.Id; $antes = $q.TotalProcessorTime.TotalMilliseconds
+1..250 | ForEach-Object { [M]::SetCursorPos(300 + [int](200 * [math]::Sin($_ / 9)), 400 + [int](120 * [math]::Cos($_ / 7))) | Out-Null; Start-Sleep -Milliseconds 16 }
+$q.Refresh(); "processador com o Faro olhando o mouse andar 4 s: $([math]::Round($q.TotalProcessorTime.TotalMilliseconds - $antes)) ms"
+Clique $f1.x $f1.y; Start-Sleep 1; $b = Balao; Foto "zs-faro-sem-chave"
+"conversa: a vista $($b.v), em $($b.l),$($b.t)-$($b.r),$($b.b)"; if (-not $b.v) { $falhas += "clicar no Faro nao abriu a conversa" }
+[System.Windows.Forms.Clipboard]::SetText($chave); Clique ($b.l + 70) ($b.t + 157); Start-Sleep 1
+"chave guardada: $(Test-Path $cofre)"
+if (-not (Test-Path $cofre)) { $falhas += "a chave colada nao foi guardada" } elseif ([System.Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($cofre)) -match "sk-ant") { $falhas += "a chave ficou guardada sem cifra" }
+$b = Balao; Clique ($b.l + 150) ($b.b - 32); Escreve "OI FARO"; Foto "zt-faro-escrevendo"; Tecla 0x0D; Start-Sleep 1; Foto "zu-faro-pensando"; Start-Sleep 7; Foto "zv-faro-chave-recusada"
+"--- resposta da Anthropic a chave de mentira"; Get-Content "$(Split-Path (Resolve-Path $Exe))\diagnostico.txt" -Encoding utf8 | Select-String "claude:" | ForEach-Object { $_.Line }
+Clique 60 200; "conversa fechada por um clique fora: $(-not (Balao).v)"; if ((Balao).v) { $falhas += "clicar fora nao fechou a conversa" }
+$f1 = DoFaro "Faro"; Arrasta $f1.x $f1.y -260 -70; Start-Sleep 1; $f2 = DoFaro "Faro"; "Faro arrastado e solto no ar: andou $($f2.l - $f1.l), $($f2.b - $f1.b)"
+if ([math]::Abs($f2.l - $f1.l + 260) -gt 4 -or [math]::Abs($f2.b - $f1.b) -gt 3) { $falhas += "o Faro nao foi para onde foi levado, ou nao caiu no chao" }
+Clique $f2.x $f2.y "d"; Foto "zw-faro-menu"; Clique 60 200
+Remove-Item $cofre -ErrorAction SilentlyContinue
+[M]::GetWindowRect($ilha, [ref]$r) | Out-Null; Clique ($cx + 40) $cy "d"; Clique ($cx + 173) ($r.t + 70); Clique ($cx + 190) ($r.t + 177); Clique 60 200
+"Faro desligado: $((DoFaro 'Faro').h -eq 0)"; if ((DoFaro "Faro").h -ne 0) { $falhas += "o Faro nao saiu da tela ao desligar" }
 
 # bolinhas no lugar dos botoes das janelas
 Add-Type @"
@@ -487,6 +517,48 @@ Stop-Process -Id $p.Id -Force; Start-Sleep 2
 if (-not (Barra)) { $falhas += "a barra do Windows nao voltou quando o app foi derrubado" }
 Foto "9-depois"
 if (Get-Process cais -ErrorAction SilentlyContinue) { $falhas += "sobrou um processo do Cais" }
+
+# o assistente inteiro, com um Claude de mentira nesta maquina
+$demo = "target\rapido\cais.exe"; $reg = "$env:TEMP\faro.log"; Remove-Item $reg, $cofre -ErrorAction SilentlyContinue
+$sv = Start-Process python -ArgumentList "testes\servidor.py", "8123", $reg -PassThru -WindowStyle Hidden; Start-Sleep 2
+(Get-Content $aj -Encoding utf8) -replace "^faro = .*", "faro = sim" -replace "^cursor_brincar = .*", "cursor_brincar = nao" -replace "^faro_lugar = .*", "faro_lugar = sim direita 74.0 baixo 0.0" | Set-Content $aj -Encoding utf8
+$env:CAIS_SERVIDOR = "127.0.0.1:8123"; "" | Set-Content "target\rapido\diagnostico.txt"
+$p = Start-Process $demo -PassThru; Start-Sleep 9
+function Permitir { $b = Balao; Clique ($b.l + 331) ($b.b - 85) }
+function Pergunta($t) { if (-not (Balao).v) { $f = DoFaro "Faro"; Clique $f.x $f.y; Start-Sleep 1 }; $b = Balao; Clique ($b.l + 150) ($b.b - 32); Escreve $t; Tecla 0x0D }
+$f1 = DoFaro "Faro"; Clique $f1.x $f1.y; Start-Sleep 1; [System.Windows.Forms.Clipboard]::SetText($chave); $b = Balao; Clique ($b.l + 70) ($b.t + 157); Start-Sleep 1
+Pergunta "ABRE O NOTEPAD"; Start-Sleep -Milliseconds 700; Foto "zx-faro-1-pensando"; Start-Sleep 7; Foto "zx-faro-2-abriu"
+$np = Get-Process | Where-Object { $_.ProcessName -like "*notepad*" }; "o Faro abriu o Bloco de Notas: $([bool]$np)"; if (-not $np) { $falhas += "o Faro nao abriu o Bloco de Notas" }
+Pergunta "FECHA O NOTEPAD"; Start-Sleep 5; Foto "zx-faro-3-pergunta"
+if (-not (Get-Process | Where-Object { $_.ProcessName -like "*notepad*" })) { $falhas += "o Faro fechou uma janela sem pedir" }
+Permitir; Start-Sleep 5; Foto "zx-faro-4-fechou"
+if (Get-Process | Where-Object { $_.ProcessName -like "*notepad*" }) { $falhas += "o Faro nao fechou a janela depois do sim" }
+Pergunta "OLHA A TELA"; Start-Sleep 4; Permitir; Start-Sleep 6; Foto "zx-faro-5-tela"
+Pergunta "CONTA DO FAROL"; Start-Sleep -Milliseconds 500; Clique 60 200; Start-Sleep 4; Foto "zx-faro-6-recado"
+Pergunta "ME LEMBRA"; Start-Sleep 4; Clique 60 200; Start-Sleep 9; Foto "zx-faro-7-lembrete"
+# em tela cheia ele sai de vista
+$fm = New-Object System.Windows.Forms.Form; $fm.FormBorderStyle = "None"; $fm.StartPosition = "Manual"; $fm.Bounds = $tela; $fm.BackColor = "DarkGreen"; $fm.Show(); $fm.Activate(); 1..10 | ForEach-Object { [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 100 }
+Clique 400 300; 1..20 | ForEach-Object { [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 100 }
+"Faro em tela cheia: $((DoFaro 'Faro').v), balao $((DoFaro 'balao do Faro').v)"; if ((DoFaro "Faro").v) { $falhas += "o Faro ficou por cima de uma tela cheia" }
+$fm.Close(); $fm.Dispose(); [System.Windows.Forms.Application]::DoEvents(); Start-Sleep 3; "e depois: $((DoFaro 'Faro').v)"; if (-not (DoFaro "Faro").v) { $falhas += "o Faro nao voltou depois da tela cheia" }
+# com uma janela por cima, ele so espia
+$n = Start-Process notepad -PassThru; Start-Sleep 3; $nb = Janela "*notepad*"; [F]::ShowWindow($nb, 3) | Out-Null; Mover 300 300; Start-Sleep 3; Foto "zx-faro-8-espia"
+Get-Process | Where-Object { $_.ProcessName -like "*notepad*" } | Stop-Process -Force; Start-Sleep 2
+# sem ele, a conversa e na ilha, e a resposta que chega depois sai como notificacao
+$f1 = DoFaro "Faro"; Clique $f1.x $f1.y "d"; $mn = [M]::FindWindow("CaisMenu", [NullString]::Value); $q = New-Object M+R; [M]::GetWindowRect($mn, [ref]$q) | Out-Null; Clique ([int](($q.l + $q.r) / 2)) ($q.b - 34 - 21); Start-Sleep 1
+"Faro tirado pelo menu: $((DoFaro 'Faro').h -eq 0)"; if ((DoFaro "Faro").h -ne 0) { $falhas += "o menu nao tirou o Faro da tela" }
+[F]::keybd_event(0x11, 0, 0, 0); [F]::keybd_event(0x10, 0, 0, 0); Tecla 0x20 60; [F]::keybd_event(0x10, 0, 2, 0); [F]::keybd_event(0x11, 0, 2, 0); Start-Sleep 2; Foto "zy-ilha-1-atalho"
+Escreve "CONTA DE NOVO"; Tecla 0x0D; Start-Sleep -Milliseconds 600; Clique 60 200; Start-Sleep 5; Foto "zy-ilha-2-resposta"
+"processador da versao de teste: $([math]::Round((Get-Process -Id $p.Id).TotalProcessorTime.TotalSeconds, 1)) s no total, memoria $([math]::Round((Get-Process -Id $p.Id).PrivateMemorySize64 / 1MB, 1)) MB"
+"--- o que o Claude de mentira recebeu"; $rg = Get-Content $reg -Encoding utf8; $rg
+$j = $rg | ForEach-Object { $_ | ConvertFrom-Json }
+if (-not ($j | Where-Object { $_.fotos.Count -and $_.fotos[0] -gt 20000 })) { $falhas += "a foto da tela nao foi junto" }
+if ($j | Where-Object { $_.fotos.Count -gt 1 }) { $falhas += "uma foto antiga foi mandada de novo" }
+if (-not ($j | Where-Object { $_.tipos -contains "tool_result" -and $_.tipos -contains "thinking" })) { $falhas += "o pensamento nao voltou junto com o resultado da ferramenta" }
+if ($j | Where-Object { @($_.tipos | Where-Object { $_ -eq "thinking" }).Count -gt 1 }) { $falhas += "um pensamento antigo foi mandado de novo" }
+"--- diario da versao de teste"; Get-Content "target\rapido\diagnostico.txt" -Encoding utf8 | Select-String "claude|Faro" | Select-Object -Last 10 | ForEach-Object { $_.Line }
+[F]::PostMessage([M]::FindWindow("CaisCentral", "Cais"), 0x10, 0, 0) | Out-Null; if (-not $p.WaitForExit(5000)) { $falhas += "a versao de teste nao fechou" ; Stop-Process -Id $p.Id -Force }
+Stop-Process -Id $sv.Id -Force -ErrorAction SilentlyContinue; Remove-Item $cofre -ErrorAction SilentlyContinue; Remove-Item Env:CAIS_SERVIDOR
 "--- ajustes"; Get-Content "$env:LOCALAPPDATA\Cais\ajustes.txt" -Encoding utf8
 "--- diario"; Get-Content "$env:LOCALAPPDATA\Cais\cais.log" -Encoding utf8
 if ($falhas) { throw ($falhas -join "; ") }
