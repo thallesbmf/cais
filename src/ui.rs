@@ -1,0 +1,222 @@
+//! Peças de interface usadas pela ilha e pela dock. Medidas em pontos (a escala da tela é
+//! aplicada aqui). Cada quadro redesenha e anota onde dá para clicar.
+use crate::grafico::*;
+use crate::icones::{self, Ico};
+use crate::texto::*;
+use tiny_skia::*;
+
+#[derive(Clone, Copy, Debug)]
+pub struct Zona<A> {
+    pub r: Ret,
+    pub acao: A,
+    /// Segue o mouse enquanto o botão está apertado (barras de volume, linha da música).
+    pub arrasta: bool,
+}
+
+pub struct Ui<'a, A> {
+    pub p: PixmapMut<'a>,
+    pub e: f32,
+    ox: f32,
+    oy: f32,
+    /// Deslocamento do trecho que está sendo desenhado (o canto de um painel).
+    pub dx: f32,
+    pub dy: f32,
+    pub alfa: f32,
+    pub mouse: Option<(f32, f32)>,
+    pub tipos: &'a Tipos,
+    pub zonas: Vec<Zona<A>>,
+    pub recorte: Option<Mask>,
+    /// Zonas só valem quando o conteúdo já está à vista.
+    pub clicavel: bool,
+}
+
+impl<'a, A: Copy + PartialEq> Ui<'a, A> {
+    pub fn nova(p: PixmapMut<'a>, e: f32, ox: f32, oy: f32, mouse: Option<(f32, f32)>, tipos: &'a Tipos) -> Self {
+        Ui { p, e, ox, oy, dx: 0.0, dy: 0.0, alfa: 1.0, mouse, tipos, zonas: vec![], recorte: None, clicavel: true }
+    }
+
+    fn px(&self, x: f32) -> f32 {
+        (x + self.dx) * self.e + self.ox
+    }
+
+    fn py(&self, y: f32) -> f32 {
+        (y + self.dy) * self.e + self.oy
+    }
+
+    fn t(&self) -> Transform {
+        Transform::from_row(self.e, 0.0, 0.0, self.e, self.px(0.0), self.py(0.0))
+    }
+
+    fn tinta(&self, c: Color) -> Paint<'static> {
+        let mut c = c;
+        c.apply_opacity(self.alfa.clamp(0.0, 1.0));
+        let mut p = Paint::default();
+        p.set_color(c);
+        p.anti_alias = true;
+        p
+    }
+
+    pub fn em_tela(&self, r: Ret) -> Ret {
+        Ret::novo(self.px(r.x), self.py(r.y), r.w * self.e, r.h * self.e)
+    }
+
+    pub fn forma(&mut self, f: &Path, t: Transform, c: Color) {
+        if self.alfa <= 0.003 || c.alpha() <= 0.0 {
+            return;
+        }
+        let tinta = self.tinta(c);
+        self.p.fill_path(f, &tinta, FillRule::Winding, t, self.recorte.as_ref());
+    }
+
+    pub fn caixa(&mut self, r: Ret, raio: f32, c: Color) {
+        if let Some(f) = arredondado(self.em_tela(r), raio * self.e) {
+            self.forma(&f, Transform::identity(), c);
+        }
+    }
+
+    /// Só o contorno, por dentro da forma.
+    pub fn contorno(&mut self, r: Ret, raio: f32, grossura: f32, c: Color) {
+        let r = self.em_tela(r).folga(-grossura / 2.0);
+        if let Some(f) = arredondado(r, raio * self.e - grossura / 2.0) {
+            let tinta = self.tinta(c);
+            let s = Stroke { width: grossura, ..Default::default() };
+            self.p.stroke_path(&f, &tinta, &s, Transform::identity(), self.recorte.as_ref());
+        }
+    }
+
+    pub fn circulo(&mut self, cx: f32, cy: f32, raio: f32, c: Color) {
+        if let Some(f) = PathBuilder::from_circle(cx, cy, raio) {
+            let t = self.t();
+            self.forma(&f, t, c);
+        }
+    }
+
+    pub fn icone(&mut self, i: Ico, cx: f32, cy: f32, tam: f32, c: Color) {
+        if let Some(f) = icones::forma(i) {
+            let k = tam / 256.0 * self.e;
+            let t = Transform::from_row(
+                k,
+                0.0,
+                0.0,
+                k,
+                self.px(cx - tam / 2.0),
+                self.py(cy - tam / 2.0),
+            );
+            self.forma(&f, t, c);
+        }
+    }
+
+    fn linha(&mut self, l: &Linha, x: f32, base: f32, c: Color) {
+        // a linha de base cai em um pixel inteiro, para as letras ficarem nítidas
+        let t = Transform::from_row(self.e, 0.0, 0.0, self.e, self.px(x), self.py(base).round());
+        for (f, propria) in &l.camadas {
+            let c = propria.map(|h| cor(h, c.alpha())).unwrap_or(c);
+            self.forma(f, t, c);
+        }
+    }
+
+    /// Texto a partir de `x`, com o meio das letras em `cy`. Devolve a largura.
+    pub fn texto(&mut self, s: &str, x: f32, cy: f32, tam: f32, peso: u16, c: Color, max: f32) -> f32 {
+        let l = self.tipos.linha(s, tam, peso, max);
+        self.linha(&l, x, cy + tam * 0.355, c);
+        l.larg
+    }
+
+    pub fn texto_meio(&mut self, s: &str, cx: f32, cy: f32, tam: f32, peso: u16, c: Color, max: f32) {
+        let l = self.tipos.linha(s, tam, peso, max);
+        self.linha(&l, cx - l.larg / 2.0, cy + tam * 0.355, c);
+    }
+
+    pub fn texto_dir(&mut self, s: &str, x: f32, cy: f32, tam: f32, peso: u16, c: Color, max: f32) {
+        let l = self.tipos.linha(s, tam, peso, max);
+        self.linha(&l, x - l.larg, cy + tam * 0.355, c);
+    }
+
+    pub fn imagem(&mut self, img: &Pixmap, r: Ret, raio: f32) {
+        if self.alfa <= 0.003 {
+            return;
+        }
+        let d = self.em_tela(r);
+        let Some(f) = arredondado(d, raio * self.e) else { return };
+        let (kx, ky) = (d.w / img.width() as f32, d.h / img.height() as f32);
+        // enquadra pelo lado menor, sem esticar
+        let k = kx.max(ky);
+        let t = Transform::from_row(
+            k,
+            0.0,
+            0.0,
+            k,
+            d.x + (d.w - img.width() as f32 * k) / 2.0,
+            d.y + (d.h - img.height() as f32 * k) / 2.0,
+        );
+        let tinta = Paint {
+            shader: Pattern::new(img.as_ref(), SpreadMode::Pad, FilterQuality::Bilinear, self.alfa.clamp(0.0, 1.0), t),
+            anti_alias: true,
+            ..Default::default()
+        };
+        self.p.fill_path(&f, &tinta, FillRule::Winding, Transform::identity(), self.recorte.as_ref());
+    }
+
+    pub fn sobre(&self, r: Ret) -> bool {
+        self.clicavel && self.mouse.is_some_and(|m| r.tem((m.0 - self.dx, m.1 - self.dy)))
+    }
+
+    fn anotar(&mut self, r: Ret, acao: A, arrasta: bool) {
+        if self.clicavel {
+            self.zonas.push(Zona { r: Ret { x: r.x + self.dx, y: r.y + self.dy, ..r }, acao, arrasta });
+        }
+    }
+
+    pub fn zona(&mut self, r: Ret, acao: A) -> bool {
+        self.anotar(r, acao, false);
+        self.sobre(r)
+    }
+
+    pub fn zona_arrasta(&mut self, r: Ret, acao: A) -> bool {
+        self.anotar(r, acao, true);
+        self.sobre(r)
+    }
+
+    /// Botão redondo só com ícone.
+    pub fn botao(&mut self, i: Ico, cx: f32, cy: f32, raio: f32, tam: f32, acao: A) {
+        let r = Ret::novo(cx - raio, cy - raio, raio * 2.0, raio * 2.0);
+        let s = self.zona(r, acao);
+        if s {
+            self.circulo(cx, cy, raio, branco(0.14));
+        }
+        self.icone(i, cx, cy, tam, branco(if s { 1.0 } else { 0.9 }));
+    }
+
+    /// Barra grossa com ícone dentro, como a de volume da central de controle.
+    pub fn barra(&mut self, r: Ret, valor: f32, i: Ico, acao: A) {
+        let sobre = self.zona_arrasta(r, acao);
+        let raio = r.h / 2.0;
+        self.caixa(r, raio, branco(if sobre { 0.20 } else { 0.15 }));
+        let cheia = r.h + (r.w - r.h) * valor.clamp(0.0, 1.0);
+        self.caixa(Ret { w: cheia, ..r }, raio, branco(0.96));
+        self.icone(i, r.x + raio, r.cy(), r.h * 0.56, cor(0x1C1C1E, 0.85));
+    }
+
+    /// Linha fina que engrossa sob o mouse (tempo da música).
+    pub fn linha_tempo(&mut self, r: Ret, valor: f32, acao: Option<A>) {
+        let sobre = match acao {
+            Some(a) => self.zona_arrasta(r.folga(7.0), a),
+            None => false,
+        };
+        let h = if sobre { 7.0 } else { 4.5 };
+        let b = Ret::novo(r.x, r.cy() - h / 2.0, r.w, h);
+        self.caixa(b, h / 2.0, branco(0.22));
+        let v = valor.clamp(0.0, 1.0);
+        if v > 0.0 {
+            self.caixa(Ret { w: (r.w * v).max(h), ..b }, h / 2.0, branco(if sobre { 1.0 } else { 0.85 }));
+        }
+    }
+
+    /// Chave liga/desliga.
+    pub fn chave(&mut self, x_dir: f32, cy: f32, ligada: f32, acento: u32) {
+        let r = Ret::novo(x_dir - 38.0, cy - 11.0, 38.0, 22.0);
+        self.caixa(r, 11.0, branco(0.20 * (1.0 - ligada)));
+        self.caixa(r, 11.0, cor(acento, ligada));
+        self.circulo(r.x + 11.0 + 16.0 * ligada, cy, 9.0, branco(1.0));
+    }
+}
