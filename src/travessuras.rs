@@ -424,7 +424,7 @@ impl Sorteio {
 
     /// Quanto descansar antes do próximo, em segundos.
     pub fn descanso(&mut self) -> f32 {
-        0.35 + self.dado(100) as f32 * 0.009
+        0.15 + self.dado(100) as f32 * 0.006
     }
 }
 
