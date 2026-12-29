@@ -324,7 +324,7 @@ function Escreve($t) { foreach ($c in $t.ToUpper().ToCharArray()) { Tecla ([byte
 function Processador($seg) { $q = Get-Process -Id $p.Id; $a = $q.TotalProcessorTime.TotalMilliseconds; Start-Sleep $seg; $q.Refresh(); [math]::Round($q.TotalProcessorTime.TotalMilliseconds - $a) }
 $chave = "sk-ant-api03-de-mentira-para-o-teste-0123456789abcdef"; $cofre = "$env:LOCALAPPDATA\Cais\chave.bin"; Remove-Item $cofre -ErrorAction SilentlyContinue
 [M]::GetWindowRect($ilha, [ref]$r) | Out-Null; Clique ($cx + 40) $cy "d"; Clique ($cx + 236) ($r.t + 70); Foto "zq-ajustes-ia"
-Clique ($cx + 190) ($r.t + 177); Clique 60 200; Start-Sleep 2; $f1 = DoFaro "Faro"; Foto "zr-faro"
+Clique ($cx + 190) ($r.t + 339); Clique 60 200; Start-Sleep 2; $f1 = DoFaro "Faro"; Foto "zr-faro"
 "Faro: a vista $($f1.v), em $($f1.l),$($f1.t)-$($f1.r),$($f1.b); balao $((DoFaro 'balao do Faro').v)"
 if (-not $f1.v) { $falhas += "o Faro nao apareceu" }
 Mover 60 300; Start-Sleep 9; "processador com o Faro acordado e o mouse quieto, em 10 s: $(Processador 10) ms"
@@ -535,11 +535,11 @@ WinTab; Start-Sleep 1; WinTab; Start-Sleep 2; "abriu e fechou no atalho: na tela
 function Quantas { $v = (Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\VirtualDesktops").VirtualDesktopIDs; if ($v) { $v.Length / 16 } else { 1 } }
 WinTab; Start-Sleep 1; Clique ($tela.Width - 93) 67; Start-Sleep 2; "nova area: $(Quantas), na tela $(Visao)"
 if ((Quantas) -ne 2 -or -not (Visao)) { $falhas += "o botao Nova area nao criou uma area, ou fechou o Windows+Tab" }
-foreach ($c in "conversa".ToUpper().ToCharArray()) { Tecla ([byte][char]$c) 30 }; Start-Sleep 1; [M]::SetCursorPos(960, 590) | Out-Null; Start-Sleep -Milliseconds 300; [M]::mouse_event(2, 0, 0, 0, 0)
-1..25 | ForEach-Object { [M]::SetCursorPos(960 + [int](85 * $_ / 25), 590 - [int](445 * $_ / 25)) | Out-Null; Start-Sleep -Milliseconds 15 }; Start-Sleep -Milliseconds 400; Foto "gq-visao-arrastando"
+foreach ($c in "conversa".ToUpper().ToCharArray()) { Tecla ([byte][char]$c) 30 }; Start-Sleep 1; $y0 = [int](($tela.Height + 98) / 2); [M]::SetCursorPos($cx, $y0) | Out-Null; Start-Sleep -Milliseconds 300; [M]::mouse_event(2, 0, 0, 0, 0)
+1..25 | ForEach-Object { [M]::SetCursorPos($cx + [int](85 * $_ / 25), $y0 + [int]((145 - $y0) * $_ / 25)) | Out-Null; Start-Sleep -Milliseconds 15 }; Start-Sleep -Milliseconds 400; Foto "gq-visao-arrastando"
 [M]::mouse_event(4, 0, 0, 0, 0); Start-Sleep 2; "arrastou a conversa: fora daqui $([N]::Escondida($fm.Handle)), na tela $(Visao)"
 if (-not [N]::Escondida($fm.Handle) -or -not (Visao)) { $falhas += "arrastar nao levou a janela para a outra area" }
-Tecla 0x1B 40; Start-Sleep 1; Foto "gr-visao-areas"; Clique 1108 115; Start-Sleep 2; "fechou a area: $(Quantas), conversa fora daqui $([N]::Escondida($fm.Handle)), na tela $(Visao)"
+Tecla 0x1B 40; Start-Sleep 1; Foto "gr-visao-areas"; Clique ($cx + 148) 115; Start-Sleep 2; "fechou a area: $(Quantas), conversa fora daqui $([N]::Escondida($fm.Handle)), na tela $(Visao)"
 if ((Quantas) -ne 1 -or [N]::Escondida($fm.Handle) -or -not (Visao)) { $falhas += "o x nao fechou a outra area, ou a janela dela nao voltou" }
 Tecla 0x1B 40; Start-Sleep 2; if (Visao) { $falhas += "o Windows+Tab nao fechou depois de mexer nas areas" }
 Get-Content $dia -Encoding utf8 | Where-Object { $_ -match "vis.o geral|reas de trab" } | Select-Object -Last 16
