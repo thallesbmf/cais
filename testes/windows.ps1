@@ -89,6 +89,7 @@ $ponteiro0 = Ponteiro; "ponteiro do Windows: $ponteiro0, a mostra: $([K]::Mostra
 $env:CAIS_SEM_MOUSE = 1
 # as brincadeiras do ponteiro ficam para o fim: elas mexem na tela o tempo todo
 New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\Cais" | Out-Null; "cursor_brincar = nao" | Set-Content "$env:LOCALAPPDATA\Cais\ajustes.txt" -Encoding utf8
+"" | Set-Content "$(Split-Path (Resolve-Path $Exe))\diagnostico.txt"
 $p = Start-Process $Exe -PassThru
 Start-Sleep 7
 "ponteiro com o Cais: $(Ponteiro)"; if ((Ponteiro) -eq $ponteiro0) { $falhas += "o ponteiro do mouse nao mudou" }
@@ -158,6 +159,48 @@ Start-Sleep 2; [System.Windows.Forms.Application]::DoEvents()
 [M]::GetWindowRect($ilha, [ref]$r) | Out-Null
 Clique ($r.r - 64) $cy; Mover ($cx - 115) ($r.t + 78); Foto "a-bandeja"
 Clique 60 200; $ni.Visible = $false; $ni.Dispose()
+
+# notificacoes de verdade, que saem da ilha
+Add-Type @"
+using System; using System.Collections.Generic; using System.Runtime.InteropServices; using System.Text;
+public static class N {
+  public struct R { public int l, t, r, b; }
+  delegate bool C(IntPtr h, IntPtr l);
+  [DllImport("user32.dll")] static extern bool EnumWindows(C c, IntPtr l);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr p, IntPtr d, string c, string t);
+  [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out R r);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint p);
+  [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int a, out int v, int n);
+  // as janelas do Windows que sao de aviso, central e companhia: onde estao, e se estao a vista
+  public static string Janelas() {
+    var v = new List<string>(); IntPtr h = IntPtr.Zero;
+    while ((h = FindWindowEx(IntPtr.Zero, h, "Windows.UI.Core.CoreWindow", null)) != IntPtr.Zero) {
+      uint p; R r; int c; GetWindowThreadProcessId(h, out p); GetWindowRect(h, out r); DwmGetWindowAttribute(h, 14, out c, 4);
+      string n; try { n = System.Diagnostics.Process.GetProcessById((int)p).ProcessName; } catch { n = "?"; }
+      v.Add(n + " " + r.l + "," + r.t + "-" + r.r + "," + r.b + (c == 0 ? " A VISTA" : ""));
+    }
+    return string.Join(" | ", v);
+  }
+}
+"@
+function Aviso($xml, $etiqueta = "") { $x = "$env:TEMP\aviso.xml"; $xml | Set-Content $x -Encoding utf8; powershell.exe -NoProfile -ExecutionPolicy Bypass -File testes\aviso.ps1 -Xml $x -Etiqueta $etiqueta }
+function Copiado { Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.Clipboard]::GetText() }
+$rosto = "$env:TEMP\rosto.png"; $br = New-Object System.Drawing.Bitmap 96, 96; $gr = [System.Drawing.Graphics]::FromImage($br); $gr.Clear([System.Drawing.Color]::SteelBlue)
+$gr.FillEllipse([System.Drawing.Brushes]::Bisque, 30, 20, 36, 36); $gr.FillEllipse([System.Drawing.Brushes]::Bisque, 12, 62, 72, 72); $gr.Dispose(); $br.Save($rosto); $br.Dispose()
+Mover 60 300
+Aviso "<toast launch='a=1'><visual><binding template='ToastGeneric'><text>Marina</text><text>Chegou! Ta na portaria, desce aqui &amp; traz a chave</text><image placement='appLogoOverride' hint-crop='circle' src='$rosto'/></binding></visual></toast>" "um"
+Start-Sleep -Milliseconds 1200; Foto "zc-aviso"; "janelas do Windows: $([N]::Janelas())"
+if ([N]::Janelas() -match "ShellExperienceHost [\d-]+,(-?\d+)-[\d-]+,[\d-]+ A VISTA" -and [int]$Matches[1] -lt $tela.Height) { $falhas += "o aviso do Windows ficou na tela" }
+Start-Sleep 3
+Aviso "<toast><visual><binding template='ToastGeneric'><text>Banco</text><text>Seu codigo de confirmacao: 482913. Nao passe para ninguem.</text></binding></visual></toast>"
+Start-Sleep -Milliseconds 1200; Foto "zd-aviso-codigo"
+Clique ($cx - 70) ($r.t + 6 + 45 + 33 + 20); "copiado: '$(Copiado)'"
+if ((Copiado) -ne "482913") { $falhas += "o botao de copiar o codigo nao copiou" }
+Mover 60 300; Start-Sleep 8; Foto "ze-sino"
+Aviso "<toast scenario='reminder'><visual><binding template='ToastGeneric'><text>Lembrete</text><text>Este fica com o Windows</text></binding></visual><actions><action content='Ok' arguments='ok'/></actions></toast>"
+Start-Sleep 2; Foto "zf-lembrete"; "janelas com o lembrete: $([N]::Janelas())"
+"--- o que o Cais viu"; Get-Content "$(Split-Path (Resolve-Path $Exe))\diagnostico.txt" -Encoding utf8 | Select-String "apareceu |aviso do Windows" | Select-Object -Last 40 | ForEach-Object { $_.Line }
+Get-Content "$env:LOCALAPPDATA\Cais\cais.log" -Encoding utf8 | Select-String "notifica" | ForEach-Object { $_.Line }
 
 # menu Iniciar do Cais, pela tecla Windows
 function Tecla($k, $ms = 90) { [F]::keybd_event($k, 0, 0, 0); Start-Sleep -Milliseconds $ms; [F]::keybd_event($k, 0, 2, 0); Start-Sleep -Milliseconds 150 }

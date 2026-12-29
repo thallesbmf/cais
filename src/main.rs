@@ -11,6 +11,7 @@ mod bluetooth;
 mod botoes;
 mod busca;
 mod campo;
+mod canto;
 mod casca;
 mod config;
 mod cristal;
@@ -28,6 +29,7 @@ mod janelas_abertas;
 mod menu;
 mod mesa;
 mod midia;
+mod notas;
 mod registro;
 mod sistema;
 mod teclado;
@@ -100,6 +102,10 @@ pub struct Estado {
     /// Um ajuste da dock acabou de mudar.
     pub dock_mudou: bool,
     pub bandeja: Vec<bandeja::Icone>,
+    /// As notificações guardadas, a mais nova primeiro.
+    pub notas: Vec<notas::Nota>,
+    /// O "Não incomodar" do Windows está ligado.
+    pub quieto: bool,
 }
 
 impl Estado {
@@ -122,6 +128,8 @@ impl Estado {
             monitor: 0,
             dock_mudou: false,
             bandeja: vec![],
+            notas: vec![],
+            quieto: false,
         };
         e.atualizar_relogio();
         e
@@ -147,6 +155,7 @@ pub struct Servicos {
     pub trabalho: Sender<Tarefa>,
     pub casca: Sender<Pedido>,
     mesa: std::cell::OnceCell<Sender<mesa::Pedido>>,
+    notas: std::cell::OnceCell<Option<Sender<notas::Pedido>>>,
     avisa: Avisa,
 }
 
@@ -154,6 +163,17 @@ impl Servicos {
     /// Pede algo sobre o volume dos programas. O fio que cuida disso nasce aqui, na primeira vez.
     pub fn mesa(&self, p: mesa::Pedido) {
         let _ = self.mesa.get_or_init(|| mesa::iniciar(self.avisa.clone())).send(p);
+    }
+
+    /// O fio que lê as notificações. Nasce na primeira vez em que alguém precisa dele.
+    fn ler_notas(&self) -> Option<&Sender<notas::Pedido>> {
+        self.notas.get_or_init(|| notas::iniciar(self.avisa.clone())).as_ref()
+    }
+
+    pub fn notas(&self, p: notas::Pedido) {
+        if let Some(tx) = self.ler_notas() {
+            let _ = tx.send(p);
+        }
     }
 }
 
@@ -296,6 +316,8 @@ struct Cais {
     modo_vidro: (cristal::Modo, bool),
     /// As teclas de volume estão com o Cais.
     teclas_som: bool,
+    /// O aviso do Windows no canto da tela, fora de vista enquanto a ilha faz o papel dele.
+    canto: canto::Canto,
 }
 
 impl Cais {
@@ -316,6 +338,7 @@ impl Cais {
             trabalho: trabalho::iniciar(avisa.clone()),
             casca: casca::iniciar(avisa.clone()),
             mesa: Default::default(),
+            notas: Default::default(),
             avisa: avisa.clone(),
         };
         est.som = serv.audio.nivel();
@@ -362,6 +385,7 @@ impl Cais {
             modo_vidro: (cristal::Modo::Compositor, false),
             seguida: Default::default(),
             teclas_som: false,
+            canto: Default::default(),
         })
     }
 
@@ -566,6 +590,53 @@ impl Cais {
         }
     }
 
+    /// Liga ou desliga as notificações na ilha.
+    fn rever_notas(&mut self) {
+        let quer = self.est.cfg.notas && self.serv.ler_notas().is_some();
+        self.canto.ligar(quer);
+        self.ilha.medir_notas(&self.est, &self.tipos);
+        if !quer {
+            self.ilha.recolher_nota();
+        }
+    }
+
+    /// Chegaram ou saíram notificações.
+    fn chegaram_notas(&mut self, novas: Vec<notas::Nota>, presentes: Option<Vec<i64>>, antigas: bool) {
+        for mut n in novas {
+            n.lida = antigas;
+            if n.urgente && !antigas {
+                // ligação, alarme, lembrete: os botões estão na janela do Windows
+                self.canto.devolver();
+            } else if !antigas && !n.calado && self.ilha.pode_notificar(&self.est) && !notas::quieto() {
+                self.ilha.notificar(n.clone(), &self.est, &self.tipos);
+                self.canto.confirmar();
+            }
+            self.est.notas.insert(0, n);
+        }
+        self.est.notas.truncate(60);
+        if let Some(p) = presentes {
+            // lidas no próprio app, ou tiradas pela central do Windows
+            self.est.notas.retain(|n| p.contains(&n.id));
+            if self.ilha.nota_atual().is_some_and(|i| !p.contains(&i)) {
+                self.ilha.recolher_nota();
+            }
+        }
+        if self.ilha.painel == Some(Painel::Notas) {
+            self.est.notas.iter_mut().for_each(|n| n.lida = true);
+        }
+        self.ilha.medir_notas(&self.est, &self.tipos);
+    }
+
+    /// Mostra o app de uma notificação que não sabe receber cliques.
+    fn abrir_app(&mut self, id: &str) {
+        let q = apps::Quem { id: id.into(), exe: String::new() };
+        let item = self.dock.itens.iter().find(|i| i.tipo == Tipo::App && apps::mesmo(&i.quem, &q));
+        match item.and_then(|i| i.janelas.first()) {
+            Some(h) => apps::trazer(*h),
+            None => _ = self.serv.casca.send(Pedido::Abrir(format!("shell:AppsFolder\\{id}"))),
+        }
+    }
+
     /// Pega as teclas de volume, para o aviso ser o da ilha e não o do Windows.
     fn rever_teclas(&mut self) {
         let c = &self.est.cfg;
@@ -665,7 +736,7 @@ impl Cais {
                 ouvindo = quer;
                 janela::ouvir_cliques(self.central, quer);
             }
-            let quer = self.ilha.precisa_batida(&self.est) || self.inicio.aberto || self.botoes.ocupado() || self.dock.precisa_batida() || self.troca.aberta;
+            let quer = self.ilha.precisa_batida(&self.est) || self.inicio.aberto || self.botoes.ocupado() || self.dock.precisa_batida() || self.troca.aberta || self.canto.esperando();
             if quer != batendo {
                 batendo = quer;
                 unsafe {
@@ -747,6 +818,7 @@ impl Cais {
             teclado::parar(f);
         }
         self.cursor = None;
+        self.canto.ligar(false);
         if self.reservado != 0 {
             barra_windows::liberar(self.central);
         }
@@ -760,6 +832,7 @@ impl Cais {
     fn aplicar_dock(&mut self) {
         self.rever_vidro();
         self.rever_teclas();
+        self.rever_notas();
         self.botoes.redesenhar();
         self.rever_cursor();
         let sem_barra = self.est.cfg.dock && self.est.cfg.sem_barra;
@@ -990,7 +1063,12 @@ impl Cais {
                 self.pulso();
                 return self.segundos % 3 == 0 && trocar_versao();
             }
+            Ev::Canto(h, e) => {
+                let quer = self.ilha.pode_notificar(est);
+                self.canto.recado(h, e, quer);
+            }
             Ev::Relogio(BATIDA) => {
+                self.canto.batida();
                 self.ilha.batida(est, serv);
                 self.dock.batida();
                 if self.inicio.aberto {
@@ -1014,7 +1092,12 @@ impl Cais {
                 6 => {}
                 _ => {
                     if codigo & 0x7FFF == 4 {
-                        self.dock.veio_para_frente(h);
+                        if let Some(q) = self.dock.veio_para_frente(h) {
+                            // abriu o app: o que ele mandou já foi visto
+                            for n in est.notas.iter_mut().filter(|n| !n.lida && apps::mesmo(q, &apps::Quem { id: n.app.clone(), exe: String::new() })) {
+                                (n.lida, self.ilha.sujo) = (true, true);
+                            }
+                        }
                         self.janelas.usou(h);
                     }
                     unsafe {
@@ -1143,7 +1226,16 @@ impl Cais {
             _ => {}
         }
         if self.segundos % 2 == 0 && self.est.cfg.dock && !self.dock.cheia {
-            let v = if self.est.cfg.dock_avisos { self.janelas.avisos() } else { vec![] };
+            let mut v = if self.est.cfg.dock_avisos { self.janelas.avisos() } else { vec![] };
+            if self.est.cfg.dock_avisos && self.est.cfg.notas {
+                // quem não conta no título da janela, conta nas notificações
+                for n in self.est.notas.iter().filter(|n| !n.lida && !n.app.is_empty()) {
+                    match v.iter_mut().find(|x| x.0.exe.is_empty() && x.0.id == n.app) {
+                        Some((_, apps::Aviso::Numero(q))) => *q += 1,
+                        _ => v.push((apps::Quem { id: n.app.clone(), exe: String::new() }, apps::Aviso::Numero(1))),
+                    }
+                }
+            }
             self.dock.avisos(&v);
         }
     }
@@ -1196,6 +1288,15 @@ impl Cais {
                     self.dock.lixeira(c, &self.serv);
                     continue;
                 }
+                Nova::Notas { novas, presentes, antigas } => {
+                    self.chegaram_notas(novas, presentes, antigas);
+                    continue;
+                }
+                Nova::AbrirApp(id) => {
+                    self.abrir_app(&id);
+                    continue;
+                }
+                Nova::Quieto => est.quieto = notas::quieto(),
                 Nova::Vidro(v) => {
                     (self.dock.vidro, self.dock.sujo) = (v, true);
                     continue;
@@ -1208,7 +1309,7 @@ impl Cais {
     fn abrir_ajustes(&mut self, dock: bool) {
         self.ilha.aba = if dock { ilha::Aba::Dock } else { ilha::Aba::Ilha };
         if self.ilha.painel != Some(Painel::Ajustes) {
-            self.ilha.abrir(Painel::Ajustes, &self.est, &self.serv);
+            self.ilha.abrir(Painel::Ajustes, &mut self.est, &self.serv);
         }
         self.ilha.sujo = true;
     }

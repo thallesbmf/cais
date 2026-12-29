@@ -168,7 +168,8 @@ fn colar() -> String {
     }
 }
 
-fn copiar(s: &str) {
+/// Põe um texto na área de transferência.
+pub fn copiar(s: &str) {
     let u: Vec<u16> = s.encode_utf16().chain(Some(0)).collect();
     unsafe {
         if OpenClipboard(None).is_err() {

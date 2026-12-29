@@ -290,4 +290,27 @@ impl Tipos {
     pub fn larg(&self, s: &str, tam: f32, peso: u16) -> f32 {
         self.linha(s, tam, peso, f32::MAX).larg
     }
+
+    /// Reparte um texto em linhas que cabem em `larg`. O que passar de `max` linhas fica na última,
+    /// que quem desenha corta com reticências.
+    pub fn quebrar(&self, s: &str, tam: f32, peso: u16, larg: f32, max: usize) -> Vec<String> {
+        let vao = self.larg("a a", tam, peso) - self.larg("aa", tam, peso);
+        let mut v: Vec<String> = vec![];
+        for paragrafo in s.lines().map(str::trim).filter(|l| !l.is_empty()) {
+            let mut livre = 0.0;
+            for p in paragrafo.split_whitespace() {
+                let w = self.larg(p, tam, peso);
+                let nova = livre == 0.0 || (w + vao > livre && v.len() < max);
+                if nova && v.len() < max {
+                    v.push(p.to_string());
+                    livre = larg - w;
+                } else if let Some(u) = v.last_mut() {
+                    u.push(' ');
+                    u.push_str(p);
+                    livre = (livre - w - vao).max(0.01);
+                }
+            }
+        }
+        v
+    }
 }

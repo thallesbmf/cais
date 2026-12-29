@@ -50,6 +50,13 @@ pub enum Nova {
     Mesa(Vec<crate::mesa::Programa>),
     /// O volume novo de um app da dock, ou nada se ele não está com o som aberto.
     VolumeDe { chave: u32, passos: f32, volume: Option<(f32, bool)> },
+    /// Notificações novas, da mais antiga para a mais nova, e quais ainda estão na central do
+    /// Windows. `antigas`: já estavam lá quando o Cais abriu.
+    Notas { novas: Vec<crate::notas::Nota>, presentes: Option<Vec<i64>>, antigas: bool },
+    /// Clicaram na notificação de um app que não sabe receber o clique: abre só o app.
+    AbrirApp(String),
+    /// O "Não incomodar" do Windows mudou.
+    Quieto,
 }
 
 #[derive(Clone)]

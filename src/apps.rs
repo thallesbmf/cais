@@ -4,7 +4,7 @@ use std::path::Path;
 use std::time::Instant;
 use windows::core::*;
 use windows::Win32::Foundation::*;
-use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
+use windows::Win32::Storage::EnhancedStorage::{PKEY_AppUserModel_ID, PKEY_AppUserModel_ToastActivatorCLSID};
 use windows::Win32::Storage::FileSystem::*;
 use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
 use windows::Win32::System::Com::*;
@@ -502,6 +502,41 @@ fn ler_atalho(p: &Path) -> Option<(Fixado, bool)> {
         let nome = p.file_stem()?.to_string_lossy().to_string();
         Some((Fixado { nome, abrir: p.to_string_lossy().to_string(), quem: Quem { id, exe } }, puro))
     }
+}
+
+/// Quem recebe os cliques nas notificações de um app, segundo o atalho dele no menu Iniciar.
+pub fn ativador(id: &str) -> Option<String> {
+    fn procurar(pasta: &Path, id: &str, fundo: u32) -> Option<GUID> {
+        for e in std::fs::read_dir(pasta).ok()?.flatten() {
+            let p = e.path();
+            let achou = if p.is_dir() {
+                if fundo < 4 { procurar(&p, id, fundo + 1) } else { None }
+            } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("lnk")) {
+                do_atalho(&p, id)
+            } else {
+                None
+            };
+            if achou.is_some() {
+                return achou;
+            }
+        }
+        None
+    }
+    fn do_atalho(p: &Path, id: &str) -> Option<GUID> {
+        unsafe {
+            let l: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+            l.cast::<IPersistFile>().ok()?.Load(&HSTRING::from(p.as_os_str()), STGM_READ).ok()?;
+            let s: IPropertyStore = l.cast().ok()?;
+            let dele = crate::sistema::texto_da_propriedade(&s.GetValue(&PKEY_AppUserModel_ID).ok()?);
+            if !dele.eq_ignore_ascii_case(id) {
+                return None;
+            }
+            crate::sistema::guid_da_propriedade(&s.GetValue(&PKEY_AppUserModel_ToastActivatorCLSID).ok()?)
+        }
+    }
+    let da_pasta = |v: &str| procurar(&Path::new(&std::env::var_os(v)?).join("Microsoft\\Windows\\Start Menu\\Programs"), id, 0);
+    let g = da_pasta("APPDATA").or_else(|| da_pasta("ProgramData"))?;
+    Some(format!("{{{g:?}}}"))
 }
 
 /// Para onde um atalho aponta.

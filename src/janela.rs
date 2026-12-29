@@ -54,6 +54,8 @@ pub enum Ev {
     JanelasMudaram,
     /// Uma janela começou a ser arrastada, ou foi solta.
     Arrasto(Option<HWND>),
+    /// Uma janela do sistema apareceu, sumiu ou andou: pode ser o aviso do canto da tela.
+    Canto(HWND, u32),
     /// Um botão do mouse desceu em qualquer lugar da tela.
     CliqueGlobal,
     /// Teclado, só para a janela que pediu foco.
