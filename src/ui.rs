@@ -93,6 +93,19 @@ impl<'a, A: Copy + PartialEq> Ui<'a, A> {
         }
     }
 
+    /// Uma linha de ponta redonda.
+    #[allow(clippy::too_many_arguments)]
+    pub fn traco(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, grossura: f32, c: Color) {
+        let mut b = PathBuilder::new();
+        b.move_to(x0, y0);
+        b.line_to(x1, y1);
+        if let Some(f) = b.finish() {
+            let (tinta, t) = (self.tinta(c), self.t());
+            let s = Stroke { width: grossura, line_cap: LineCap::Round, ..Default::default() };
+            self.p.stroke_path(&f, &tinta, &s, t, self.recorte.as_ref());
+        }
+    }
+
     pub fn icone(&mut self, i: Ico, cx: f32, cy: f32, tam: f32, c: Color) {
         if let Some(f) = icones::forma(i) {
             let k = tam / 256.0 * self.e;

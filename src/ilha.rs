@@ -38,9 +38,17 @@ pub enum Painel {
     Ajustes,
 }
 
+/// Páginas dos ajustes.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Aba {
+    Ilha,
+    Dock,
+    Janelas,
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Ajuste {
-    Aba(bool),
+    Aba(Aba),
     Recolher,
     Data,
     Segundos,
@@ -58,6 +66,10 @@ pub enum Ajuste {
     DockModo(Esconder),
     DockTam,
     DockZoom,
+    Botoes,
+    BotoesOrdem(bool),
+    BotoesCinza(bool),
+    BotoesTam,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -143,9 +155,9 @@ pub struct Ilha {
     barras: [f32; 4],
     saidas: Vec<Saida>,
     pub redes: Redes,
-    chaves: [Suave; 12],
-    /// Aba aberta nos ajustes: `true` é a da dock.
-    pub aba_dock: bool,
+    chaves: [Suave; 13],
+    /// Aba aberta nos ajustes.
+    pub aba: Aba,
     tempo_arrasto: Option<f32>,
     aberta_em: Instant,
     primeira: bool,
@@ -210,8 +222,8 @@ impl Ilha {
             barras: [0.16; 4],
             saidas: vec![],
             redes: Redes::default(),
-            chaves: [Suave::nova(0.0, 18.0); 12],
-            aba_dock: false,
+            chaves: [Suave::nova(0.0, 18.0); 13],
+            aba: Aba::Ilha,
             tempo_arrasto: None,
             aberta_em: Instant::now(),
             primeira: true,
@@ -270,7 +282,14 @@ impl Ilha {
             Painel::Wifi => (340.0, self.redes.altura_wifi(est)),
             Painel::Bluetooth => (340.0, self.redes.altura_bluetooth(est)),
             Painel::Som => (340.0, 102.0 + 40.0 * self.saidas.len().max(1) as f32),
-            Painel::Ajustes => (392.0, if self.aba_dock { 552.0 } else { 604.0 }),
+            Painel::Ajustes => (
+                392.0,
+                match self.aba {
+                    Aba::Ilha => 604.0,
+                    Aba::Dock => 552.0,
+                    Aba::Janelas => 408.0,
+                },
+            ),
         }
     }
 
@@ -367,9 +386,9 @@ impl Ilha {
         self.saidas = v;
     }
 
-    fn valores_chaves(&self, est: &Estado) -> [bool; 12] {
+    fn valores_chaves(&self, est: &Estado) -> [bool; 13] {
         let c = &est.cfg;
-        [c.recolher, c.data, c.segundos, c.barrinhas, est.inicio, c.dock, c.sem_barra, c.dock_vidro, c.lixeira, c.bandeja, c.teclas_som, c.inicio]
+        [c.recolher, c.data, c.segundos, c.barrinhas, est.inicio, c.dock, c.sem_barra, c.dock_vidro, c.lixeira, c.bandeja, c.teclas_som, c.inicio, c.botoes]
     }
 
     // ------------------------------------------------------------ o que muda sozinho
@@ -585,10 +604,11 @@ impl Ilha {
             A::Tempo => self.tempo_arrasto = Some(v),
             A::Ajuste(Ajuste::Tamanho) => est.cfg.tamanho = ((0.8 + v * 0.8) * 20.0).round() / 20.0,
             A::Ajuste(Ajuste::DockTam) => est.cfg.dock_tam = (34.0 + v * 42.0).round(),
+            A::Ajuste(Ajuste::BotoesTam) => est.cfg.botoes_tam = (9.0 + v * 11.0).round(),
             A::Ajuste(Ajuste::DockZoom) => est.cfg.dock_zoom = ((1.0 + v) * 20.0).round() / 20.0,
             _ => {}
         }
-        est.dock_mudou |= matches!(z.acao, A::Ajuste(Ajuste::DockTam | Ajuste::DockZoom));
+        est.dock_mudou |= matches!(z.acao, A::Ajuste(Ajuste::DockTam | Ajuste::DockZoom | Ajuste::BotoesTam));
     }
 
     /// Ações sem volta pedem um segundo clique.
@@ -702,9 +722,14 @@ impl Ilha {
             A::Ajuste(j) => {
                 match j {
                     Ajuste::Aba(d) => {
-                        self.aba_dock = d;
+                        self.aba = d;
+                        self.sujo = true;
                         return false;
                     }
+                    Ajuste::Botoes => est.cfg.botoes ^= true,
+                    Ajuste::BotoesOrdem(mac) => est.cfg.botoes_mac = mac,
+                    Ajuste::BotoesCinza(c) => est.cfg.botoes_cinza = c,
+                    Ajuste::BotoesTam => {}
                     Ajuste::Dock => est.cfg.dock ^= true,
                     Ajuste::SemBarra => est.cfg.sem_barra ^= true,
                     Ajuste::Vidro => est.cfg.dock_vidro ^= true,
@@ -1212,17 +1237,17 @@ impl Ilha {
         let (w, c) = (self.pw.alvo, &est.cfg);
         ui.texto("Ajustes", 22.0, 32.0, 18.0, FORTE, branco(1.0), 200.0);
         ui.texto_dir(concat!("Cais ", env!("CARGO_PKG_VERSION")), w - 22.0, 33.0, 12.0, NORMAL, branco(0.38), 160.0);
-        self.escolha(ui, 54.0, &[(Ajuste::Aba(false), "Ilha", !self.aba_dock), (Ajuste::Aba(true), "Dock", self.aba_dock)]);
-        let linhas: &[(usize, Ajuste, &str, &str)] = if self.aba_dock {
-            &[
+        self.escolha(ui, 54.0, &[(Aba::Ilha, "Ilha"), (Aba::Dock, "Dock"), (Aba::Janelas, "Janelas")].map(|(a, n)| (Ajuste::Aba(a), n, self.aba == a)));
+        let linhas: &[(usize, Ajuste, &str, &str)] = match self.aba {
+            Aba::Janelas => &[(12, Ajuste::Botoes, "Bolinhas nas janelas", "No lugar de minimizar, maximizar e fechar")],
+            Aba::Dock => &[
                 (5, Ajuste::Dock, "Mostrar a dock", ""),
                 (6, Ajuste::SemBarra, "Esconder a barra do Windows", "Ela volta sozinha quando o Cais fecha"),
                 (7, Ajuste::Vidro, "Vidro", "Mostra o que está atrás, desfocado"),
                 (8, Ajuste::Lixeira, "Lixeira na dock", ""),
                 (11, Ajuste::MenuInicio, "Menu Iniciar do Cais", "Abre no botão da dock e na tecla Windows"),
-            ]
-        } else {
-            &[
+            ],
+            Aba::Ilha => &[
                 (0, Ajuste::Recolher, "Recolher sob janelas", "Vira uma linha; o mouse no alto da tela traz de volta"),
                 (1, Ajuste::Data, "Mostrar a data", ""),
                 (2, Ajuste::Segundos, "Mostrar os segundos", ""),
@@ -1230,7 +1255,7 @@ impl Ilha {
                 (9, Ajuste::Bandeja, "Ícones da bandeja", ""),
                 (10, Ajuste::TeclasSom, "Aviso de volume na ilha", "No lugar do aviso do Windows, nas teclas de volume"),
                 (4, Ajuste::Inicio, "Abrir junto com o Windows", ""),
-            ]
+            ],
         };
         let mut y = 96.0;
         for (n, a, nome, det) in linhas {
@@ -1248,7 +1273,16 @@ impl Ilha {
             y += h;
         }
         y += 24.0;
-        if self.aba_dock {
+        if self.aba == Aba::Janelas {
+            ui.texto("Ordem", 22.0, y, 13.5, MEDIO, branco(0.96), 200.0);
+            let o = [(Ajuste::BotoesOrdem(true), "Como no Mac", c.botoes_mac), (Ajuste::BotoesOrdem(false), "Como no Windows", !c.botoes_mac)];
+            self.escolha(ui, y + 18.0, &o);
+            self.amostra_botoes(ui, c, w - 22.0, y);
+            ui.texto("Cor", 22.0, y + 78.0, 13.5, MEDIO, branco(0.96), 200.0);
+            let o = [(Ajuste::BotoesCinza(false), "Sempre coloridas", !c.botoes_cinza), (Ajuste::BotoesCinza(true), "Só com o mouse", c.botoes_cinza)];
+            self.escolha(ui, y + 96.0, &o);
+            self.deslizante(ui, y + 154.0, "Tamanho", (c.botoes_tam - 9.0) / 11.0, &format!("{:.0}", c.botoes_tam), Ajuste::BotoesTam);
+        } else if self.aba == Aba::Dock {
             ui.texto("Esconder a dock", 22.0, y, 13.5, MEDIO, branco(0.96), 200.0);
             let m = |e: Esconder| (Ajuste::DockModo(e), c.dock_modo == e);
             let (a, b, d) = (m(Esconder::Nunca), m(Esconder::SobJanelas), m(Esconder::Sempre));
@@ -1269,6 +1303,20 @@ impl Ilha {
         ui.caixa(r, 15.0, cor(VERMELHO, if s { 0.34 } else { 0.20 }));
         ui.texto_meio("Sair do Cais", r.cx(), r.cy(), 12.5, MEDIO, cor(0xFF8A80, 1.0), 104.0);
         ui.texto_dir("Inspirado no Mac Island & Dock, de caliberda", w - 20.0, y, 10.5, NORMAL, branco(0.34), w - 140.0);
+    }
+}
+
+impl Ilha {
+    /// Como as bolinhas vão ficar, com os ajustes de agora.
+    fn amostra_botoes(&self, ui: &mut Ui<A>, c: &crate::config::Config, dir: f32, y: f32) {
+        let mut cores = [0xFF5F57, 0xFEBC2E, 0x28C840];
+        if !c.botoes_mac {
+            cores.rotate_left(1);
+        }
+        for (n, h) in cores.iter().rev().enumerate() {
+            let x = dir - c.botoes_tam / 2.0 - c.botoes_tam * 1.72 * n as f32;
+            ui.circulo(x, y, c.botoes_tam / 2.0, if c.botoes_cinza || !c.botoes { branco(0.24) } else { cor(*h, 1.0) });
+        }
     }
 }
 

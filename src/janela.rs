@@ -20,12 +20,16 @@ pub const AVISO_NOVIDADE: u32 = WM_APP + 1;
 pub const AVISO_SOM: u32 = WM_APP + 2;
 pub const AVISO_SAIDA_SOM: u32 = WM_APP + 3;
 pub const AVISO_ABRIR_AJUSTES: u32 = WM_APP + 4;
+/// A tecla Windows foi apertada e solta sozinha.
+pub const AVISO_INICIO: u32 = WM_APP + 5;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Ev {
     Move(HWND, i32, i32),
     Sai(HWND),
     Baixo(HWND, i32, i32),
+    /// Segundo clique de um clique duplo; vem depois do `Baixo` dele.
+    Dois(HWND, i32, i32),
     Cima(HWND, i32, i32),
     Direito(HWND, i32, i32),
     Meio(HWND, i32, i32),
@@ -38,6 +42,8 @@ pub enum Ev {
     BarraCriada,
     /// Outra janela veio para a frente, mudou de lugar ou foi minimizada.
     JanelasMudaram,
+    /// Uma janela começou a ser arrastada, ou foi solta.
+    Arrasto(Option<HWND>),
     /// Um botão do mouse desceu em qualquer lugar da tela.
     CliqueGlobal,
     /// Teclado, só para a janela que pediu foco.
@@ -45,8 +51,6 @@ pub enum Ev {
     Tecla(VIRTUAL_KEY),
     /// A janela com foco perdeu a vez para outra.
     SemFoco(HWND),
-    /// A tecla Windows foi apertada e solta sozinha.
-    TeclaInicio,
     /// Uma das teclas que o Cais pediu para o Windows.
     Atalho(u32),
     /// Outro programa minimizou uma janela nossa.
@@ -57,9 +61,6 @@ pub enum Ev {
 thread_local! {
     static FILA: RefCell<VecDeque<Ev>> = const { RefCell::new(VecDeque::new()) };
     static ESPECIAIS: RefCell<(u32, u32)> = const { RefCell::new((0, 0)) };
-    /// A tecla Windows está no fundo, e nada mais foi apertado junto.
-    static INICIO: std::cell::Cell<(bool, bool)> = const { std::cell::Cell::new((false, false)) };
-    static INICIO_EM: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
     /// Primeira metade de um caractere que vem em duas mensagens (emoji).
     static METADE: std::cell::Cell<u16> = const { std::cell::Cell::new(0) };
 }
@@ -120,6 +121,9 @@ unsafe extern "system" fn procedimento(h: HWND, m: u32, w: WPARAM, l: LPARAM) ->
                 SetCapture(h);
             }
             anotar(Ev::Baixo(h, x, y));
+            if m == WM_LBUTTONDBLCLK {
+                anotar(Ev::Dois(h, x, y));
+            }
         }
         WM_LBUTTONUP => {
             unsafe {
@@ -131,7 +135,7 @@ unsafe extern "system" fn procedimento(h: HWND, m: u32, w: WPARAM, l: LPARAM) ->
         WM_MBUTTONUP => anotar(Ev::Meio(h, x, y)),
         WM_MOUSEWHEEL => anotar(Ev::Roda(h, ((w.0 >> 16) & 0xFFFF) as i16 as i32)),
         WM_INPUT => {
-            if entrada_bruta(l) {
+            if clique_bruto(l) {
                 anotar(Ev::CliqueGlobal);
             }
             return unsafe { DefWindowProcW(h, m, w, l) };
@@ -179,92 +183,32 @@ unsafe extern "system" fn procedimento(h: HWND, m: u32, w: WPARAM, l: LPARAM) ->
     LRESULT(0)
 }
 
-/// Uma tecla que não existe em teclado nenhum. Apertada junto da tecla Windows, faz o Windows
-/// entender que é um atalho e não abrir o menu dele.
-const MASCARA: VIRTUAL_KEY = VIRTUAL_KEY(0xE8);
-
-/// Avisos crus do mouse e do teclado. Devolve `true` se um botão do mouse desceu.
-fn entrada_bruta(l: LPARAM) -> bool {
+fn clique_bruto(l: LPARAM) -> bool {
     unsafe {
         let mut r = RAWINPUT::default();
         let mut n = size_of::<RAWINPUT>() as u32;
         let cab = size_of::<RAWINPUTHEADER>() as u32;
         let lido = GetRawInputData(HRAWINPUT(l.0 as *mut _), RID_INPUT, Some(&mut r as *mut _ as *mut _), &mut n, cab);
-        if lido == u32::MAX {
+        if lido == u32::MAX || r.header.dwType != RIM_TYPEMOUSE.0 {
             return false;
         }
-        let desceu = r.header.dwType == RIM_TYPEMOUSE.0
-            && r.data.mouse.Anonymous.Anonymous.usButtonFlags as u32
-                & (RI_MOUSE_LEFT_BUTTON_DOWN | RI_MOUSE_RIGHT_BUTTON_DOWN | RI_MOUSE_MIDDLE_BUTTON_DOWN)
-                != 0;
-        if r.header.dwType == RIM_TYPEKEYBOARD.0 {
-            let k = r.data.keyboard;
-            tecla_bruta(VIRTUAL_KEY(k.VKey), k.Flags as u32 & RI_KEY_BREAK != 0);
-        }
-        if desceu {
-            let (baixa, _) = INICIO.get();
-            INICIO.set((baixa, false));
-        }
-        desceu
-    }
-}
-
-/// Há outra tecla no fundo agora? Quem solta a tecla Windows antes da outra também fez um atalho.
-fn outra_apertada() -> bool {
-    (8..0xFFu16)
-        .filter(|k| ![VK_LWIN.0, VK_RWIN.0, MASCARA.0].contains(k))
-        .any(|k| unsafe { GetAsyncKeyState(k as i32) } < 0)
-}
-
-fn tecla_bruta(k: VIRTUAL_KEY, soltou: bool) {
-    let (mut baixa, sozinha) = INICIO.get();
-    if matches!(k, VK_LWIN | VK_RWIN) && !soltou {
-        // segurar a tecla repete o aviso sem parar. Um aviso depois de muito tempo é um aperto
-        // novo: o anterior foi solto na tela de bloqueio, onde ninguém avisa
-        let antes = INICIO_EM.replace(Some(std::time::Instant::now()));
-        baixa &= antes.is_some_and(|t| t.elapsed().as_millis() < 1300);
-    }
-    match (k, soltou) {
-        (VK_LWIN | VK_RWIN, false) if !baixa => {
-            INICIO.set((true, true));
-            teclas(&[MASCARA]);
-        }
-        (VK_LWIN | VK_RWIN, false) => {}
-        (VK_LWIN | VK_RWIN, true) => {
-            INICIO.set((false, false));
-            if baixa && sozinha && !outra_apertada() {
-                anotar(Ev::TeclaInicio);
-            }
-        }
-        (MASCARA, _) => {}
-        // vale também quando ela sobe: em atalhos do Windows, só a subida chega até aqui
-        _ => INICIO.set((baixa, false)),
-    }
-}
-
-fn aparelho_bruto(central: HWND, uso: u16, sim: bool) {
-    let d = RAWINPUTDEVICE {
-        usUsagePage: 1,
-        usUsage: uso,
-        dwFlags: if sim { RIDEV_INPUTSINK } else { RIDEV_REMOVE },
-        hwndTarget: if sim { central } else { HWND::default() },
-    };
-    if let Err(e) = unsafe { RegisterRawInputDevices(&[d], size_of::<RAWINPUTDEVICE>() as u32) } {
-        crate::log!("entrada crua ({uso}): {e}");
+        let b = r.data.mouse.Anonymous.Anonymous.usButtonFlags as u32;
+        b & (RI_MOUSE_LEFT_BUTTON_DOWN | RI_MOUSE_RIGHT_BUTTON_DOWN | RI_MOUSE_MIDDLE_BUTTON_DOWN) != 0
     }
 }
 
 /// Liga ou desliga o aviso de cliques em qualquer lugar da tela. Fica ligado só enquanto
 /// há um painel aberto, para saber quando fechar.
 pub fn ouvir_cliques(central: HWND, sim: bool) {
-    aparelho_bruto(central, 2, sim);
-}
-
-/// Liga ou desliga a atenção à tecla Windows. As outras teclas só servem para saber que ela
-/// não foi apertada sozinha; nenhuma é guardada.
-pub fn ouvir_tecla_inicio(central: HWND, sim: bool) {
-    INICIO.set((false, false));
-    aparelho_bruto(central, 6, sim);
+    let d = RAWINPUTDEVICE {
+        usUsagePage: 1,
+        usUsage: 2,
+        dwFlags: if sim { RIDEV_INPUTSINK } else { RIDEV_REMOVE },
+        hwndTarget: if sim { central } else { HWND::default() },
+    };
+    if let Err(e) = unsafe { RegisterRawInputDevices(&[d], size_of::<RAWINPUTDEVICE>() as u32) } {
+        crate::log!("cliques globais: {e}");
+    }
 }
 
 pub fn registrar_classe(nome: PCWSTR) {

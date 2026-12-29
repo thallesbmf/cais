@@ -45,6 +45,7 @@ pub enum Nova {
     Conexao { rede: String, erro: Option<String> },
     Aparelhos(Vec<bluetooth::Aparelho>),
     Inicio(crate::vitrine::Novidade),
+    Botoes(isize, crate::botoes::Achado),
 }
 
 #[derive(Clone)]
@@ -80,6 +81,8 @@ pub enum Tarefa {
     Desconectar,
     Aparelhos,
     Aparelho(bluetooth::Aparelho, bool),
+    /// Achar os botões de uma janela.
+    Botoes(isize),
 }
 
 fn ler_rede() -> Rede {
@@ -217,6 +220,7 @@ pub fn iniciar(avisa: Avisa) -> Sender<Tarefa> {
                             avisa.mandar(Nova::Conexao { rede: rede.nome, erro: r.err() });
                         });
                     }
+                    Tarefa::Botoes(h) => avisa.mandar(Nova::Botoes(h, crate::botoes::medir(h))),
                     Tarefa::Aparelhos => match bluetooth::listar() {
                         Ok(v) => avisa.mandar(Nova::Aparelhos(v)),
                         Err(e) => crate::log!("bluetooth: {e}"),

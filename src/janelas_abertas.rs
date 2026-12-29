@@ -67,7 +67,7 @@ unsafe extern "system" fn cada(h: HWND, l: LPARAM) -> BOOL {
 }
 
 /// Deixa os cliques passarem ou está com a opacidade em zero.
-fn transparente(h: HWND) -> bool {
+pub fn transparente(h: HWND) -> bool {
     unsafe {
         let ex = GetWindowLongW(h, GWL_EXSTYLE) as u32;
         if ex & WS_EX_TRANSPARENT.0 != 0 {
