@@ -2,7 +2,6 @@ name: Windows
 on:
   push:
     branches: [main]
-    tags: ["v*"]
   workflow_dispatch:
 permissions:
   contents: write
@@ -24,17 +23,21 @@ jobs:
       - name: Abrir e mexer no Cais
         shell: pwsh
         run: ./testes/windows.ps1
-      # Uma etiqueta v1.2.3 vira um release com o programa pronto.
+      # Versão nova no Cargo.toml: depois de passar no teste acima, vira um release com o programa pronto.
       - name: Publicar o release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: github.ref == 'refs/heads/main'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $v = $env:GITHUB_REF_NAME.TrimStart("v")
+          $v = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          if (-not (Test-Path "novidades\$v.md")) { "sem novidades/$v.md: nada para publicar"; exit 0 }
+          $ja = gh release list --json tagName --jq '.[].tagName'
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          if ($ja -contains "v$v") { "a versao $v ja foi publicada"; exit 0 }
           Copy-Item target\release\cais.exe Cais.exe
           $h = (Get-FileHash Cais.exe -Algorithm SHA256).Hash.ToLower()
           $n = (Get-Content "novidades\$v.md" -Raw) + "`n`nSHA-256 do ``Cais.exe``: ``$h``"
           Set-Content notas.md $n -Encoding utf8
-          gh release create $env:GITHUB_REF_NAME Cais.exe recursos/LICENCAS-DE-TERCEIROS.txt --title "Cais $v" --notes-file notas.md
+          gh release create "v$v" Cais.exe recursos/LICENCAS-DE-TERCEIROS.txt --target $env:GITHUB_SHA --title "Cais $v" --notes-file notas.md
           if ($LASTEXITCODE -ne 0) { exit 1 }
