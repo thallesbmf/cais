@@ -285,12 +285,12 @@ Tecla 0x5B; Start-Sleep 1
 # a dock nos lados da tela, escolhida nos ajustes
 $meio = [int]($tela.Height / 2) - 60
 function PorDock($dx) {
-  [M]::GetWindowRect($ilha, [ref]$r) | Out-Null; Clique ($cx + 40) $cy "d"; Clique ($cx - 115) ($r.t + 70); Clique ($cx + $dx) ($r.t + 506); Clique 500 640; Start-Sleep 1
+  [M]::GetWindowRect($ilha, [ref]$r) | Out-Null; Clique ($cx + 40) $cy "d"; Clique ($cx - 115) ($r.t + 70); Clique ($cx + $dx) ($r.t + 506); Clique 60 660; Start-Sleep 1
   $q = New-Object M+R; [M]::GetWindowRect($dock, [ref]$q) | Out-Null; $q
 }
 $c1 = Widget "calendario"; $q = PorDock -133; "dock na esquerda: janela $($q.l),$($q.t)-$($q.r),$($q.b)"
 if ($q.l -ne 0 -or ($q.b - $q.t) -lt 300) { $falhas += "a dock nao foi para a esquerda" }
-Mover 35 $meio; Foto "ga-dock-esquerda"; Clique 35 $meio "d"; Foto "gb-dock-esquerda-menu"; Clique 500 640
+Mover 35 $meio; Foto "ga-dock-esquerda"; Clique 35 $meio "d"; Foto "gb-dock-esquerda-menu"; Clique 500 660
 Tecla 0x5B; Start-Sleep 2; Foto "gc-dock-esquerda-iniciar"; Tecla 0x5B; Start-Sleep 1
 $n = Start-Process notepad -PassThru; Start-Sleep 4; $nb = (Get-Process | Where-Object { $_.ProcessName -like "*notepad*" -and $_.MainWindowHandle -ne 0 } | Select-Object -First 1).MainWindowHandle
 if ($nb) { [F]::ShowWindow($nb, 3) | Out-Null }; Mover 500 400; Start-Sleep 2; $v1 = [M]::IsWindowVisible($dock); Mover 0 $meio; $v2 = [M]::IsWindowVisible($dock); Foto "gd-dock-esquerda-chamada"
@@ -547,7 +547,7 @@ if (Get-Process cais -ErrorAction SilentlyContinue) { $falhas += "sobrou um proc
 # o assistente inteiro, com um Claude de mentira nesta maquina
 $demo = "target\rapido\cais.exe"; $reg = "$env:TEMP\faro.log"; Remove-Item $reg, $cofre -ErrorAction SilentlyContinue
 $sv = Start-Process python -ArgumentList "testes\servidor.py", "8123", $reg -PassThru -WindowStyle Hidden; Start-Sleep 2
-(Get-Content $aj -Encoding utf8) -replace "^faro = .*", "faro = sim" -replace "^cursor_brincar = .*", "cursor_brincar = nao" -replace "^faro_lugar = .*", "faro_lugar = sim direita 74.0 baixo 0.0" | Set-Content $aj -Encoding utf8
+(Get-Content $aj -Encoding utf8) -replace "^faro = .*", "faro = sim" -replace "^cursor_brincar = .*", "cursor_brincar = nao" -replace "^faro_lugar = .*", "faro_lugar = sim direita 74.0 baixo 0.0" -replace "^dock_lado = .*", "dock_lado = baixo" | Set-Content $aj -Encoding utf8
 $env:CAIS_SERVIDOR = "127.0.0.1:8123"; "" | Set-Content "target\rapido\diagnostico.txt"
 $p = Start-Process $demo -PassThru; Start-Sleep 9
 function Permitir { $b = Balao; Clique ($b.l + 331) ($b.b - 85) }
