@@ -128,7 +128,7 @@ fn quem(h: HWND) -> Quem {
     unsafe {
         if let Ok(s) = SHGetPropertyStoreForWindow::<IPropertyStore>(h) {
             if let Ok(v) = s.GetValue(&PKEY_AppUserModel_ID) {
-                let id = v.to_string();
+                let id = crate::sistema::texto_da_propriedade(&v);
                 if !id.is_empty() {
                     q.id = id;
                 }
@@ -363,7 +363,7 @@ fn ler_atalho(p: &Path) -> Option<Fixado> {
         let id = l
             .cast::<IPropertyStore>()
             .and_then(|s| s.GetValue(&PKEY_AppUserModel_ID))
-            .map(|v| v.to_string())
+            .map(|v| crate::sistema::texto_da_propriedade(&v))
             .unwrap_or_default();
         let nome = p.file_stem()?.to_string_lossy().to_string();
         Some(Fixado { nome, abrir: p.to_string_lossy().to_string(), quem: Quem { id, exe } })

@@ -8,6 +8,19 @@ use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+/// Texto guardado em uma propriedade do Windows (nome de um dispositivo, identidade de um app).
+pub fn texto_da_propriedade(v: &windows::Win32::System::Com::StructuredStorage::PROPVARIANT) -> String {
+    use windows::Win32::System::Variant::{VT_BSTR, VT_LPWSTR};
+    unsafe {
+        let d = &v.Anonymous.Anonymous;
+        match d.vt {
+            VT_LPWSTR if !d.Anonymous.pwszVal.is_null() => d.Anonymous.pwszVal.to_string().unwrap_or_default(),
+            VT_BSTR => d.Anonymous.bstrVal.to_string(),
+            _ => String::new(),
+        }
+    }
+}
+
 fn ate_zero(b: &[u16]) -> String {
     String::from_utf16_lossy(&b[..b.iter().position(|c| *c == 0).unwrap_or(b.len())])
 }
