@@ -93,6 +93,12 @@ pub struct Config {
     pub troca: bool,
     /// No Alt+Tab, só os ícones, sem as miniaturas.
     pub troca_icones: bool,
+    /// As notificações saem da ilha, no lugar do aviso do Windows.
+    pub notas: bool,
+    /// Mostra o texto delas, e não só o app.
+    pub notas_texto: bool,
+    /// Segundos na tela.
+    pub notas_tempo: f32,
     pub fixados: Vec<Fixado>,
     /// Os apps presos na barra do Windows já foram trazidos uma vez.
     pub importou: bool,
@@ -135,6 +141,9 @@ impl Default for Config {
             arquivos: true,
             troca: true,
             troca_icones: false,
+            notas: true,
+            notas_texto: true,
+            notas_tempo: 6.0,
             fixados: vec![],
             importou: false,
         }
@@ -200,6 +209,9 @@ impl Config {
                 "arquivos" => c.arquivos = sim,
                 "troca" => c.troca = sim,
                 "troca_icones" => c.troca_icones = sim,
+                "notas" => c.notas = sim,
+                "notas_texto" => c.notas_texto = sim,
+                "notas_tempo" => c.notas_tempo = v.parse::<f32>().unwrap_or(6.0).clamp(3.0, 15.0),
                 "importou" => c.importou = sim,
                 "fixado" => c.fixados.extend(Fixado::ler(v)),
                 _ => {}
@@ -263,6 +275,7 @@ impl Config {
         s += &format!("dock_volume = {}\ndock_avisos = {}\narquivos = {}\n", b(self.dock_volume), b(self.dock_avisos), b(self.arquivos));
         s += &format!("cursor_brincar = {}\ncursor_espera = {:.0}\n", b(self.cursor_brincar), self.cursor_espera);
         s += &format!("troca = {}\ntroca_icones = {}\n", b(self.troca), b(self.troca_icones));
+        s += &format!("notas = {}\nnotas_texto = {}\nnotas_tempo = {:.0}\n", b(self.notas), b(self.notas_texto), self.notas_tempo);
         for f in &self.fixados {
             s += &format!("fixado = {}\n", f.texto());
         }

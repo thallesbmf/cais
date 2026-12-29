@@ -1,4 +1,5 @@
 //! A ilha: uma pílula preta no alto da tela que cresce e vira painel.
+mod notas;
 mod redes;
 mod som;
 pub use som::DA_ILHA;
@@ -27,6 +28,8 @@ const TOPO: f32 = 6.0;
 const CINZA: f32 = 0.56;
 const VERMELHO: u32 = 0xFF453A;
 const MARGEM: f32 = 44.0;
+/// Chaves de ligar e desligar nos ajustes.
+const CHAVES: usize = 25;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Painel {
@@ -35,6 +38,7 @@ pub enum Painel {
     Controle,
     Som,
     Bandeja,
+    Notas,
     Wifi,
     Bluetooth,
     Ajustes,
@@ -47,6 +51,7 @@ pub enum Aba {
     Dock,
     Janelas,
     Mouse,
+    Notas,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -87,6 +92,10 @@ pub enum Ajuste {
     Arquivos,
     Troca,
     TrocaIcones(bool),
+    Notas,
+    NotasTexto,
+    NotasTempo,
+    NotasQuieto,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -126,6 +135,13 @@ pub enum A {
     VolumeDe(usize),
     MudoDe(usize),
     Icone(usize),
+    NotaAbrir,
+    NotaFechar,
+    NotaCodigo,
+    NotaDaLista(usize),
+    NotaTirar(usize),
+    NotasLimpar,
+    NotasQuieto,
     Ajuste(Ajuste),
     Sair,
 }
@@ -136,14 +152,15 @@ enum Item {
     Rede,
     Volume,
     Relogio,
+    Sino,
     Bateria,
     Musica,
     Bandeja,
 }
 
-const ITENS: usize = 7;
+const ITENS: usize = 8;
 const ORDEM: [Item; ITENS] =
-    [Item::Controle, Item::Rede, Item::Volume, Item::Relogio, Item::Bateria, Item::Musica, Item::Bandeja];
+    [Item::Controle, Item::Rede, Item::Volume, Item::Relogio, Item::Sino, Item::Bateria, Item::Musica, Item::Bandeja];
 /// Ícones por linha no painel da bandeja.
 const COLUNAS: usize = 6;
 /// Segundos que o ponteiro pode esperar antes de começar a brincar.
@@ -178,8 +195,9 @@ pub struct Ilha {
     barras: [f32; 4],
     saidas: Vec<Saida>,
     mesa: som::Mesa,
+    mural: notas::Mural,
     pub redes: Redes,
-    chaves: [Suave; 22],
+    chaves: [Suave; CHAVES],
     /// Aba aberta nos ajustes.
     pub aba: Aba,
     tempo_arrasto: Option<f32>,
@@ -250,8 +268,9 @@ impl Ilha {
             barras: [0.16; 4],
             saidas: vec![],
             mesa: Default::default(),
+            mural: Default::default(),
             redes: Redes::default(),
-            chaves: [Suave::nova(0.0, 18.0); 22],
+            chaves: [Suave::nova(0.0, 18.0); CHAVES],
             aba: Aba::Ilha,
             tempo_arrasto: None,
             aberta_em: Instant::now(),
@@ -287,6 +306,8 @@ impl Ilha {
                 30.0 + t + if est.cfg.barrinhas { 22.0 } else { 0.0 }
             }
             Item::Musica => 0.0,
+            Item::Sino if est.cfg.notas && !est.notas.is_empty() => 28.0,
+            Item::Sino => 0.0,
             Item::Bandeja if est.cfg.bandeja && est.bandeja.iter().any(|i| !i.oculto) => 26.0,
             Item::Bandeja => 0.0,
         }
@@ -313,6 +334,7 @@ impl Ilha {
             Painel::Wifi => (340.0, self.redes.altura_wifi(est)),
             Painel::Bluetooth => (340.0, self.redes.altura_bluetooth(est)),
             Painel::Som => (340.0, self.altura_som()),
+            Painel::Notas => (380.0, self.altura_notas()),
             Painel::Ajustes => (
                 392.0,
                 match self.aba {
@@ -320,6 +342,7 @@ impl Ilha {
                     Aba::Dock => 660.0,
                     Aba::Janelas => 594.0,
                     Aba::Mouse => 588.0,
+                    Aba::Notas => 384.0,
                 },
             ),
         }
@@ -340,7 +363,7 @@ impl Ilha {
 
     // ------------------------------------------------------------ abrir, fechar, avisar
 
-    pub fn abrir(&mut self, p: Painel, est: &Estado, serv: &Servicos) {
+    pub fn abrir(&mut self, p: Painel, est: &mut Estado, serv: &Servicos) {
         if self.painel == Some(p) {
             return self.fechar();
         }
@@ -374,6 +397,8 @@ impl Ilha {
                 self.redes.abrir();
                 let _ = serv.trabalho.send(Tarefa::Aparelhos);
             }
+            Painel::Notas => self.abrir_notas(est),
+            Painel::Ajustes => est.quieto = crate::notas::quieto(),
             _ => {}
         }
         if self.aberto.v < 0.02 {
@@ -386,6 +411,7 @@ impl Ilha {
         }
         self.aberto.ir(1.0);
         self.aviso_ate = None;
+        self.recolher_nota();
         self.sujo = true;
     }
 
@@ -399,7 +425,7 @@ impl Ilha {
 
     /// Mostra a barra de volume dentro da pílula por um instante.
     pub fn avisar_volume(&mut self) {
-        if self.painel.is_none() {
+        if self.painel.is_none() && !self.mural.na_tela() {
             self.aviso_ate = Some(Instant::now() + Duration::from_millis(1400));
         }
         self.sujo = true;
@@ -427,7 +453,7 @@ impl Ilha {
         self.saidas = v;
     }
 
-    fn valores_chaves(&self, est: &Estado) -> [bool; 22] {
+    fn valores_chaves(&self, est: &Estado) -> [bool; CHAVES] {
         let c = &est.cfg;
         [
             c.recolher,
@@ -452,6 +478,9 @@ impl Ilha {
             c.dock_avisos,
             c.troca,
             c.cursor_brincar,
+            c.notas,
+            c.notas_texto,
+            est.quieto,
         ]
     }
 
@@ -460,6 +489,7 @@ impl Ilha {
     pub fn precisa_batida(&self, est: &Estado) -> bool {
         self.cam.visivel()
             && (self.aviso_ate.is_some()
+                || self.mural.na_tela()
                 || self.confirma.is_some()
                 || (self.painel == Some(Painel::Musica) && est.midia.tocando)
                 || self.titulo_ate.is_some()
@@ -477,6 +507,7 @@ impl Ilha {
                 self.sujo = true;
             }
         }
+        self.batida_da_nota(agora);
         if self.confirma.is_some_and(|(_, t)| t <= agora) {
             self.confirma = None;
             self.sujo = true;
@@ -598,18 +629,25 @@ impl Ilha {
     }
 
     /// Botão direito: o menu do ícone da bandeja, ou os ajustes.
-    pub fn direito(&mut self, x: i32, y: i32, est: &Estado, serv: &Servicos) {
+    pub fn direito(&mut self, x: i32, y: i32, est: &mut Estado, serv: &Servicos) {
         match self.zona_em(self.em_pontos(x, y)) {
             Some(Zona { acao: A::Icone(i), .. }) => {
                 if let Some(x) = est.bandeja.get(i) {
                     x.clicar(true);
                 }
             }
+            Some(Zona { acao: A::NotaAbrir | A::NotaFechar | A::NotaDaLista(_) | A::NotaTirar(_), .. }) => {
+                self.aba = Aba::Notas;
+                self.abrir(Painel::Ajustes, est, serv);
+            }
             _ => self.abrir(Painel::Ajustes, est, serv),
         }
     }
 
-    pub fn meio(&mut self, est: &Estado, serv: &Servicos) {
+    pub fn meio(&mut self, est: &mut Estado, serv: &Servicos) {
+        if self.mural.na_tela() {
+            return self.agir_nota(A::NotaFechar, est, serv);
+        }
         if let Some((_, m)) = est.som {
             serv.audio.calar(!m);
             self.avisar_volume();
@@ -623,6 +661,8 @@ impl Ilha {
         } else if let Some(p @ (Painel::Wifi | Painel::Bluetooth)) = self.painel {
             self.redes.rolar(passos, p == Painel::Wifi);
             self.sujo = true;
+        } else if self.painel == Some(Painel::Notas) {
+            self.rolar_notas(passos);
         } else if self.painel != Some(Painel::Som) || !self.roda_som(passos, serv) {
             self.mudar_volume(passos, est, serv);
         }
@@ -641,7 +681,7 @@ impl Ilha {
 
     /// Mostrando um aviso rápido agora.
     pub fn avisando(&self) -> bool {
-        self.aviso_ate.is_some()
+        self.aviso_ate.is_some() || self.mural.na_tela()
     }
 
     fn mudar_mes(&mut self, n: i32) {
@@ -673,6 +713,7 @@ impl Ilha {
             A::Ajuste(Ajuste::CursorTam) => est.cfg.cursor_tam = ((0.8 + v * 1.6) * 20.0).round() / 20.0,
             A::Ajuste(Ajuste::CursorBalanco) => est.cfg.cursor_balanco = (v * 1.6 * 20.0).round() / 20.0,
             A::Ajuste(Ajuste::CursorEspera) => est.cfg.cursor_espera = ESPERAS[(v * (ESPERAS.len() - 1) as f32).round() as usize],
+            A::Ajuste(Ajuste::NotasTempo) => est.cfg.notas_tempo = (3.0 + v * 12.0).round(),
             A::Ajuste(Ajuste::DockZoom) => est.cfg.dock_zoom = ((1.0 + v) * 20.0).round() / 20.0,
             _ => {}
         }
@@ -780,6 +821,7 @@ impl Ilha {
                 self.fechar();
             }
             A::MudoDe(i) => self.calar_programa(i, serv),
+            A::NotaAbrir | A::NotaFechar | A::NotaCodigo | A::NotaDaLista(_) | A::NotaTirar(_) | A::NotasLimpar | A::NotasQuieto => self.agir_nota(a, est, serv),
             A::Saida(i) => {
                 if let Some(s) = self.saidas.get(i) {
                     serv.audio.usar(&s.id);
@@ -816,6 +858,10 @@ impl Ilha {
                     Ajuste::DockAvisos => est.cfg.dock_avisos ^= true,
                     Ajuste::Troca => est.cfg.troca ^= true,
                     Ajuste::TrocaIcones(s) => est.cfg.troca_icones = s,
+                    Ajuste::Notas => est.cfg.notas ^= true,
+                    Ajuste::NotasTexto => est.cfg.notas_texto ^= true,
+                    Ajuste::NotasTempo => {}
+                    Ajuste::NotasQuieto => self.agir_nota(A::NotasQuieto, est, serv),
                     Ajuste::MenuInicio => est.cfg.inicio ^= true,
                     Ajuste::DockModo(m) => est.cfg.dock_modo = m,
                     Ajuste::DockTam | Ajuste::DockZoom => {}
@@ -864,7 +910,7 @@ impl Ilha {
         }
         self.primeira = false;
         let quer_linha =
-            self.coberta && est.cfg.recolher && self.mouse.is_none() && self.painel.is_none() && self.aviso_ate.is_none();
+            self.coberta && est.cfg.recolher && self.mouse.is_none() && self.painel.is_none() && self.aviso_ate.is_none() && !self.mural.na_tela();
         self.linha.ir(if quer_linha { 1.0 } else { 0.0 });
         self.aviso.ir(if self.aviso_ate.is_some() { 1.0 } else { 0.0 });
         let (pw, ph) = self.tamanho_painel(est);
@@ -875,19 +921,24 @@ impl Ilha {
             mexe |= self.chaves[i].passo(dt);
         }
         mexe |= self.linha.passo(dt) | self.aberto.passo(dt) | self.pw.passo(dt) | self.ph.passo(dt);
-        mexe |= self.aviso.passo(dt) | self.troca.passo(dt) | self.redes.passo(dt) | self.mesa.passo(dt);
+        mexe |= self.aviso.passo(dt) | self.troca.passo(dt) | self.redes.passo(dt) | self.mesa.passo(dt) | self.mural.passo(dt);
         let pisca = self.aberta_em.elapsed().as_millis() % 1060 < 560;
         let recortar = mexe;
 
         // a forma, entre linha, pílula, aviso e painel
         let natural = self.larguras.iter().map(|m| m.v.max(0.0)).sum::<f32>() + 14.0;
-        let (l, t) = (self.linha.v, self.aberto.v);
+        let (l, t, n) = (self.linha.v, self.aberto.v, self.mural.aberta.v);
         let w0 = mistura(natural, 240.0, self.aviso.v);
-        let w = mistura(mistura(w0, 120.0, l), self.pw.v, t).max(20.0);
-        let h1 = mistura(ALT, 5.0, l);
+        let w1 = mistura(mistura(w0, 120.0, l), notas::LARG_NOTA, n);
+        let w = mistura(w1, self.pw.v, t).max(20.0);
+        let h0 = mistura(ALT, 5.0, l);
+        let h1 = mistura(h0, self.mural.alt.v, n);
         let h = mistura(h1, self.ph.v, t).max(3.0);
-        let y = mistura(mistura(TOPO, 2.0, l), TOPO, t.clamp(0.0, 1.0)).max(0.0);
-        let raio = mistura(h1 / 2.0, 30.0, t.clamp(0.0, 1.0)).min(h / 2.0).min(w / 2.0);
+        // o quanto a forma já é a de um painel
+        let tn = t.max(n).clamp(0.0, 1.0);
+        let y = mistura(mistura(TOPO, 2.0, l), TOPO, tn).max(0.0);
+        let r1 = mistura(h0 / 2.0, 27.0, n.clamp(0.0, 1.0));
+        let raio = mistura(r1, 30.0, t.clamp(0.0, 1.0)).min(h / 2.0).min(w / 2.0);
 
         let larg_px = (((w + 2.0 * MARGEM) * e / 2.0).ceil() as i32) * 2;
         let alt_px = ((y + h + MARGEM) * e).ceil() as i32;
@@ -899,7 +950,7 @@ impl Ilha {
         // o realce acompanha o item sob o mouse
         let mut x = -natural / 2.0 + 7.0;
         let mut alvo = None;
-        if t < 0.3 && l < 0.5 && self.aviso.v < 0.5 {
+        if t.max(n) < 0.3 && l < 0.5 && self.aviso.v < 0.5 {
             for m in &self.larguras {
                 let r = Ret::novo(x, 0.0, m.v, TOPO + ALT);
                 if m.v > 8.0 && self.mouse.is_some_and(|p| r.tem(p)) {
@@ -925,7 +976,7 @@ impl Ilha {
         let topo_px = mon.livre.top;
         let mut cam = std::mem::replace(&mut self.cam, Camada::vazia());
         cam.quadro(mon.cx() - larg_px / 2, topo_px, larg_px, alt_px, |mut p| {
-            let tt = t.clamp(0.0, 1.0);
+            let tt = tn;
             let claro = 1.0 - l.clamp(0.0, 1.0);
             sombra(&mut p, na_tela, raio * e, mistura(10.0, 34.0, tt) * e, mistura(1.0, 8.0, tt) * e, mistura(0.22, 0.42, tt) * claro);
             let mut ui = Ui::nova(p, e, larg_px as f32 / 2.0, 0.0, mouse, tipos);
@@ -939,7 +990,7 @@ impl Ilha {
                 }
             }
             let av = self.aviso.v;
-            let vista = (1.0 - degrau(0.0, 0.35, t)) * (1.0 - degrau(0.0, 0.5, l));
+            let vista = (1.0 - degrau(0.0, 0.35, t.max(n))) * (1.0 - degrau(0.0, 0.5, l));
             ui.alfa = vista * (1.0 - degrau(0.0, 0.5, av));
             ui.clicavel = ui.alfa > 0.5;
             if ui.alfa > 0.01 {
@@ -949,6 +1000,13 @@ impl Ilha {
             ui.clicavel = false;
             if ui.alfa > 0.01 {
                 self.faixa_volume(&mut ui, est, w);
+            }
+            ui.alfa = degrau(0.5, 0.95, n) * (1.0 - degrau(0.0, 0.3, t)) * self.mural.troca.v;
+            ui.clicavel = self.mural.na_tela() && n > 0.6;
+            if ui.alfa > 0.01 {
+                ui.dx = -notas::LARG_NOTA / 2.0;
+                ui.dy = TOPO;
+                self.nota(&mut ui, est);
             }
             ui.alfa = degrau(0.55, 0.96, t) * self.troca.v;
             ui.clicavel = self.painel.is_some() && t > 0.6;
@@ -963,6 +1021,7 @@ impl Ilha {
                     Painel::Wifi => self.wifi(&mut ui, est, pisca),
                     Painel::Bluetooth => self.bluetooth(&mut ui, est),
                     Painel::Bandeja => self.bandeja(&mut ui, est),
+                    Painel::Notas => self.lista_de_notas(&mut ui, est),
                     Painel::Ajustes => self.ajustes(&mut ui, est),
                 }
             }
@@ -971,7 +1030,7 @@ impl Ilha {
         self.cam = cam;
         self.zonas = zonas;
         self.sujo = false;
-        self.parada = !mexe && self.painel.is_none() && [l, t, self.aviso.v, self.realce.v].iter().all(|v| *v == 0.0);
+        self.parada = !mexe && self.painel.is_none() && [l, t, n, self.aviso.v, self.realce.v].iter().all(|v| *v == 0.0);
         mexe
     }
 
@@ -1050,6 +1109,15 @@ impl Ilha {
                         };
                         ui.icone(icone_bateria(b), x + 14.0, cy, 20.0, c);
                         ui.texto(&porcento(b.carga), x + 27.0, cy, 12.0, MEDIO, branco(0.85), f32::MAX);
+                    }
+                }
+                Item::Sino => {
+                    ui.zona(r, A::Abrir(Painel::Notas));
+                    let novas = est.notas.iter().any(|n| !n.lida);
+                    ui.icone(Ico::Sino, cx, cy, 16.0, branco(if novas { 0.95 } else { 0.5 }));
+                    if novas {
+                        ui.circulo(cx + 5.5, cy - 5.5, 4.6, cor(0x000000, 1.0));
+                        ui.circulo(cx + 5.5, cy - 5.5, 3.2, cor(VERMELHO, 1.0));
                     }
                 }
                 Item::Bandeja => {
@@ -1312,8 +1380,13 @@ impl Ilha {
         let (w, c) = (self.pw.alvo, &est.cfg);
         ui.texto("Ajustes", 22.0, 32.0, 18.0, FORTE, branco(1.0), 200.0);
         ui.texto_dir(concat!("Cais ", env!("CARGO_PKG_VERSION")), w - 22.0, 33.0, 12.0, NORMAL, branco(0.38), 160.0);
-        self.escolha(ui, 54.0, &[(Aba::Ilha, "Ilha"), (Aba::Dock, "Dock"), (Aba::Janelas, "Janelas"), (Aba::Mouse, "Mouse")].map(|(a, n)| (Ajuste::Aba(a), n, self.aba == a)));
+        self.escolha(ui, 54.0, &[(Aba::Ilha, "Ilha"), (Aba::Dock, "Dock"), (Aba::Janelas, "Janelas"), (Aba::Mouse, "Mouse"), (Aba::Notas, "Avisos")].map(|(a, n)| (Ajuste::Aba(a), n, self.aba == a)));
         let linhas: &[(usize, Ajuste, &str, &str)] = match self.aba {
+            Aba::Notas => &[
+                (22, Ajuste::Notas, "Notificações na ilha", "No lugar do aviso do Windows no canto da tela"),
+                (23, Ajuste::NotasTexto, "Mostrar o que elas dizem", "Desligado, aparece só de qual app é"),
+                (24, Ajuste::NotasQuieto, "Não incomodar", "O mesmo do Windows: elas vão direto para a lista"),
+            ],
             Aba::Mouse => &[
                 (13, Ajuste::Cursor, "Cursor do Cais", "Balança com o movimento, sem atrasar"),
                 (21, Ajuste::CursorBrincar, "Brincar quando fica parado", "Dança, pesca, dorme... até você mexer nele"),
@@ -1383,6 +1456,8 @@ impl Ilha {
             self.deslizante(ui, y + 110.0, "Balanço", c.cursor_balanco / 1.6, &porcento(c.cursor_balanco), Ajuste::CursorBalanco);
             let k = ESPERAS.iter().position(|e| *e >= c.cursor_espera).unwrap_or(ESPERAS.len() - 1);
             self.deslizante(ui, y + 144.0, "Brinca após", k as f32 / (ESPERAS.len() - 1) as f32, &format!("{:.0} s", c.cursor_espera), Ajuste::CursorEspera);
+        } else if self.aba == Aba::Notas {
+            self.deslizante(ui, y + 2.0, "Na tela por", (c.notas_tempo - 3.0) / 12.0, &format!("{:.0} s", c.notas_tempo), Ajuste::NotasTempo);
         } else if self.aba == Aba::Dock {
             ui.texto("Esconder a dock", 22.0, y, 13.5, MEDIO, branco(0.96), 200.0);
             let m = |e: Esconder| (Ajuste::DockModo(e), c.dock_modo == e);

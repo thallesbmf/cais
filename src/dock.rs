@@ -382,11 +382,11 @@ impl Dock {
         }
     }
 
-    pub fn veio_para_frente(&mut self, h: HWND) {
-        if let Some(i) = self.itens.iter_mut().find(|i| i.janelas.contains(&h)) {
-            self.sujo |= i.atencao;
-            i.atencao = false;
-        }
+    pub fn veio_para_frente(&mut self, h: HWND) -> Option<&Quem> {
+        let i = self.itens.iter_mut().find(|i| i.janelas.contains(&h))?;
+        self.sujo |= i.atencao;
+        i.atencao = false;
+        Some(&i.quem)
     }
 
     /// Os números de mensagens de agora.

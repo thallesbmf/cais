@@ -126,6 +126,47 @@ pub fn cenas(c: &mut Cais) {
     assentar(ilha, est, "19_ajustes_janelas", 400);
     ilha.aba = crate::ilha::Aba::Mouse;
     assentar(ilha, est, "21_ajustes_mouse", 400);
+    ilha.aba = crate::ilha::Aba::Notas;
+    assentar(ilha, est, "26_ajustes_avisos", 400);
+    ilha.fechar();
+    assentar(ilha, est, "10_fechada", 400);
+    // uma foto de mentira: um rosto feito de duas bolas
+    let rosto = |a: u32, b: u32| {
+        let mut p = tiny_skia::Pixmap::new(96, 96)?;
+        p.fill(cor(a, 1.0));
+        let mut t = tiny_skia::Paint { anti_alias: true, ..Default::default() };
+        t.set_color(cor(b, 1.0));
+        for (x, y, r) in [(48.0, 38.0, 17.0), (48.0, 98.0, 36.0)] {
+            p.fill_path(&tiny_skia::PathBuilder::from_circle(x, y, r)?, &t, tiny_skia::FillRule::Winding, tiny_skia::Transform::identity(), None);
+        }
+        Some(Arc::new(p))
+    };
+    let n = crate::notas::Nota::fingir;
+    let (roxo, verde, azul, rosa) = (icone_falso(0x5865F2), icone_falso(0x25D366), icone_falso(0x2AABEE), icone_falso(0xE2557A));
+    est.notas = vec![
+        n("Marina", "Chegou! Tá na portaria, desce aqui", verde.clone(), rosto(0x2B5B84, 0xF2C9A1), 0),
+        n("Pedro (#geral)", "bora uma partida? o Lucas e a Bia já entraram, só falta você pra fechar o time, e hoje não vale sair no meio", roxo.clone(), rosto(0x3A2B52, 0xB98CFF), 4),
+        n("Banco", "Seu código de confirmação é 482913. Não passe para ninguém.", azul.clone(), None, 38),
+        n("Atualização pronta", "Reinicie o computador quando puder.", None, None, 190),
+        n("Loja de jogos", "Um jogo da sua lista está com 70% de desconto.", rosa.clone(), None, 1700),
+        n("Ana", "", verde, rosto(0x6B3A3A, 0xFFD9B8), 9000),
+    ];
+    ilha.medir_notas(est, tipos);
+    assentar(ilha, est, "27_sino", 400);
+    for (i, nome) in [(0, "28_nota"), (1, "29_nota_longa"), (2, "30_nota_codigo")] {
+        let x = est.notas[i].clone();
+        ilha.notificar(x, est, tipos);
+        ilha.parar_nota();
+        assentar(ilha, est, nome, 400);
+    }
+    ilha.recolher_nota();
+    assentar(ilha, est, "31_nota_saindo", 9);
+    assentar(ilha, est, "10_fechada", 400);
+    ilha.abrir(Painel::Notas, est, serv);
+    assentar(ilha, est, "32_notas", 400);
+    est.notas.clear();
+    ilha.medir_notas(est, tipos);
+    assentar(ilha, est, "33_notas_vazia", 400);
     crate::cursor::cenas(&crate::registro::pasta());
     let t = Instant::now();
     for _ in 0..200 {
