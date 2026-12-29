@@ -1509,6 +1509,7 @@ impl Cais {
                 self.canto.recado(h, e, quer);
             }
             Ev::Relogio(BATIDA) => {
+                self.conferir |= self.botoes.hora_de_procurar();
                 self.canto.batida();
                 self.ilha.batida(est, serv);
                 self.dock.batida();

@@ -403,6 +403,40 @@ if (-not (Faixa $nb)) { $falhas += "o Bloco de Notas ficou sem bolinhas" } else 
   if ([J]::IsWindow($nb)) { $falhas += "a bolinha vermelha nao fechou" }
 }
 Get-Process | Where-Object { $_.ProcessName -like "*notepad*" } | Stop-Process -Force
+
+# um programa que desenha os proprios botoes e nao conta ao Windows onde eles ficam, como o Zed
+Add-Type -ReferencedAssemblies System.Windows.Forms, System.Windows.Forms.Primitives, System.Drawing.Common, System.Drawing.Primitives, System.ComponentModel.Primitives, Microsoft.Win32.SystemEvents @"
+using System; using System.Drawing; using System.Windows.Forms;
+public class Calada : Form {
+  public Calada() { Text = "Janela calada"; StartPosition = FormStartPosition.Manual; Bounds = new Rectangle(120, 140, 700, 420); BackColor = Color.FromArgb(28, 34, 48); ResizeRedraw = true; }
+  protected override void WndProc(ref Message m) {
+    if (m.Msg == 0x83 && m.WParam != IntPtr.Zero) { m.Result = IntPtr.Zero; return; }
+    if (m.Msg == 0x84) { m.Result = (IntPtr)1; return; }
+    base.WndProc(ref m);
+  }
+  protected override void OnPaint(PaintEventArgs e) {
+    int d = WindowState == FormWindowState.Maximized ? 8 : 0, x = ClientSize.Width - 20 - d, y = 16 + d; var g = e.Graphics;
+    g.DrawLine(Pens.White, x - 5, y - 5, x + 5, y + 5); g.DrawLine(Pens.White, x - 5, y + 5, x + 5, y - 5);
+    g.DrawRectangle(Pens.White, x - 41, y - 5, 10, 10); g.DrawLine(Pens.White, x - 77, y, x - 67, y);
+  }
+}
+"@
+# quanto as bolinhas demoram para vir, e quantas vezes elas somem depois disso
+function Vigiar($h, $seg) {
+  $c = [Diagnostics.Stopwatch]::StartNew(); $tem = $false; $veio = -1; $somem = 0
+  while ($c.Elapsed.TotalSeconds -lt $seg) {
+    [System.Windows.Forms.Application]::DoEvents(); $a = [bool](Faixa $h)
+    if ($a -and $veio -lt 0) { $veio = $c.ElapsedMilliseconds }; if ($tem -and -not $a) { $somem++ }; $tem = $a; Start-Sleep -Milliseconds 10
+  }
+  [pscustomobject]@{ veio = $veio; somem = $somem; tem = $tem }
+}
+$fc = New-Object Calada; $fc.Show(); [M]::SetCursorPos(400, 400) | Out-Null; [M]::mouse_event(2, 0, 0, 0, 0); [M]::mouse_event(4, 0, 0, 0, 0); $v = Vigiar $fc.Handle 9
+"janela que desenha os botoes: bolinhas depois de $($v.veio) ms, sumiram $($v.somem) vezes; $(Descreve $fc.Handle)"; Foto "p-calada"
+if (-not $v.tem -or $v.somem -gt 0) { $falhas += "as bolinhas piscaram em uma janela que desenha os proprios botoes" }
+$fc.WindowState = "Maximized"; $v = Vigiar $fc.Handle 6; "maximizada: sumiram $($v.somem) vezes; $(Descreve $fc.Handle)"
+if (-not $v.tem -or $v.somem -gt 1) { $falhas += "as bolinhas piscaram ao maximizar uma janela que desenha os proprios botoes" }
+$fc.Close(); Start-Sleep 1
+
 $edge = "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
 if (Test-Path $edge) {
   Start-Process $edge "--no-first-run --no-default-browser-check --window-position=60,90 --window-size=800,500 about:blank"; Start-Sleep 9
