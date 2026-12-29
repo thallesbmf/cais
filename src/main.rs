@@ -206,6 +206,8 @@ struct Cais {
     ignora_barra_ate: Instant,
     /// Quem faz os vidros. Fica sempre aberta: abrir e fechar custa mais que manter.
     oficina: Option<cristal::Oficina>,
+    /// Jeito de fazer o vidro que serve neste computador, e se já foi conferido na tela.
+    modo_vidro: (cristal::Modo, bool),
     /// As teclas de volume estão com o Cais.
     teclas_som: bool,
 }
@@ -262,6 +264,7 @@ impl Cais {
             ouve_bandeja: None,
             ignora_barra_ate: Instant::now(),
             oficina: cristal::Oficina::nova().inspect_err(|e| log!("sem vidro de verdade: {e}")).ok(),
+            modo_vidro: (cristal::Modo::Compositor, false),
             teclas_som: false,
         })
     }
@@ -269,15 +272,39 @@ impl Cais {
     /// Liga o vidro de verdade quando o Windows está com os efeitos de transparência ligados.
     fn rever_vidro(&mut self) {
         let quer = self.est.cfg.dock && self.est.cfg.dock_vidro && sistema::transparencia();
-        if quer == self.dock.cristal.is_some() {
+        if quer != self.dock.cristal.is_some() {
+            self.dock.cristal = if quer { self.novo_vidro(w!("Cais - vidro")) } else { None };
+            self.dock.sujo = true;
+        }
+    }
+
+    fn novo_vidro(&mut self, titulo: PCWSTR) -> Option<cristal::Cristal> {
+        let o = self.oficina.as_ref()?;
+        while self.modo_vidro.0 != cristal::Modo::Nenhum {
+            match cristal::Cristal::novo(o, titulo, self.modo_vidro.0) {
+                Ok(c) => return Some(c),
+                Err(e) => {
+                    log!("vidro {:?}: {e}", self.modo_vidro.0);
+                    self.modo_vidro = (self.modo_vidro.0.seguinte(), false);
+                }
+            }
+        }
+        None
+    }
+
+    /// Uma vez só: olha se o vidro saiu mesmo transparente; se não, tenta o outro jeito.
+    fn conferir_vidro(&mut self) {
+        if self.modo_vidro.1 {
             return;
         }
-        self.dock.cristal = match (&self.oficina, quer) {
-            (Some(o), true) => {
-                cristal::Cristal::novo(o, w!("Cais - vidro")).inspect_err(|e| log!("vidro da dock: {e}")).ok()
-            }
-            _ => None,
-        };
+        let Some(ok) = self.dock.cristal.as_ref().and_then(|c| c.funciona()) else { return };
+        log!("vidro {:?}: {}", self.modo_vidro.0, if ok { "funciona" } else { "saiu preto" });
+        if ok {
+            self.modo_vidro.1 = true;
+            return;
+        }
+        self.modo_vidro.0 = self.modo_vidro.0.seguinte();
+        self.dock.cristal = self.novo_vidro(w!("Cais - vidro"));
         self.dock.sujo = true;
     }
 
@@ -669,6 +696,7 @@ impl Cais {
         self.segundos += 1;
         self.conferir = true;
         self.dock.conferir_mouse();
+        self.conferir_vidro();
         self.ilha.sujo |= self.est.atualizar_relogio();
         if self.segundos % 5 == 0 {
             self.ilha.sujo |= bandeja::limpar(&mut self.est.bandeja);
