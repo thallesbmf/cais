@@ -40,6 +40,27 @@ pub enum Esconder {
     Sempre,
 }
 
+/// Em que beirada da tela a dock fica.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Lado {
+    Baixo,
+    Esquerda,
+    Direita,
+}
+
+impl Lado {
+    fn nome(self) -> &'static str {
+        match self {
+            Lado::Baixo => "baixo",
+            Lado::Esquerda => "esquerda",
+            Lado::Direita => "direita",
+        }
+    }
+    fn ler(s: &str) -> Lado {
+        [Lado::Esquerda, Lado::Direita].into_iter().find(|l| l.nome() == s).unwrap_or(Lado::Baixo)
+    }
+}
+
 /// Um widget da área de trabalho: se está à vista e a distância até as beiradas mais próximas.
 /// Contar da beirada mais perto deixa cada um no seu canto quando a tela ou o tamanho muda.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -87,6 +108,7 @@ pub struct Config {
     /// As teclas de volume mostram a barra da ilha em vez do aviso do Windows.
     pub teclas_som: bool,
     pub dock: bool,
+    pub dock_lado: Lado,
     pub dock_modo: Esconder,
     pub dock_tam: f32,
     pub dock_zoom: f32,
@@ -169,6 +191,7 @@ impl Default for Config {
             bandeja: true,
             teclas_som: true,
             dock: true,
+            dock_lado: Lado::Baixo,
             dock_modo: Esconder::SobJanelas,
             dock_tam: 50.0,
             dock_zoom: 1.5,
@@ -242,6 +265,7 @@ impl Config {
                 "bandeja" => c.bandeja = sim,
                 "teclas_som" => c.teclas_som = sim,
                 "dock" => c.dock = sim,
+                "dock_lado" => c.dock_lado = Lado::ler(v),
                 "dock_esconder" => {
                     c.dock_modo = match v {
                         "nunca" => Esconder::Nunca,
@@ -320,10 +344,11 @@ impl Config {
             self.tamanho,
         );
         s += &format!(
-            "bandeja = {}\nteclas_som = {}\ndock = {}\ndock_esconder = {}\ndock_tamanho = {:.0}\ndock_zoom = {:.2}\ndock_vidro = {}\nlixeira = {}\ninicio = {}\nsem_barra = {}\nimportou = {}\n",
+            "bandeja = {}\nteclas_som = {}\ndock = {}\ndock_lado = {}\ndock_esconder = {}\ndock_tamanho = {:.0}\ndock_zoom = {:.2}\ndock_vidro = {}\nlixeira = {}\ninicio = {}\nsem_barra = {}\nimportou = {}\n",
             b(self.bandeja),
             b(self.teclas_som),
             b(self.dock),
+            self.dock_lado.nome(),
             d,
             self.dock_tam,
             self.dock_zoom,

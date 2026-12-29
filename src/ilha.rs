@@ -12,7 +12,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY;
 use self::redes::Redes;
 use crate::anim::*;
 use crate::audio::Saida;
-use crate::config::{CorCursor, Esconder, Titulo};
+use crate::config::{CorCursor, Esconder, Lado, Titulo};
 use crate::grafico::*;
 use crate::icones::Ico;
 use crate::janela::{self, Camada, Monitor};
@@ -85,6 +85,7 @@ pub enum Ajuste {
     DockVolume,
     DockAvisos,
     MenuInicio,
+    DockLado(Lado),
     DockModo(Esconder),
     DockTam,
     DockZoom,
@@ -383,7 +384,7 @@ impl Ilha {
                 448.0,
                 match self.aba {
                     Aba::Ilha => 658.0,
-                    Aba::Dock => 660.0,
+                    Aba::Dock => 722.0,
                     Aba::Janelas => 594.0,
                     Aba::Mouse => 588.0,
                     Aba::Notas => 384.0,
@@ -949,6 +950,7 @@ impl Ilha {
                     Ajuste::BateriaMedio(m) => est.cfg.bateria_medio = m,
                     Ajuste::NotasQuieto => self.agir_nota(A::NotasQuieto, est, serv),
                     Ajuste::MenuInicio => est.cfg.inicio ^= true,
+                    Ajuste::DockLado(l) => est.cfg.dock_lado = l,
                     Ajuste::DockModo(m) => est.cfg.dock_modo = m,
                     Ajuste::DockTam | Ajuste::DockZoom => {}
                     Ajuste::Recolher => est.cfg.recolher ^= true,
@@ -1622,10 +1624,14 @@ impl Ilha {
                 ui.texto(t, 22.0, y + 106.0 + 17.0 * i as f32, 12.0, NORMAL, branco(0.48), w - 44.0);
             }
         } else if self.aba == Aba::Dock {
+            ui.texto("Lugar na tela", 22.0, y, 13.5, MEDIO, branco(0.96), 200.0);
+            let o = [(Lado::Esquerda, "Esquerda"), (Lado::Baixo, "Embaixo"), (Lado::Direita, "Direita")];
+            self.escolha(ui, y + 16.0, &o.map(|(l, n)| (Ajuste::DockLado(l), n, c.dock_lado == l)));
+            y += 68.0;
             ui.texto("Esconder a dock", 22.0, y, 13.5, MEDIO, branco(0.96), 200.0);
             let m = |e: Esconder| (Ajuste::DockModo(e), c.dock_modo == e);
             let (a, b, d) = (m(Esconder::Nunca), m(Esconder::SobJanelas), m(Esconder::Sempre));
-            self.escolha(ui, y + 18.0, &[(a.0, "Nunca", a.1), (b.0, "Sob janelas", b.1), (d.0, "Sempre", d.1)]);
+            self.escolha(ui, y + 16.0, &[(a.0, "Nunca", a.1), (b.0, "Sob janelas", b.1), (d.0, "Sempre", d.1)]);
             self.deslizante(ui, y + 76.0, "Tamanho", (c.dock_tam - 34.0) / 42.0, &format!("{:.0}", c.dock_tam), Ajuste::DockTam);
             self.deslizante(ui, y + 110.0, "Zoom", c.dock_zoom - 1.0, &porcento(c.dock_zoom), Ajuste::DockZoom);
         } else {

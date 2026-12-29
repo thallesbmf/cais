@@ -282,6 +282,26 @@ Tecla 0x1B; Start-Sleep 1
 if (-not [M]::IsWindowVisible($ini) -or (NaFrente) -ne "CaisInicio") { $falhas += "segurar a tecla Windows nao abriu o menu do Cais" }
 Tecla 0x5B; Start-Sleep 1
 
+# a dock nos lados da tela, escolhida nos ajustes
+$meio = [int]($tela.Height / 2) - 60
+function PorDock($dx) {
+  [M]::GetWindowRect($ilha, [ref]$r) | Out-Null; Clique ($cx + 40) $cy "d"; Clique ($cx - 115) ($r.t + 70); Clique ($cx + $dx) ($r.t + 506); Clique 500 640; Start-Sleep 1
+  $q = New-Object M+R; [M]::GetWindowRect($dock, [ref]$q) | Out-Null; $q
+}
+$c1 = Widget "calendario"; $q = PorDock -133; "dock na esquerda: janela $($q.l),$($q.t)-$($q.r),$($q.b)"
+if ($q.l -ne 0 -or ($q.b - $q.t) -lt 300) { $falhas += "a dock nao foi para a esquerda" }
+Mover 35 $meio; Foto "ga-dock-esquerda"; Clique 35 $meio "d"; Foto "gb-dock-esquerda-menu"; Clique 500 640
+Tecla 0x5B; Start-Sleep 2; Foto "gc-dock-esquerda-iniciar"; Tecla 0x5B; Start-Sleep 1
+$n = Start-Process notepad -PassThru; Start-Sleep 4; $nb = (Get-Process | Where-Object { $_.ProcessName -like "*notepad*" -and $_.MainWindowHandle -ne 0 } | Select-Object -First 1).MainWindowHandle
+if ($nb) { [F]::ShowWindow($nb, 3) | Out-Null }; Mover 500 400; Start-Sleep 2; $v1 = [M]::IsWindowVisible($dock); Mover 0 $meio; $v2 = [M]::IsWindowVisible($dock); Foto "gd-dock-esquerda-chamada"
+"com uma janela maximizada: dock a vista $v1; com o mouse na beirada: $v2"; if ($v1 -or -not $v2) { $falhas += "a dock da esquerda nao se escondeu, ou nao voltou com o mouse" }
+Get-Process | Where-Object { $_.ProcessName -like "*notepad*" } | Stop-Process -Force; Start-Sleep 2
+$q = PorDock 133; $c2 = Widget "calendario"; "dock na direita: janela $($q.l),$($q.t)-$($q.r),$($q.b); o calendario andou $($c2.l - $c1.l)"
+if ($q.r -ne $tela.Width) { $falhas += "a dock nao foi para a direita" }
+Mover ($tela.Width - 35) $meio; Foto "ge-dock-direita"
+$q = PorDock 0; $c2 = Widget "calendario"; "dock embaixo de novo: janela $($q.l),$($q.t)-$($q.r),$($q.b); o calendario andou $($c2.l - $c1.l)"
+if ($q.b -ne $tela.Height -or $c2.l -ne $c1.l) { $falhas += "a dock ou os widgets nao voltaram para o lugar" }
+
 # o Faro: ligado pelos ajustes, com a internet de verdade e uma chave de mentira
 function DoFaro($n) { $h = [M]::FindWindow("CaisFaro", "Cais - $n"); $q = New-Object M+R; if ($h -ne 0) { [M]::GetWindowRect($h, [ref]$q) | Out-Null }; [pscustomobject]@{ h = $h; v = ($h -ne 0 -and [M]::IsWindowVisible($h)); l = $q.l; t = $q.t; r = $q.r; b = $q.b; x = [int](($q.l + $q.r) / 2); y = $q.b - 40 } }
 # o balao, sem a margem da sombra
@@ -497,9 +517,10 @@ Start-Sleep 1
 if (-not (Barra)) { $falhas += "a barra do Windows nao voltou ao fechar" }
 
 $aj = "$env:LOCALAPPDATA\Cais\ajustes.txt"
-(Get-Content $aj -Encoding utf8) -replace "dock_esconder = .*", "dock_esconder = nunca" -replace "cursor_brincar = .*", "cursor_brincar = sim" -replace "cursor_espera = .*", "cursor_espera = 2" | Set-Content $aj -Encoding utf8
+(Get-Content $aj -Encoding utf8) -replace "dock_esconder = .*", "dock_esconder = nunca" -replace "dock_lado = .*", "dock_lado = esquerda" -replace "cursor_brincar = .*", "cursor_brincar = sim" -replace "cursor_espera = .*", "cursor_espera = 2" | Set-Content $aj -Encoding utf8
 $p = Start-Process $Exe -PassThru; [M]::SetCursorPos(560, 380) | Out-Null; Start-Sleep 5
-"aberto de novo com a dock fixa, barra do Windows: $(Barra), area livre: $(AreaLivre)"
+"aberto de novo com a dock fixa na esquerda, barra do Windows: $(Barra), area livre: $(AreaLivre)"
+if ((AreaLivre)[0] -ne 76) { $falhas += "a dock fixa na esquerda nao guardou o lugar dela" }
 # o ponteiro sozinho brinca; com o mouse mexido, volta na hora
 "ponteiro brincando: $(Ponteiro)"; $q = Get-Process -Id $p.Id; $antes = $q.TotalProcessorTime.TotalMilliseconds; $ini = Get-Date
 $tira = New-Object System.Drawing.Bitmap 1920, 960; $gt = [System.Drawing.Graphics]::FromImage($tira)

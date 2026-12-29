@@ -204,6 +204,24 @@ pub fn cenas(c: &mut Cais) {
         d.quadro(&c.est, &c.tipos, &c.mon, 0.016);
     }
     d.cam.salvar("22_dock_numeros.bgra");
+    for (lado, nome) in [(Lado::Esquerda, "53_dock_esquerda"), (Lado::Direita, "54_dock_direita")] {
+        c.est.cfg.dock_lado = lado;
+        d.quadro(&c.est, &c.tipos, &c.mon, 0.016);
+        d.fingir_mouse();
+        for _ in 0..200 {
+            d.quadro(&c.est, &c.tipos, &c.mon, 0.016);
+        }
+        d.cam.salvar(&format!("{nome}.bgra"));
+        if let Gesto::Menu(_, x, y, para) = d.direito(if lado == Lado::Esquerda { 40 } else { 400 }, 250) {
+            let l = vec![Linha::nova("Abrir mais uma", Some(Ico::Mais), M::Nova(1)), Linha::nova("Soltar da dock", Some(Ico::Alfinete), M::Soltar(1)), Linha::Risco, Linha::perigo("Fechar tudo", Some(Ico::Fechar), M::Fechar(1))];
+            c.menu.abrir(l, (x, y), para, &c.tipos);
+            for _ in 0..200 {
+                c.menu.quadro(c.est.acento, &c.tipos, &c.mon, 0.016);
+            }
+            c.menu.cam.salvar(&format!("{nome}_menu.bgra"));
+        }
+    }
+    c.est.cfg.dock_lado = Lado::Baixo;
     let v = |n: usize| -> Vec<(&str, f32, Option<Arc<crate::imagens::Icone>>)> {
         let cores = [0x5865F2, 0x25D366, 0x2AABEE, 0xE2557A, 0xFFB020, 0x9B59B6, 0x2BB673];
         let nomes = ["Conversas | #geral", "Projeto novo — Editor", "Página inicial", "Downloads", "Música da semana", "Calculadora", "Reunião de quinta, ata completa.docx"];
@@ -309,7 +327,7 @@ pub fn cenas(c: &mut Cais) {
     for (busca, nome) in [("", "16_inicio"), ("mu", "17_busca"), ("12,5% * 80", "18_conta")] {
         c.inicio.fingir(&c.mon, busca);
         for _ in 0..200 {
-            if !c.inicio.quadro(c.est.acento, &c.tipos, &c.mon, 980, 1.0 / 60.0) {
+            if !c.inicio.quadro(c.est.acento, &c.tipos, &c.mon, inicio::Apoio::Chao(980), 1.0 / 60.0) {
                 break;
             }
         }
@@ -318,7 +336,7 @@ pub fn cenas(c: &mut Cais) {
     let t = Instant::now();
     for i in 0..100 {
         c.inicio.moveu(100 + i, 300);
-        c.inicio.quadro(c.est.acento, &c.tipos, &c.mon, 980, 0.0);
+        c.inicio.quadro(c.est.acento, &c.tipos, &c.mon, inicio::Apoio::Chao(980), 0.0);
     }
     log!("iniciar: {:.3} ms por quadro", t.elapsed().as_secs_f64() * 10.0);
 }

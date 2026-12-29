@@ -8,12 +8,13 @@ use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 use crate::anim::*;
 use crate::apps::{self, Aviso, Ficha, Fixado, Quem};
 use crate::casca::Pedido;
-use crate::config::Config;
+use crate::config::{Config, Lado};
 use crate::cristal::{Cristal, Placa};
 use crate::grafico::*;
 use crate::icones::Ico;
 use crate::imagens::Icone;
 use crate::janela::{self, Camada, Monitor};
+use crate::menu::Para;
 use crate::texto::*;
 use crate::ui::*;
 use crate::vidro;
@@ -25,7 +26,47 @@ const EM_CIMA: f32 = 8.0;
 const EM_BAIXO: f32 = 10.0;
 const CHAO: f32 = 8.0;
 const ETIQUETA: f32 = 40.0;
+/// Nos lados da tela a etiqueta sai deitada, e precisa de mais espaço.
+const ETIQUETA_LADO: f32 = 320.0;
 const PULO: f32 = 0.62;
+
+/// Quanto a dock avança para dentro da tela, em pontos.
+pub fn grossura(tam: f32) -> f32 {
+    tam + EM_CIMA + EM_BAIXO + CHAO
+}
+
+/// Toda a conta da dock é feita com ela deitada, com o chão embaixo e o `x` a partir do meio. Nos
+/// lados da tela ela gira só na hora de desenhar e de ler o mouse.
+#[derive(Clone, Copy)]
+struct Giro {
+    lado: Lado,
+    /// Da beirada de dentro da janela até a beirada da tela.
+    alt: f32,
+    /// Do começo da janela até o meio da dock.
+    meio: f32,
+}
+
+impl Giro {
+    fn ret(&self, r: Ret) -> Ret {
+        match self.lado {
+            Lado::Baixo => Ret { x: r.x + self.meio, ..r },
+            Lado::Esquerda => Ret::novo(self.alt - r.y - r.h, r.x + self.meio, r.h, r.w),
+            Lado::Direita => Ret::novo(r.y, r.x + self.meio, r.h, r.w),
+        }
+    }
+    fn ponto(&self, x: f32, y: f32) -> (f32, f32) {
+        let r = self.ret(Ret::novo(x, y, 0.0, 0.0));
+        (r.x, r.y)
+    }
+    /// Da janela de volta para a dock deitada.
+    fn volta(&self, (x, y): (f32, f32)) -> (f32, f32) {
+        match self.lado {
+            Lado::Baixo => (x - self.meio, y),
+            Lado::Esquerda => (y - self.meio, self.alt - x),
+            Lado::Direita => (y - self.meio, x),
+        }
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Tipo {
@@ -110,8 +151,8 @@ impl Item {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Gesto {
     Nada,
-    /// Abrir o menu do item, com o centro dele e o alto do ícone em pixels da tela.
-    Menu(Option<u32>, i32, i32),
+    /// Abrir o menu do item, a partir deste ponto da tela.
+    Menu(Option<u32>, i32, i32, Para),
     /// A ordem ou a lista de fixados mudou.
     Fixados,
     /// O botão Iniciar.
@@ -120,7 +161,7 @@ pub enum Gesto {
 
 pub struct Dock {
     pub cam: Camada,
-    /// Tira invisível na borda de baixo, que chama a dock de volta.
+    /// Tira invisível na beirada da tela, que chama a dock de volta.
     pub gatilho: Camada,
     pub itens: Vec<Item>,
     proxima_chave: u32,
@@ -146,9 +187,13 @@ pub struct Dock {
     primeira: bool,
     pub sujo: bool,
     e: f32,
+    lado: Lado,
+    /// O comprimento da janela, em pixels.
     larg_px: i32,
     alt: f32,
     placa: Ret,
+    /// O tamanho dos ícones agora: menor que o do ajuste quando não cabem todos.
+    tam: f32,
 }
 
 impl Dock {
@@ -176,9 +221,11 @@ impl Dock {
             primeira: true,
             sujo: true,
             e: 1.0,
+            lado: Lado::Baixo,
             larg_px: 1,
             alt: 1.0,
             placa: Ret::default(),
+            tam: 50.0,
         }
     }
 
@@ -419,9 +466,14 @@ impl Dock {
         }
         self.desce.saltar(0.0);
         self.coberta = false;
+        self.fingir_mouse();
+    }
+
+    #[cfg(feature = "demo")]
+    pub fn fingir_mouse(&mut self) {
         self.ativo.saltar(1.0);
-        self.mouse = Some((-tam_falso() * 2.0, 60.0));
         self.mx = -tam_falso() * 2.0;
+        self.mouse = Some((self.mx, self.alt - 30.0));
     }
 
     /// O app sob o mouse, se ele pode estar com o som aberto.
@@ -490,8 +542,12 @@ impl Dock {
 
     // ------------------------------------------------------------ mouse
 
+    fn giro(&self) -> Giro {
+        Giro { lado: self.lado, alt: self.alt, meio: self.larg_px as f32 / 2.0 / self.e }
+    }
+
     fn em_pontos(&self, x: i32, y: i32) -> (f32, f32) {
-        ((x as f32 - self.larg_px as f32 / 2.0) / self.e, y as f32 / self.e)
+        self.giro().volta((x as f32 / self.e, y as f32 / self.e))
     }
 
     fn zona_em(&self, p: (f32, f32)) -> Option<u32> {
@@ -620,11 +676,13 @@ impl Dock {
         let alvo = c.and_then(|c| self.item(c)).filter(|i| i.tipo != Tipo::Linha);
         let cx = alvo.map(|i| i.cx).unwrap_or(p.0);
         let topo = alvo.map(|i| self.placa.y + self.placa.h - EM_BAIXO - i.lado).unwrap_or(self.placa.y);
-        Gesto::Menu(
-            alvo.map(|i| i.chave),
-            self.cam.x + ((cx * self.e) + self.larg_px as f32 / 2.0) as i32,
-            self.cam.y + (topo.min(self.placa.y) * self.e) as i32,
-        )
+        let (x, y) = self.giro().ponto(cx, topo.min(self.placa.y));
+        let para = match self.lado {
+            Lado::Baixo => Para::Cima,
+            Lado::Esquerda => Para::Direita,
+            Lado::Direita => Para::Esquerda,
+        };
+        Gesto::Menu(alvo.map(|i| i.chave), self.cam.x + (x * self.e) as i32, self.cam.y + (y * self.e) as i32, para)
     }
 
     // ------------------------------------------------------------ desenho
@@ -632,8 +690,13 @@ impl Dock {
     /// O pedaço da tela que a dock ocupa quando está à vista.
     pub fn lugar(&self, mon: &Monitor, cfg: &Config) -> RECT {
         let l = (self.placa.w.max(200.0) / 2.0 * mon.escala) as i32;
-        let h = ((cfg.dock_tam + EM_CIMA + EM_BAIXO + CHAO) * mon.escala) as i32;
-        RECT { left: mon.cx() - l, right: mon.cx() + l, top: mon.tudo.bottom - h, bottom: mon.tudo.bottom }
+        let g = (grossura(self.tam.min(cfg.dock_tam)) * mon.escala) as i32;
+        let (t, cx, cy) = (mon.tudo, mon.cx(), mon.cy());
+        match cfg.dock_lado {
+            Lado::Baixo => RECT { left: cx - l, right: cx + l, top: t.bottom - g, bottom: t.bottom },
+            Lado::Esquerda => RECT { left: t.left, right: t.left + g, top: cy - l, bottom: cy + l },
+            Lado::Direita => RECT { left: t.right - g, right: t.right, top: cy - l, bottom: cy + l },
+        }
     }
 
     pub fn escondida(&self) -> bool {
@@ -646,8 +709,13 @@ impl Dock {
         self.e = mon.escala;
         let e = self.e;
         let agora = Instant::now();
-        let (tam, zoom) = (cfg.dock_tam, cfg.dock_zoom);
+        let zoom = cfg.dock_zoom;
         let mut mexe = false;
+        if self.lado != cfg.dock_lado {
+            (self.lado, self.mouse, self.apertada, self.arrastando) = (cfg.dock_lado, None, None, None);
+            self.gatilho.mostrar(false);
+        }
+        let em_pe = self.lado != Lado::Baixo;
 
         let sobre = self.mouse.is_some() || self.segura || self.presa || self.apertada.is_some();
         let pulando = self.itens.iter().any(|i| i.pula_desde.is_some());
@@ -665,6 +733,13 @@ impl Dock {
             mexe |= i.aparece.passo(dt) | i.desvio.passo(dt) | i.salto.passo(dt);
         }
         self.itens.retain(|i| !(i.saindo && i.aparece.v < 0.02));
+
+        // muitos apps: os ícones encolhem até caberem todos
+        let soma = |linha: bool| self.itens.iter().filter(|i| (i.tipo == Tipo::Linha) == linha).map(|i| i.aparece.v.max(0.0)).sum::<f32>();
+        let t = mon.tudo;
+        let cabe = if em_pe { (t.bottom - t.top) as f32 / e - 84.0 } else { (t.right - t.left) as f32 / e - 24.0 };
+        let tam = cfg.dock_tam.min((cabe - 2.0 * BORDA_X - 15.0 * soma(true)) / soma(false).max(1.0) - VAO).max(20.0);
+        self.tam = tam;
 
         // larguras em repouso, e depois com a onda
         let base: Vec<f32> = self
@@ -703,7 +778,7 @@ impl Dock {
         let ini = m - antes_do_mouse.unwrap_or(soma);
 
         let alt_placa = tam + EM_CIMA + EM_BAIXO;
-        self.alt = tam * zoom.max(1.0) + EM_CIMA + EM_BAIXO + CHAO + ETIQUETA + 6.0;
+        self.alt = tam * zoom.max(1.0) + EM_CIMA + EM_BAIXO + CHAO + if em_pe { ETIQUETA_LADO } else { ETIQUETA } + 6.0;
         let desce = self.desce.v * (alt_placa + CHAO + 14.0);
         let placa = Ret::novo(ini - BORDA_X, self.alt - CHAO - alt_placa + desce, soma + 2.0 * BORDA_X, alt_placa);
         self.placa = placa;
@@ -711,7 +786,14 @@ impl Dock {
         let larg_px = ((total + 2.0 * (BORDA_X + sobra)) * e / 2.0).ceil() as i32 * 2;
         let alt_px = (self.alt * e).ceil() as i32;
         self.larg_px = larg_px;
-        let (px, py) = (mon.cx() - larg_px / 2, mon.tudo.bottom - alt_px);
+        let (lj, aj) = if em_pe { (alt_px, larg_px) } else { (larg_px, alt_px) };
+        let (px, py) = match self.lado {
+            Lado::Baixo => (mon.cx() - lj / 2, t.bottom - aj),
+            Lado::Esquerda => (t.left, mon.cy() - aj / 2),
+            Lado::Direita => (t.right - lj, mon.cy() - aj / 2),
+        };
+        let g = self.giro();
+        let placa_g = g.ret(placa);
 
         let mut zonas = vec![];
         let mut cam = std::mem::replace(&mut self.cam, Camada::vazia());
@@ -722,42 +804,42 @@ impl Dock {
         if let Some(c) = &mut self.cristal {
             // meio pixel para dentro: a borda desenhada por cima fica sempre maior que o vidro
             let p = Placa {
-                x: px as f32 + larg_px as f32 / 2.0 + placa.x * e + 0.5,
-                y: py as f32 + placa.y * e + 0.5,
-                w: placa.w * e - 1.0,
-                h: placa.h * e - 1.0,
+                x: px as f32 + placa_g.x * e + 0.5,
+                y: py as f32 + placa_g.y * e + 0.5,
+                w: placa_g.w * e - 1.0,
+                h: placa_g.h * e - 1.0,
                 raio: raio * e,
                 alfa: if cfg.dock_vidro { 1.0 } else { 0.0 },
             };
-            c.por(RECT { left: px, top: py, right: px + larg_px, bottom: py + alt_px }, p, cam.h);
+            c.por(RECT { left: px, top: py, right: px + lj, bottom: py + aj }, p, cam.h);
         }
-        cam.quadro(px, py, larg_px, alt_px, |mut p| {
-            let na_tela = Ret::novo(placa.x * e + larg_px as f32 / 2.0, placa.y * e, placa.w * e, placa.h * e);
+        cam.quadro(px, py, lj, aj, |mut p| {
+            let na_tela = Ret::novo(placa_g.x * e, placa_g.y * e, placa_g.w * e, placa_g.h * e);
             // com o fundo à mostra, a sombra não pode escurecer o meio da placa
             match atras {
                 true => sombra_oca(&mut p, na_tela, raio * e, 22.0 * e, 5.0 * e, 0.30),
                 false => sombra(&mut p, na_tela, raio * e, 22.0 * e, 5.0 * e, 0.30),
             }
-            let mut ui: Ui<u32> = Ui::nova(p, e, larg_px as f32 / 2.0, 0.0, mouse, tipos);
+            let mut ui: Ui<u32> = Ui::nova(p, e, 0.0, 0.0, None, tipos);
             // do vidro até a borda da tela também conta como dock
-            ui.caixa(Ret::novo(placa.x, placa.y + placa.h - 4.0, placa.w, CHAO + 4.0), 0.0, cor(0, 0.005));
+            ui.caixa(g.ret(Ret::novo(placa.x, placa.y + placa.h - 4.0, placa.w, CHAO + 4.0)), 0.0, cor(0, 0.005));
             let vidro = self.vidro.as_deref().filter(|_| cfg.dock_vidro);
             match vidro {
                 _ if atras => {
                     let (tinta, forca) = tinta_do_vidro(est.escuro);
-                    ui.caixa(placa, raio, cor(tinta, forca));
+                    ui.caixa(placa_g, raio, cor(tinta, forca));
                 }
                 Some(v) => {
                     let k = vidro::PASSO as f32;
                     let t = Transform::from_row(k, 0.0, 0.0, k, (mon.tudo.left - px) as f32, (mon.tudo.top - py) as f32);
-                    ui.preencher(placa, raio, v, t);
+                    ui.preencher(placa_g, raio, v, t);
                     let (tinta, forca) = if est.escuro { (0x0C0C12, 0.36) } else { (0xF6F6FA, 0.42) };
-                    ui.caixa(placa, raio, cor(tinta, forca));
+                    ui.caixa(placa_g, raio, cor(tinta, forca));
                 }
-                None if est.escuro => ui.caixa(placa, raio, cor(0x1B1B20, 0.92)),
-                None => ui.caixa(placa, raio, cor(0xEDEDF2, 0.92)),
+                None if est.escuro => ui.caixa(placa_g, raio, cor(0x1B1B20, 0.92)),
+                None => ui.caixa(placa_g, raio, cor(0xEDEDF2, 0.92)),
             }
-            ui.contorno(placa, raio, 1.0, branco(if est.escuro { 0.16 } else { 0.45 }));
+            ui.contorno(placa_g, raio, 1.0, branco(if est.escuro { 0.16 } else { 0.45 }));
 
             let chao = placa.y + placa.h - EM_BAIXO;
             let mut x = ini;
@@ -771,7 +853,7 @@ impl Dock {
                 if i.tipo == Tipo::Linha {
                     let h = tam * 0.62;
                     let c = if est.escuro { branco(0.24 * ap) } else { cor(0x000000, 0.20 * ap) };
-                    ui.caixa(Ret::novo(cx - 0.5, placa.y + (alt_placa - h) / 2.0, 1.0, h), 0.0, c);
+                    ui.caixa(g.ret(Ret::novo(cx - 0.5, placa.y + (alt_placa - h) / 2.0, 1.0, h)), 0.0, c);
                     (i.cx, i.lado) = (cx, 0.0);
                     continue;
                 }
@@ -795,7 +877,7 @@ impl Dock {
                 (i.cx, i.lado) = (cx, lado);
                 let aperto = self.apertada.is_some_and(|a| a.0 == i.chave) && sob == Some(i.chave);
                 ui.alfa = ap * if aperto { 0.72 } else { 1.0 };
-                let r = Ret::novo(cx - lado / 2.0, y, lado, lado);
+                let r = g.ret(Ret::novo(cx - lado / 2.0, y, lado, lado));
                 pintar(&mut ui, i, est, r);
                 if let Some(a) = i.aviso {
                     numero(&mut ui, a, r, i.salto.v);
@@ -807,7 +889,8 @@ impl Dock {
                         false if est.escuro => branco(0.85 * ap),
                         false => cor(0x000000, 0.60 * ap),
                     };
-                    ui.circulo(cx, placa.y + placa.h - 5.0, if i.atencao { 2.6 } else { 2.0 }, c);
+                    let (x, y) = g.ponto(cx, placa.y + placa.h - 5.0);
+                    ui.circulo(x, y, if i.atencao { 2.6 } else { 2.0 }, c);
                 }
                 if sob == Some(i.chave) && !self.segura {
                     etiqueta = Some((i.nome.clone(), cx, chao - lado));
@@ -816,7 +899,7 @@ impl Dock {
             if let Some((k, cx, y, lado)) = levado {
                 let fora = y + lado * 0.6 < placa.y - 50.0 && self.itens[k].fixado;
                 ui.alfa = if fora { 0.6 } else { 1.0 };
-                pintar(&mut ui, &self.itens[k], est, Ret::novo(cx - lado / 2.0, y, lado, lado));
+                pintar(&mut ui, &self.itens[k], est, g.ret(Ret::novo(cx - lado / 2.0, y, lado, lado)));
                 ui.alfa = 1.0;
                 if fora {
                     etiqueta = Some(("Soltar tira da dock".into(), cx, y));
@@ -825,12 +908,19 @@ impl Dock {
             if let Some((nome, cx, topo)) = etiqueta {
                 let som = self.volume.filter(|v| sob == Some(v.0));
                 let mais = if som.is_some() { 118.0 } else { 0.0 };
-                let l = tipos.linha(&nome, 12.5, MEDIO, 260.0).larg;
-                let r = Ret::novo(cx - (l + mais) / 2.0 - 11.0, (topo - 36.0).max(1.0), l + mais + 22.0, 27.0);
+                let max = if em_pe { 180.0 } else { 260.0 };
+                let l = tipos.linha(&nome, 12.5, MEDIO, max).larg;
+                let lr = l + mais + 22.0;
+                let (x, y) = g.ponto(cx, topo - 9.0);
+                let r = match g.lado {
+                    Lado::Baixo => Ret::novo(x - lr / 2.0, (y - 27.0).max(1.0), lr, 27.0),
+                    Lado::Esquerda => Ret::novo(x, y - 13.5, lr, 27.0),
+                    Lado::Direita => Ret::novo(x - lr, y - 13.5, lr, 27.0),
+                };
                 ui.alfa = degrau(0.2, 0.8, self.ativo.v.max(if self.arrastando.is_some() { 1.0 } else { 0.0 }));
                 ui.caixa(r, 9.0, cor(0x17171B, 0.94));
                 ui.contorno(r, 9.0, 1.0, branco(0.14));
-                ui.texto(&nome, r.x + 11.0, r.cy(), 12.5, MEDIO, branco(0.96), 260.0);
+                ui.texto(&nome, r.x + 11.0, r.cy(), 12.5, MEDIO, branco(0.96), max);
                 if let Some((_, v, mudo, _)) = som {
                     let v = if mudo { 0.0 } else { v };
                     ui.linha_tempo(Ret::novo(r.x + l + 22.0, r.cy() - 3.0, 68.0, 6.0), v, None);
@@ -848,18 +938,23 @@ impl Dock {
     pub fn ajeitar_gatilho(&mut self, mon: &Monitor, sim: bool) {
         if sim && !self.gatilho.visivel() {
             let l = ((self.placa.w + 120.0) * self.e) as i32;
-            self.gatilho.quadro(mon.cx() - l / 2, mon.tudo.bottom - 2, l, 2, |mut p| {
+            let (x, y, w, h) = match self.lado {
+                Lado::Baixo => (mon.cx() - l / 2, mon.tudo.bottom - 2, l, 2),
+                Lado::Esquerda => (mon.tudo.left, mon.cy() - l / 2, 2, l),
+                Lado::Direita => (mon.tudo.right - 2, mon.cy() - l / 2, 2, l),
+            };
+            self.gatilho.quadro(x, y, w, h, |mut p| {
                 p.data_mut().chunks_exact_mut(4).for_each(|p| p[3] = 1);
             });
         }
         self.gatilho.mostrar(sim);
     }
 
-    /// O mouse encostou na borda de baixo.
+    /// O mouse encostou na beirada da tela.
     pub fn chamada(&mut self) {
-        let (x, _) = janela::mouse();
-        self.mouse = Some(((x - self.cam.x) as f32 / self.e - self.larg_px as f32 / 2.0 / self.e, self.alt - 1.0));
-        self.mx = self.mouse.unwrap_or_default().0;
+        let (x, y) = janela::mouse();
+        self.mx = self.em_pontos(x - self.cam.x, y - self.cam.y).0;
+        self.mouse = Some((self.mx, self.alt - 1.0));
         self.sujo = true;
     }
 

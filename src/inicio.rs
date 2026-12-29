@@ -32,6 +32,15 @@ const CELA: f32 = 106.0;
 const MINI: f32 = 34.0;
 
 /// O que dá para clicar ou escolher com as setas.
+/// Em que o painel se encosta: a beirada da dock, em pixels da tela.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Apoio {
+    Chao(i32),
+    /// Nascendo da esquerda, com a dock deste lado.
+    Esquerda(i32),
+    Direita(i32),
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum I {
     App(usize),
@@ -450,8 +459,7 @@ impl Inicio {
 
     // ------------------------------------------------------------ desenho
 
-    /// `chao`: a altura da tela, em pixels, onde o pé do painel deve ficar.
-    pub fn quadro(&mut self, acento: u32, tipos: &Tipos, mon: &Monitor, chao: i32, dt: f32) -> bool {
+    pub fn quadro(&mut self, acento: u32, tipos: &Tipos, mon: &Monitor, apoio: Apoio, dt: f32) -> bool {
         self.e = mon.escala;
         let e = self.e;
         let mut mexe = self.aparece.passo(dt);
@@ -466,11 +474,20 @@ impl Inicio {
         mexe |= self.rola != self.alvo_rola;
 
         // cabe entre a ilha e a dock
-        self.alt = A.min((chao - mon.tudo.top) as f32 / e - 62.0).max(320.0);
+        let t = mon.tudo;
+        let cabe = match apoio {
+            Apoio::Chao(y) => (y - t.top) as f32 / e - 62.0,
+            _ => (t.bottom - t.top) as f32 / e - 124.0,
+        };
+        self.alt = A.min(cabe).max(320.0);
         let t = self.aparece.v.clamp(0.0, 1.0);
         let (lp, ap) = (((L + 2.0 * MARGEM) * e) as i32, ((self.alt + 2.0 * MARGEM) * e) as i32);
-        let sobe = ((1.0 - self.aparece.v) * 22.0 * e) as i32;
-        let (px, py) = (mon.cx() - lp / 2, chao - ap + (MARGEM * e) as i32 + sobe);
+        let (anda, m) = (((1.0 - self.aparece.v) * 22.0 * e) as i32, (MARGEM * e) as i32);
+        let (px, py) = match apoio {
+            Apoio::Chao(y) => (mon.cx() - lp / 2, y - ap + m + anda),
+            Apoio::Esquerda(x) => (x - m - anda, mon.cy() - ap / 2),
+            Apoio::Direita(x) => (x - lp + m + anda, mon.cy() - ap / 2),
+        };
 
         if let Some(c) = &mut self.cristal {
             let p = Placa {
