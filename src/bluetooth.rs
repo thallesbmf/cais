@@ -1,6 +1,7 @@
 //! Aparelhos Bluetooth pareados: quais são, quais estão ligados, e conectar ou soltar os de som.
 use windows::core::*;
-use windows::Devices::Enumeration::*;
+use windows::Devices::Bluetooth::{BluetoothDevice, BluetoothLEDevice};
+use windows::Devices::Enumeration::DeviceInformation;
 use windows::Foundation::{IPropertyValue, IReference};
 use windows::Win32::Media::Audio::*;
 use windows::Win32::Media::KernelStreaming::*;
@@ -59,18 +60,32 @@ fn tipo(maior: u32, menor: u32, cara: u32) -> Tipo {
     }
 }
 
-pub fn listar() -> Result<Vec<Aparelho>> {
-    let filtro = "(System.Devices.Aep.ProtocolId:=\"{e0cbf06c-cd8b-4647-bb8a-263b43f0f974}\" OR \
-                  System.Devices.Aep.ProtocolId:=\"{bb7bb05e-5972-42b5-94fc-76eaa7084d49}\") AND \
-                  System.Devices.Aep.IsPaired:=System.StructuredQueryType.Boolean#True";
+/// Os aparelhos que o Windows já conhece. O filtro é o dele mesmo para os pareados, e isso importa: com um
+/// filtro feito à mão, ele põe o rádio para procurar aparelhos novos por meio minuto a cada pergunta, o
+/// que atrasa a resposta e atrapalha o som de um fone Bluetooth.
+fn pareados() -> Result<Vec<DeviceInformation>> {
     let campos: windows_collections::IIterable<HSTRING> =
         [LIGADO, GRUPO, ENDERECO, MAIOR, MENOR, CARA].map(|s| HSTRING::from(s)).to_vec().into();
-    let achados = DeviceInformation::FindAllAsyncWithKindAqsFilterAndAdditionalProperties(
-        &HSTRING::from(filtro),
-        &campos,
-        DeviceInformationKind::AssociationEndpoint,
-    )?
-    .get()?;
+    let de = |filtro: Result<HSTRING>| -> Result<Vec<DeviceInformation>> {
+        let l = DeviceInformation::FindAllAsyncAqsFilterAndAdditionalProperties(&filtro?, &campos)?.get()?;
+        Ok(l.into_iter().collect())
+    };
+    let desde = std::time::Instant::now();
+    let classicos = de(BluetoothDevice::GetDeviceSelectorFromPairingState(true));
+    let le = de(BluetoothLEDevice::GetDeviceSelectorFromPairingState(true));
+    crate::registro::detalhar(|| format!("Bluetooth: lista em {} ms", desde.elapsed().as_millis()));
+    match (classicos, le) {
+        (Ok(mut a), Ok(b)) => {
+            a.extend(b);
+            Ok(a)
+        }
+        (Ok(v), Err(_)) | (Err(_), Ok(v)) => Ok(v),
+        (Err(e), Err(_)) => Err(e),
+    }
+}
+
+pub fn listar() -> Result<Vec<Aparelho>> {
+    let achados = pareados()?;
     let saidas = saidas_por_grupo();
     let mut v: Vec<Aparelho> = vec![];
     for d in achados {
