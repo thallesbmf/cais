@@ -5,10 +5,12 @@
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 use tiny_skia::PixmapMut;
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -76,6 +78,8 @@ pub enum Ev {
     Atalho(u32),
     /// Outro programa minimizou uma janela nossa.
     Minimizada(HWND),
+    /// O complemento do app do Claude contou algo: está em `recado()`.
+    Recado,
     Encerrar,
 }
 
@@ -186,6 +190,16 @@ unsafe extern "system" fn procedimento(h: HWND, m: u32, w: WPARAM, l: LPARAM) ->
             }
         }
         WM_QUERYENDSESSION => return LRESULT(1),
+        WM_COPYDATA => {
+            let c = unsafe { &*(l.0 as *const COPYDATASTRUCT) };
+            if c.dwData != RECADO || c.cbData > 400 {
+                return LRESULT(0);
+            }
+            let b = if c.cbData == 0 { &[] } else { unsafe { std::slice::from_raw_parts(c.lpData as *const u8, c.cbData as usize) } };
+            CHEGOU.with(|r| *r.borrow_mut() = String::from_utf8_lossy(b).into_owned());
+            anotar(Ev::Recado);
+            return LRESULT(1);
+        }
         WM_ERASEBKGND => return LRESULT(1),
         _ if (WM_APP..WM_APP + 64).contains(&m) => anotar(Ev::Aviso(m)),
         _ => {
@@ -202,6 +216,36 @@ unsafe extern "system" fn procedimento(h: HWND, m: u32, w: WPARAM, l: LPARAM) ->
         }
     }
     LRESULT(0)
+}
+
+/// Por quanto tempo vale um recado do Claude sem ser renovado: a luz não pode ficar acesa à toa.
+pub const VALE_O_RECADO: Duration = Duration::from_secs(180);
+/// Como uma janela do Cais reconhece o recado.
+const RECADO: usize = 0x4341_4953;
+
+thread_local! {
+    static CHEGOU: RefCell<String> = const { RefCell::new(String::new()) };
+}
+
+/// O último recado que chegou.
+pub fn recado() -> String {
+    CHEGOU.with(|r| r.take())
+}
+
+/// Entrega ao Cais que está aberto, de outro processo, o que o Claude está fazendo. Devolve `false` se
+/// não há nenhum.
+pub fn levar_recado(texto: &str) -> bool {
+    let mut n = texto.len().min(400);
+    while !texto.is_char_boundary(n) {
+        n -= 1;
+    }
+    let c = COPYDATASTRUCT { dwData: RECADO, cbData: n as u32, lpData: texto.as_ptr() as *mut _ };
+    let mut r = 0usize;
+    unsafe {
+        let Ok(h) = FindWindowW(w!("CaisCentral"), None) else { return false };
+        SendMessageTimeoutW(h, WM_COPYDATA, WPARAM(0), LPARAM(&c as *const _ as isize), SMTO_ABORTIFHUNG, 1500, Some(&mut r));
+    }
+    r == 1
 }
 
 fn clique_bruto(l: LPARAM) -> bool {

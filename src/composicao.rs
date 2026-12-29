@@ -271,16 +271,18 @@ pub fn papel(m: &Motor, dona: HWND, classe: PCWSTR, vidro: Option<&Pixmap>, (w, 
 
 /// O cartaz de uma janela minimizada: o ícone dela, grande, em um cartão.
 pub fn cartaz(classe: PCWSTR, nome: &str, icone: Option<&Arc<Icone>>, tam: (f32, f32), e: f32, tipos: &Tipos) -> Result<Camada> {
-    tela(classe, tam.0 as i32, tam.1 as i32, |p| {
-        let mut ui: Ui<()> = Ui::nova(p, e, 0.0, 0.0, None, tipos);
-        let r = Ret::novo(0.0, 0.0, tam.0 / e, tam.1 / e);
-        ui.gradiente(r, 0.0, 0x3A3A42, 0x1E1E24);
-        let l = (r.h.min(r.w) * 0.34).min(128.0);
-        match icone {
-            Some(i) => ui.imagem(i.para(l * e), Ret::novo(r.cx() - l / 2.0, r.cy() - l / 2.0, l, l), 0.0),
-            None => ui.texto_meio(&nome.chars().take(1).collect::<String>().to_uppercase(), r.cx(), r.cy(), l * 0.8, FORTE, branco(0.9), r.w),
-        }
-    })
+    tela(classe, tam.0 as i32, tam.1 as i32, |p| pintar_cartaz(p, nome, icone, tam, e, tipos))
+}
+
+pub fn pintar_cartaz(p: PixmapMut, nome: &str, icone: Option<&Arc<Icone>>, tam: (f32, f32), e: f32, tipos: &Tipos) {
+    let mut ui: Ui<()> = Ui::nova(p, e, 0.0, 0.0, None, tipos);
+    let r = Ret::novo(0.0, 0.0, tam.0 / e, tam.1 / e);
+    ui.gradiente(r, 0.0, 0x3A3A42, 0x1E1E24);
+    let l = (r.h.min(r.w) * 0.34).min(128.0);
+    match icone {
+        Some(i) => ui.imagem(i.para(l * e), Ret::novo(r.cx() - l / 2.0, r.cy() - l / 2.0, l, l), 0.0),
+        None => ui.texto_meio(&nome.chars().take(1).collect::<String>().to_uppercase(), r.cx(), r.cy(), l * 0.8, FORTE, branco(0.9), r.w),
+    }
 }
 
 #[cfg(test)]
