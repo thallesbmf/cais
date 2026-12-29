@@ -31,7 +31,7 @@ function Clique($x, $y, $botao = "e") {
 $p = Start-Process $Exe -PassThru
 Start-Sleep 4
 if ($p.HasExited) { throw "o Cais fechou sozinho, codigo $($p.ExitCode)" }
-$h = [M]::FindWindow("CaisIlha", $null)
+$h = [M]::FindWindow("CaisIlha", "Cais - ilha")
 if ($h -eq [IntPtr]::Zero) { throw "a janela da ilha nao existe" }
 "ilha visivel: $([M]::IsWindowVisible($h))"
 $r = New-Object M+R; [M]::GetWindowRect($h, [ref]$r) | Out-Null
@@ -50,7 +50,7 @@ $antes = $q.TotalProcessorTime.TotalMilliseconds; Start-Sleep 10; $q.Refresh()
 "processador parado, em 10 s: $([math]::Round($q.TotalProcessorTime.TotalMilliseconds - $antes)) ms"
 "memoria privada: $([math]::Round($q.PrivateMemorySize64 / 1MB, 1)) MB, em uso: $([math]::Round($q.WorkingSet64 / 1MB, 1)) MB"
 "tamanho do arquivo: $([math]::Round((Get-Item $Exe).Length / 1MB, 2)) MB"
-$c = [M]::FindWindow("CaisCentral", $null)
+$c = [M]::FindWindow("CaisCentral", "Cais")
 Add-Type @"
 using System; using System.Runtime.InteropServices;
 public static class F { [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l); }
