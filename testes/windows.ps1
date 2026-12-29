@@ -552,7 +552,9 @@ Escreve "CONTA DE NOVO"; Tecla 0x0D; Start-Sleep -Milliseconds 600; Clique 60 20
 "processador da versao de teste: $([math]::Round((Get-Process -Id $p.Id).TotalProcessorTime.TotalSeconds, 1)) s no total, memoria $([math]::Round((Get-Process -Id $p.Id).PrivateMemorySize64 / 1MB, 1)) MB"
 "--- o que o Claude de mentira recebeu"; $rg = Get-Content $reg -Encoding utf8; $rg
 $j = $rg | ForEach-Object { $_ | ConvertFrom-Json }
-if (-not ($j | Where-Object { $_.fotos.Count -and $_.fotos[0] -gt 20000 })) { $falhas += "a foto da tela nao foi junto" }
+if (-not ($j | Where-Object { $_.fotos.Count -and $_.fotos[0] -gt 20000 })) { $falhas += "a foto da tela nao foi junto" } else {
+  $b64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes("$reg.jpg")); for ($k = 0; $k -lt $b64.Length; $k += 4000) { Write-Host "FOTO|zz-o-que-o-claude-viu|$($b64.Substring($k, [math]::Min(4000, $b64.Length - $k)))" }
+}
 if ($j | Where-Object { $_.fotos.Count -gt 1 }) { $falhas += "uma foto antiga foi mandada de novo" }
 if (-not ($j | Where-Object { $_.tipos -contains "tool_result" -and $_.tipos -contains "thinking" })) { $falhas += "o pensamento nao voltou junto com o resultado da ferramenta" }
 if ($j | Where-Object { @($_.tipos | Where-Object { $_ -eq "thinking" }).Count -gt 1 }) { $falhas += "um pensamento antigo foi mandado de novo" }

@@ -60,7 +60,7 @@ pub enum Nova {
     /// A bateria de cada aparelho por perto.
     Baterias(Vec<crate::baterias::Carga>),
     /// Mais um pedaço da conversa com o assistente.
-    Claude(crate::claude::Passo),
+    Claude(u32, crate::claude::Passo),
 }
 
 #[derive(Clone)]

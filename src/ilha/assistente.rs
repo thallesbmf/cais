@@ -214,7 +214,7 @@ impl Ilha {
         self.ia.ocupado = true;
         self.ia.crescendo = false;
         self.ia.campo.limpar();
-        serv.claude(Pedido::Perguntar { texto, sistema: crate::tarefas::sistema_do_assistente(est) });
+        serv.perguntar_ao_claude(texto, crate::tarefas::sistema_do_assistente(est));
     }
 
     pub fn letra_ia(&mut self, l: char) {
