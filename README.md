@@ -18,7 +18,7 @@ Uma ilha no alto da tela e uma dock embaixo, para o Windows 11. Feito em Rust, s
 - **Alt+Tab** próprio, com a miniatura viva de cada janela ou só os ícones.
 - **Volume de cada programa**: no painel de som, ou girando a roda do mouse em cima do ícone na dock.
 - **Notificações** saindo da própria ilha, com foto, texto e botão para copiar códigos. Um sininho guarda as que chegaram, com o *Não incomodar* do Windows junto.
-- **Widget de bateria** na área de trabalho: notebook, fones, mouse, teclado, controles e até o iPhone.
+- **Widgets** na área de trabalho: bateria (notebook, fones, mouse, controles e até o iPhone), relógio, calendário e música.
 - **Número de mensagens** em cima dos ícones da dock (Discord, WhatsApp, Telegram...).
 - **Wi-Fi e Bluetooth** com listas próprias, e o aviso de volume na ilha.
 - **Bandeja**: os ícones dos programas (Discord, Steam...) ficam na setinha da ilha.

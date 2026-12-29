@@ -381,7 +381,7 @@ impl Camada {
 
     pub fn para_cima(&self) {
         if self.no_fundo {
-            return crate::widget::assentar(self.h);
+            return crate::widget::assentar(&[self.h]);
         }
         unsafe {
             let _ = SetWindowPos(self.h, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
