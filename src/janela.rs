@@ -508,6 +508,9 @@ impl Monitor {
     pub fn cx(&self) -> i32 {
         (self.tudo.left + self.tudo.right) / 2
     }
+    pub fn cy(&self) -> i32 {
+        (self.tudo.top + self.tudo.bottom) / 2
+    }
 }
 
 /// Um movimento de mouse de zero pixels: sem ele o Windows recusa que outra janela venha para a

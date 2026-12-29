@@ -67,7 +67,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::audio::Audio;
 use crate::casca::Pedido;
-use crate::config::{Config, CorCursor, Esconder};
+use crate::config::{Config, CorCursor, Esconder, Lado};
 use crate::dock::{Dock, Gesto, Tipo};
 use crate::icones::Ico;
 use crate::ilha::{Ilha, Painel};
@@ -349,6 +349,8 @@ struct Cais {
     tipos: Tipos,
     est: Estado,
     mon: Monitor,
+    /// A mesma tela, sem o lado em que a dock mora.
+    area: Monitor,
     serv: Servicos,
     novas: Receiver<Nova>,
     ilha: Ilha,
@@ -367,7 +369,8 @@ struct Cais {
     janelas: apps::Janelas,
     /// Como a barra do Windows estava antes de ser escondida.
     barra: Option<u32>,
-    reservado: i32,
+    /// O pedaço da tela que o Windows guarda para a dock, para as janelas maximizadas não entrarem.
+    reservado: (Lado, i32),
     conferir: bool,
     segundos: u32,
     avisa: Avisa,
@@ -442,6 +445,7 @@ impl Cais {
             tipos,
             est,
             mon,
+            area: mon,
             serv,
             novas,
             ilha: Ilha::nova(Camada::nova(w!("CaisIlha"), w!("Cais - ilha"))?),
@@ -459,7 +463,7 @@ impl Cais {
             vigia: false,
             janelas: Default::default(),
             barra: None,
-            reservado: 0,
+            reservado: (Lado::Baixo, 0),
             conferir: true,
             segundos: 0,
             avisa,
@@ -533,13 +537,35 @@ impl Cais {
         self.dock.sujo = true;
     }
 
-    /// Onde o menu Iniciar se apoia: logo acima da dock, ou perto do pé da tela sem ela.
-    fn chao_inicio(&self) -> i32 {
-        let base = match self.est.cfg.dock {
-            true => self.dock.lugar(&self.mon, &self.est.cfg).top,
-            false => self.mon.livre.bottom,
-        };
-        base - (12.0 * self.mon.escala) as i32
+    /// Onde o menu Iniciar se apoia: encostado na dock, ou perto do pé da tela sem ela.
+    fn apoio_inicio(&self) -> inicio::Apoio {
+        use inicio::Apoio;
+        let vao = (12.0 * self.mon.escala) as i32;
+        let r = self.dock.lugar(&self.mon, &self.est.cfg);
+        match self.est.cfg.dock_lado {
+            _ if !self.est.cfg.dock => Apoio::Chao(self.mon.livre.bottom - vao),
+            Lado::Baixo => Apoio::Chao(r.top - vao),
+            Lado::Esquerda => Apoio::Esquerda(r.right + vao),
+            Lado::Direita => Apoio::Direita(r.left - vao),
+        }
+    }
+
+    /// Os widgets e o Faro abrem espaço para a dock quando ela mora em um dos lados.
+    fn rever_area(&mut self) {
+        let (mut m, c) = (self.mon, &self.est.cfg);
+        let l = (dock::grossura(c.dock_tam) * m.escala) as i32;
+        match c.dock_lado {
+            Lado::Esquerda if c.dock && c.dock_modo != Esconder::Sempre => m.livre.left = m.livre.left.max(m.tudo.left + l),
+            Lado::Direita if c.dock && c.dock_modo != Esconder::Sempre => m.livre.right = m.livre.right.min(m.tudo.right - l),
+            _ => {}
+        }
+        if m != self.area {
+            self.area = m;
+            self.widgets.sujar_todos();
+            if let Some(f) = &mut self.faro {
+                f.mudou();
+            }
+        }
     }
 
     fn alternar_inicio(&mut self) {
@@ -651,7 +677,7 @@ impl Cais {
 
     fn menu_no_mouse(&mut self, v: Vec<Linha>) {
         let (x, y) = janela::mouse();
-        self.menu.abrir(v, x, y + (6.0 * self.mon.escala) as i32, &self.tipos);
+        self.menu.abrir(v, (x, y + (6.0 * self.mon.escala) as i32), menu::Para::Cima, &self.tipos);
         self.menu.cam.mostrar(true);
         self.menu.cam.para_cima();
     }
@@ -893,9 +919,9 @@ impl Cais {
                 m_menu = self.menu.quadro(est.acento, tipos, mon, dt);
             }
             if self.inicio.sujo || m_inicio {
-                let chao = self.chao_inicio();
+                let apoio = self.apoio_inicio();
                 let (est, tipos, mon) = (&self.est, &self.tipos, &self.mon);
-                m_inicio = self.inicio.quadro(est.acento, tipos, mon, chao, dt);
+                m_inicio = self.inicio.quadro(est.acento, tipos, mon, apoio, dt);
                 self.inicio.cam.mostrar(self.inicio.a_vista());
                 if !self.inicio.a_vista() {
                     // fechado, o vidro sai de vez: não gasta placa de vídeo à toa
@@ -923,11 +949,11 @@ impl Cais {
             m_botoes = est.cfg.botoes && self.botoes.quadro(&est.cfg, tipos, dt);
             m_troca = (m_troca || self.troca.sujo) && self.troca.quadro(est.acento, est.escuro, tipos, mon, dt);
             if m_widget || self.widgets.sujo() {
-                m_widget = self.widgets.quadro(est, tipos, mon, dt);
+                m_widget = self.widgets.quadro(est, tipos, &self.area, dt);
             }
             if let Some(f) = self.faro.as_mut() {
                 if m_faro || f.quer_quadro() {
-                    m_faro = f.quadro(est, &mut self.ilha.ia, self.ilha.painel == Some(Painel::Assistente), tipos, mon, dt);
+                    m_faro = f.quadro(est, &mut self.ilha.ia, self.ilha.painel == Some(Painel::Assistente), tipos, &self.area, dt);
                 }
             } else {
                 m_faro = false;
@@ -964,7 +990,7 @@ impl Cais {
         }
         self.cursor = None;
         self.canto.ligar(false);
-        if self.reservado != 0 {
+        if self.reservado.1 != 0 {
             barra_windows::liberar(self.central);
         }
         if let Some(e) = self.barra.take() {
@@ -999,19 +1025,21 @@ impl Cais {
             _ => {}
         }
         let cfg = &self.est.cfg;
-        let alt = match cfg.dock && cfg.dock_modo == Esconder::Nunca {
-            true => ((cfg.dock_tam + 26.0) * self.mon.escala) as i32,
-            false => 0,
+        let quer = match cfg.dock && cfg.dock_modo == Esconder::Nunca {
+            true => (cfg.dock_lado, (dock::grossura(cfg.dock_tam) * self.mon.escala) as i32),
+            false => (cfg.dock_lado, 0),
         };
-        if alt != self.reservado {
-            if self.reservado != 0 {
+        if quer != self.reservado {
+            if self.reservado.1 != 0 {
                 barra_windows::liberar(self.central);
             }
-            if alt != 0 {
-                barra_windows::reservar(self.central, self.mon.tudo, alt);
+            if quer.1 != 0 {
+                barra_windows::reservar(self.central, self.mon.tudo, quer.0, quer.1);
             }
-            self.reservado = alt;
+            self.reservado = quer;
         }
+        self.rever_area();
+        let cfg = &self.est.cfg;
         match (cfg.bandeja, self.ouve_bandeja) {
             (true, None) => {
                 self.ignora_barra_ate = Instant::now() + Duration::from_secs(3);
@@ -1116,6 +1144,7 @@ impl Cais {
             self.mon = novo;
             self.est.monitor = novo.h.0 as isize;
         }
+        self.rever_area();
         (self.ilha.sujo, self.dock.sujo, self.conferir) = (true, true, true);
         self.widgets.sujar_todos();
         if let Some(f) = &mut self.faro {
@@ -1163,9 +1192,9 @@ impl Cais {
                 }
             }
             Ev::Direito(h, x, y) if h == dock => {
-                if let Gesto::Menu(c, cx, base) = self.dock.direito(x, y) {
+                if let Gesto::Menu(c, x, y, para) = self.dock.direito(x, y) {
                     let l = self.linhas_menu(c);
-                    self.menu.abrir(l, cx, base, &self.tipos);
+                    self.menu.abrir(l, (x, y), para, &self.tipos);
                 }
             }
 
@@ -1195,11 +1224,11 @@ impl Cais {
             Ev::Meio(h, x, y) if h == self.troca.cam.h => self.troca.meio(x, y).into_iter().for_each(apps::fechar),
             Ev::Aviso(m @ janela::AVISO_TROCA..=janela::AVISO_TROCA_FECHA) => self.trocar(m),
 
-            Ev::Move(h, x, y) if let Some(q) = self.widgets.dono(h) => self.widgets.moveu(q, x, y, &mut est.cfg, &self.mon),
+            Ev::Move(h, x, y) if let Some(q) = self.widgets.dono(h) => self.widgets.moveu(q, x, y, &mut est.cfg, &self.area),
             Ev::Sai(h) if let Some(q) = self.widgets.dono(h) => self.widgets.saiu(q),
-            Ev::Baixo(h, x, y) if let Some(q) = self.widgets.dono(h) => self.widgets.baixo(q, x, y, &est.cfg, &self.mon),
+            Ev::Baixo(h, x, y) if let Some(q) = self.widgets.dono(h) => self.widgets.baixo(q, x, y, &est.cfg, &self.area),
             Ev::Cima(h, ..) if let Some(q) = self.widgets.dono(h) => {
-                let (toque, mudou) = self.widgets.cima(q, &mut est.cfg, &self.mon);
+                let (toque, mudou) = self.widgets.cima(q, &mut est.cfg, &self.area);
                 if mudou {
                     est.cfg.salvar();
                 }
@@ -1227,11 +1256,11 @@ impl Cais {
                 self.menu_no_mouse(v);
             }
 
-            Ev::Move(h, x, y) if let Some((f, p)) = parte_do_faro(&mut self.faro, h) => f.moveu(p, x, y, &mut est.cfg, &self.mon),
+            Ev::Move(h, x, y) if let Some((f, p)) = parte_do_faro(&mut self.faro, h) => f.moveu(p, x, y, &mut est.cfg, &self.area),
             Ev::Sai(h) if let Some((f, p)) = parte_do_faro(&mut self.faro, h) => f.saiu(p),
             Ev::Baixo(h, x, y) if let Some((f, p)) = parte_do_faro(&mut self.faro, h) => f.baixo(p, x, y),
             Ev::Cima(h, ..) if let Some((f, p)) = parte_do_faro(&mut self.faro, h) => {
-                let (a, mudou) = f.cima(p, &mut est.cfg, &self.mon);
+                let (a, mudou) = f.cima(p, &mut est.cfg, &self.area);
                 if f.conversando() && self.ilha.painel.is_some() {
                     self.ilha.fechar();
                 }
@@ -1391,7 +1420,7 @@ impl Cais {
                 unsafe {
                     let _ = RegisterShellHookWindow(self.central);
                 }
-                self.reservado = 0;
+                self.reservado.1 = 0;
                 est.dock_mudou = true;
             }
             Ev::Atalho(ATALHO_IA) => {

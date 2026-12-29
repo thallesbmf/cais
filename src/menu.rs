@@ -41,6 +41,14 @@ pub enum M {
     Sair,
 }
 
+/// Para que lado o menu se abre, a partir do ponto pedido.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Para {
+    Cima,
+    Direita,
+    Esquerda,
+}
+
 pub enum Linha {
     Opcao { texto: String, icone: Option<Ico>, acao: M, perigo: bool },
     Risco,
@@ -65,7 +73,8 @@ pub struct Menu {
     linhas: Vec<Linha>,
     aparece: Mola,
     aberto: bool,
-    centro: (i32, i32),
+    de: (i32, i32),
+    para: Para,
     mouse: Option<(f32, f32)>,
     zonas: Vec<Zona<M>>,
     larg: f32,
@@ -81,7 +90,8 @@ impl Menu {
             linhas: vec![],
             aparece: Mola::nova(0.0, 520.0, 38.0).fina(),
             aberto: false,
-            centro: (0, 0),
+            de: (0, 0),
+            para: Para::Cima,
             mouse: None,
             zonas: vec![],
             larg: 0.0,
@@ -95,8 +105,8 @@ impl Menu {
         self.aberto
     }
 
-    /// Abre com o pé centrado em `cx` e apoiado em `base` (pixels da tela).
-    pub fn abrir(&mut self, linhas: Vec<Linha>, cx: i32, base: i32, tipos: &Tipos) {
+    /// Abre encostado neste ponto da tela, em pixels.
+    pub fn abrir(&mut self, linhas: Vec<Linha>, de: (i32, i32), para: Para, tipos: &Tipos) {
         self.larg = linhas
             .iter()
             .map(|l| match l {
@@ -105,7 +115,7 @@ impl Menu {
             })
             .fold(168.0, f32::max);
         self.linhas = linhas;
-        self.centro = (cx, base);
+        (self.de, self.para) = (de, para);
         self.aberto = true;
         self.mouse = None;
         self.aparece.saltar(0.0);
@@ -158,21 +168,28 @@ impl Menu {
         let (w, h) = (self.larg, self.altura());
         let t = self.aparece.v.clamp(0.0, 1.0);
         let (lp, ap) = (((w + 2.0 * MARGEM) * e) as i32, ((h + 2.0 * MARGEM) * e) as i32);
-        // não deixa sair pelos lados da tela
-        let meia = ((w / 2.0 + 8.0) * e) as i32;
-        let cx = self.centro.0.clamp(mon.tudo.left + meia, (mon.tudo.right - meia).max(mon.tudo.left + meia));
-        // abre para cima; sem espaço, para baixo
-        let anda = ((1.0 - self.aparece.v) * 8.0 * e) as i32;
-        let alto = self.centro.1 - ((h + 10.0) * e) as i32;
-        let alto = if alto < mon.tudo.top + (8.0 * e) as i32 { self.centro.1 + (4.0 * e) as i32 - anda } else { alto + anda };
-        let y = alto - (MARGEM * e) as i32;
+        let px = |v: f32| (v * e) as i32;
+        let anda = px((1.0 - self.aparece.v) * 8.0);
+        let (x, y) = match self.para {
+            Para::Cima => {
+                // sem espaço em cima, abre para baixo
+                let alto = self.de.1 - px(h + 10.0);
+                (self.de.0 - px(w / 2.0), if alto < mon.tudo.top + px(8.0) { self.de.1 + px(4.0) - anda } else { alto + anda })
+            }
+            Para::Direita => (self.de.0 + px(10.0) - anda, self.de.1 - px(h / 2.0)),
+            Para::Esquerda => (self.de.0 - px(w + 10.0) + anda, self.de.1 - px(h / 2.0)),
+        };
+        // não deixa sair da tela
+        let (tela, f) = (mon.tudo, px(8.0));
+        let x = x.clamp(tela.left + f, (tela.right - f - px(w)).max(tela.left + f)) - px(MARGEM);
+        let y = y.clamp(tela.top + f, (tela.bottom - f - px(h)).max(tela.top + f)) - px(MARGEM);
         let r = Ret::novo(MARGEM, MARGEM, w, h);
         self.forma = Ret::novo(r.x * e, r.y * e, r.w * e, r.h * e);
         let mouse = self.mouse;
         let mut zonas = vec![];
         let aberto = self.aberto;
         let linhas = &self.linhas;
-        self.cam.quadro(cx - lp / 2, y, lp, ap, |mut p| {
+        self.cam.quadro(x, y, lp, ap, |mut p| {
             sombra(&mut p, self.forma, 14.0 * e, 26.0 * e, 7.0 * e, 0.40 * t);
             let mut ui = Ui::nova(p, e, 0.0, 0.0, mouse, tipos);
             ui.alfa = t;

@@ -225,10 +225,15 @@ impl Cristal {
             ReleaseDC(None, dc);
             (c & 255).max((c >> 8) & 255).max((c >> 16) & 255)
         };
-        let alturas = [0.35, 0.5, 0.65].map(|f| p.y + p.h * f);
         // a beirada da placa, antes do primeiro ícone, contra o que está logo do lado de fora
-        let dentro = alturas.map(|y| claro(p.x + 4.0, y)).into_iter().max()?;
-        let fora = alturas.map(|y| claro(p.x - 26.0, y)).into_iter().min()?;
+        let olhar = |d: f32| {
+            [0.35, 0.5, 0.65].map(|f| match p.h > p.w {
+                true => claro(p.x + p.w * f, p.y + d),
+                false => claro(p.x + d, p.y + p.h * f),
+            })
+        };
+        let dentro = olhar(4.0).into_iter().max()?;
+        let fora = olhar(-26.0).into_iter().min()?;
         match (dentro, fora) {
             (d, _) if d > tinta + 22 => Some(true),
             (_, f) if f > 60 => Some(false),

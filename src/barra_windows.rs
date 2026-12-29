@@ -6,6 +6,8 @@ use windows::Win32::System::Threading::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+use crate::config::Lado;
+
 fn barras() -> Vec<HWND> {
     let mut v = vec![];
     for classe in [w!("Shell_TrayWnd"), w!("Shell_SecondaryTrayWnd")] {
@@ -109,30 +111,40 @@ pub fn vigiar(pid: u32) {
 
 // ------------------------------------------------------------------ espaço reservado para a dock
 
-fn dados(central: HWND, tela: RECT, alt: i32) -> APPBARDATA {
+fn dados(central: HWND, tela: RECT, lado: Lado) -> APPBARDATA {
     APPBARDATA {
         cbSize: size_of::<APPBARDATA>() as u32,
         hWnd: central,
         uCallbackMessage: WM_APP + 20,
-        uEdge: ABE_BOTTOM,
-        rc: RECT { top: tela.bottom - alt, ..tela },
+        uEdge: match lado {
+            Lado::Baixo => ABE_BOTTOM,
+            Lado::Esquerda => ABE_LEFT,
+            Lado::Direita => ABE_RIGHT,
+        },
+        rc: tela,
         ..Default::default()
     }
 }
 
-/// Com a dock sempre à vista, as janelas maximizadas param acima dela.
-pub fn reservar(central: HWND, tela: RECT, alt: i32) {
-    let mut d = dados(central, tela, alt);
+/// Com a dock sempre à vista, as janelas maximizadas param antes dela.
+pub fn reservar(central: HWND, tela: RECT, lado: Lado, quanto: i32) {
+    let mut d = dados(central, tela, lado);
+    let encolher = |r: &mut RECT| match lado {
+        Lado::Baixo => r.top = r.bottom - quanto,
+        Lado::Esquerda => r.right = r.left + quanto,
+        Lado::Direita => r.left = r.right - quanto,
+    };
+    encolher(&mut d.rc);
     unsafe {
         SHAppBarMessage(ABM_NEW, &mut d);
         SHAppBarMessage(ABM_QUERYPOS, &mut d);
-        d.rc.top = d.rc.bottom - alt;
+        encolher(&mut d.rc);
         SHAppBarMessage(ABM_SETPOS, &mut d);
     }
 }
 
 pub fn liberar(central: HWND) {
-    let mut d = dados(central, RECT::default(), 0);
+    let mut d = dados(central, RECT::default(), Lado::Baixo);
     unsafe {
         SHAppBarMessage(ABM_REMOVE, &mut d);
     }
