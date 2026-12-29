@@ -60,6 +60,8 @@ pub struct Canto {
     fora: bool,
     /// Escondido à espera de a ilha confirmar que mostrou.
     ate: Option<Instant>,
+    /// Até quando deixar em paz: chegou uma ligação ou um alarme, que são do Windows.
+    deixa: Option<Instant>,
 }
 
 impl Canto {
@@ -95,7 +97,7 @@ impl Canto {
                     self.seguir(h);
                 }
                 self.fora = false;
-                if esconder {
+                if esconder && self.deixa.is_none_or(|t| t < Instant::now()) {
                     self.ate = Some(Instant::now() + PACIENCIA);
                     self.tirar();
                 }
@@ -148,8 +150,14 @@ impl Canto {
         self.ate = None;
     }
 
-    /// Traz o aviso de volta: a ilha não ficou com esta, ou é uma ligação ou um alarme.
-    pub fn devolver(&mut self) {
+    /// O próximo aviso, ou o que já está aí, fica com o Windows: os botões dele fazem falta.
+    pub fn deixar(&mut self) {
+        self.deixa = Some(Instant::now() + Duration::from_secs(5));
+        self.devolver();
+    }
+
+    /// Traz o aviso de volta: a notificação não chegou à ilha.
+    fn devolver(&mut self) {
         self.ate = None;
         if !std::mem::take(&mut self.fora) || !a_vista(self.aviso) {
             return;
