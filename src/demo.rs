@@ -1,0 +1,64 @@
+//! Cenas de mentira para conferir o desenho sem um computador de verdade por trás.
+use super::*;
+use crate::trabalho::TipoRede;
+use std::sync::Arc;
+
+pub fn cenas(ilha: &mut Ilha, est: &mut Estado, tipos: &Tipos, mon: &Monitor, serv: &Servicos) -> Result<()> {
+    let mut assentar = |ilha: &mut Ilha, est: &Estado, nome: &str, max: i32| {
+        for _ in 0..max {
+            if !ilha.quadro(est, tipos, mon, 1.0 / 60.0) {
+                break;
+            }
+        }
+        ilha.cam.salvar(&format!("{nome}.bgra"));
+    };
+    est.som = Some((0.64, false));
+    est.rede = Rede { tipo: TipoRede::Wifi, nome: "Casa 5G".into(), barras: 4 };
+    est.wifi = Some(true);
+    est.bluetooth = Some(true);
+    est.brilho = Some(0.7);
+    est.acento = 0x4C6FFF;
+    est.escuro = true;
+    est.hora = "22:41".into();
+    est.data = "seg 28 dez".into();
+    est.data_longa = "segunda-feira, 28 de dezembro".into();
+    assentar(ilha, est, "01_pilula", 400);
+    let mut capa = tiny_skia::Pixmap::new(128, 128).unwrap();
+    for (i, p) in capa.data_mut().chunks_exact_mut(4).enumerate() {
+        let (x, y) = ((i % 128) as f32 / 128.0, (i / 128) as f32 / 128.0);
+        let d = ((x - 0.5).powi(2) + (y - 0.62).powi(2)).sqrt();
+        let c = if d < 0.24 { 0xFFD28A } else { crate::grafico::entre(0x2B1B6B, 0xE2557A, y) };
+        (p[2], p[1], p[0], p[3]) = ((c >> 16) as u8, (c >> 8) as u8, c as u8, 255);
+    }
+    est.midia = Midia {
+        ativa: true,
+        titulo: "Maré Mansa".into(),
+        artista: "Trio do Porto".into(),
+        tocando: true,
+        pos: 74.0,
+        dur: 212.0,
+        taxa: 1.0,
+        medido: Some(Instant::now()),
+        capa: Some(Arc::new(capa)),
+    };
+    ilha.trocou_musica();
+    assentar(ilha, est, "02_musica_nova", 400);
+    ilha.avisar_volume();
+    assentar(ilha, est, "03_volume", 400);
+    for (p, n) in [
+        (Painel::Calendario, "04_calendario"),
+        (Painel::Musica, "05_musica"),
+        (Painel::Controle, "06_controle"),
+        (Painel::Som, "07_som"),
+        (Painel::Ajustes, "08_ajustes"),
+    ] {
+        ilha.abrir(p, est, serv);
+        assentar(ilha, est, n, 400);
+    }
+    ilha.fechar();
+    assentar(ilha, est, "09_meio_do_caminho", 9);
+    assentar(ilha, est, "10_fechada", 400);
+    ilha.coberta = true;
+    assentar(ilha, est, "11_linha", 400);
+    Ok(())
+}

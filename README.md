@@ -1,0 +1,36 @@
+# Cais
+
+Uma ilha no alto da tela e (em breve) uma dock para o Windows 11. Feito em Rust, sem nada para instalar: um `.exe` só.
+
+![Prévia da ilha](recursos/previa.png)
+
+## O que já faz
+
+- **Ilha**: data e hora, rede, volume, bateria (em notebook) e a música que está tocando.
+- **Painéis** que crescem da própria ilha: calendário, música, central de controle, som e ajustes.
+- **Volume** com a roda do mouse em cima da ilha. O botão do meio silencia.
+- **Recolhe** em uma linha fina quando uma janela ocupa o lugar dela. Encostar o mouse no alto da tela traz de volta.
+- **Some** quando um jogo ou vídeo está em tela cheia.
+
+Clique com o botão direito na ilha para abrir os ajustes e para sair.
+
+## Como usar
+
+Baixe o `Cais.exe` em [Releases](../../releases) e abra. O app ainda não tem assinatura digital, então o Windows pode mostrar um aviso azul: clique em **Mais informações** e depois em **Executar assim mesmo**.
+
+Os ajustes e o diário ficam em `%LOCALAPPDATA%\Cais`. O app não usa a internet.
+
+## Como compilar
+
+Precisa do [Rust](https://rustup.rs) e das ferramentas de C++ do Visual Studio.
+
+```
+cargo build --release
+```
+
+O programa sai em `target\release\cais.exe`.
+
+## Créditos
+
+- Ideia inspirada no [Mac Island & Dock](https://github.com/cesarkali), de caliberda. O código do Cais foi escrito do zero.
+- Ícones: [Phosphor Icons](https://phosphoricons.com) (MIT). Desenho: [tiny-skia](https://github.com/linebender/tiny-skia) (BSD). As licenças estão em `recursos/LICENCAS-DE-TERCEIROS.txt`.
