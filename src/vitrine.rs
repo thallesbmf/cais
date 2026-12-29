@@ -1,7 +1,13 @@
 //! O que o menu Iniciar mostra: apps instalados, os mais usados, arquivos recentes e a busca de
-//! arquivos. Tudo sai do próprio Windows, em um fio separado, e chega aos poucos.
-use std::collections::HashMap;
+//! arquivos. Tudo sai do próprio Windows.
+//!
+//! Perguntar essas coisas ao Windows traz dezenas de bibliotecas dele para a memória. Por isso
+//! quem pergunta é um segundo processo do Cais, que manda as respostas por um cano e some.
+use std::collections::{HashMap, HashSet};
+use std::io::{BufReader, BufWriter, Read, Write};
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::Arc;
@@ -46,10 +52,9 @@ pub struct Arquivo {
     pub pasta: String,
 }
 
-pub enum Pedido {
-    /// Lista os apps e os recentes; os ícones vêm em seguida, no tamanho dado em pixels.
-    Tudo { lado: u32 },
-    Nomes,
+/// Pede a lista de apps e os recentes. Os ícones vêm em seguida, no tamanho dado em pixels.
+pub struct Pedido {
+    pub lado: u32,
 }
 
 pub enum Novidade {
@@ -87,9 +92,10 @@ fn percorrer(pasta: &IShellItem, mut f: impl FnMut(IShellItem) -> bool) -> Resul
 
 /// Coisas que os instaladores espalham pelo menu e ninguém abre de lá.
 fn dispensavel(chave: &str) -> bool {
-    const PARTES: [&str; 17] = [
+    const PARTES: [&str; 19] = [
         "uninstall", "desinstal", "readme", "leia me", "release notes", "faq", "documentation", "documentacao", "manual", "website",
-        "web site", "help", "ajuda do", "license", "licenca", "changelog", "bug report",
+        "web site", "help", "ajuda do", "license", "licenca", "changelog", "bug report", "installation notes",
+        "getting started",
     ];
     PARTES.iter().any(|p| chave.contains(p))
 }
@@ -262,54 +268,242 @@ fn pessoa() -> (String, Option<Arc<Pixmap>>) {
     (nome, foto())
 }
 
+// ------------------------------------------------------------------ o processo auxiliar
+
+struct Cano<W: Write>(W);
+
+impl<W: Write> Cano<W> {
+    fn numero(&mut self, n: u32) {
+        let _ = self.0.write_all(&n.to_le_bytes());
+    }
+    fn texto(&mut self, s: &str) {
+        self.numero(s.len() as u32);
+        let _ = self.0.write_all(s.as_bytes());
+    }
+    fn imagem(&mut self, p: &Pixmap) {
+        self.numero(p.width());
+        self.numero(p.height());
+        let _ = self.0.write_all(p.data());
+    }
+    fn icone(&mut self, chave: &str, p: &Pixmap) {
+        let _ = self.0.write_all(b"I");
+        self.texto(chave);
+        self.imagem(p);
+        let _ = self.0.flush();
+    }
+    fn arquivos(&mut self, v: &[Arquivo]) {
+        let _ = self.0.write_all(b"R");
+        self.numero(v.len() as u32);
+        for a in v {
+            self.texto(&a.caminho);
+            self.texto(&a.nome);
+            self.texto(&a.pasta);
+        }
+        let _ = self.0.flush();
+    }
+}
+
+/// Corpo do processo auxiliar. `modo` é "--vitrine" ou "--procurar"; o resto vem pela entrada.
+pub fn ajudante(modo: &str, lado: u32) {
+    let mut entrada = String::new();
+    let _ = std::io::stdin().read_to_string(&mut entrada);
+    let mut c = Cano(BufWriter::with_capacity(64 * 1024, std::io::stdout()));
+    crate::casca::com_casca(|| match modo {
+        "--vitrine" => vitrine(&mut c, lado, entrada.lines().collect()),
+        _ => {
+            let v = achar(entrada.trim());
+            c.arquivos(&v);
+            for a in v {
+                if let Some(i) = miniatura(&a.caminho, lado) {
+                    c.icone(&a.caminho, &i);
+                }
+            }
+        }
+    });
+    let _ = c.0.flush();
+}
+
+/// `tem`: chaves dos ícones que o Cais já guardou, para não refazer.
+fn vitrine(c: &mut Cano<impl Write>, lado: u32, tem: HashSet<&str>) {
+    let lista = apps();
+    let _ = c.0.write_all(b"A");
+    c.numero(lista.len() as u32);
+    for a in &lista {
+        c.texto(&a.id);
+        c.texto(&a.nome);
+        c.texto(&a.exe);
+        c.numero(a.uso.to_bits());
+        c.numero(a.oculto as u32);
+    }
+    let _ = c.0.flush();
+    let r = recentes(6);
+    c.arquivos(&r);
+    for a in &r {
+        if !tem.contains(a.caminho.as_str()) {
+            if let Some(i) = miniatura(&a.caminho, lado * 34 / 52) {
+                c.icone(&a.caminho, &i);
+            }
+        }
+    }
+    let (nome, foto) = pessoa();
+    let _ = c.0.write_all(b"P");
+    c.texto(&nome);
+    c.numero(foto.is_some() as u32);
+    if let Some(f) = foto {
+        c.imagem(&f);
+    }
+    // primeiro o que aparece sem rolar
+    let mut ordem: Vec<&App> = lista.iter().filter(|a| a.uso > 0.0).collect();
+    ordem.sort_by(|a, b| b.uso.total_cmp(&a.uso));
+    ordem.truncate(14);
+    ordem.extend(lista.iter().filter(|a| !a.oculto));
+    ordem.extend(lista.iter().filter(|a| a.oculto));
+    let mut feitos = tem;
+    for a in ordem {
+        if feitos.insert(&a.id) {
+            if let Some(i) = icone_do_app(&a.id, lado) {
+                c.icone(&a.id, &i);
+            }
+        }
+    }
+}
+
+/// Procura arquivos pelo nome no índice do Windows.
+fn achar(busca: &str) -> Vec<Arquivo> {
+    let mut v = vec![];
+    let mut f = || -> Result<()> {
+        unsafe {
+            let cf: IConditionFactory2 = CoCreateInstance(&ConditionFactory, None, CLSCTX_INPROC_SERVER)?;
+            let b = HSTRING::from(busca);
+            let c: ICondition =
+                cf.CreateStringLeaf(&PKEY_ItemNameDisplay, COP_VALUE_CONTAINS, &b, PCWSTR::null(), CONDITION_CREATION_DEFAULT)?;
+            let s: ISearchFolderItemFactory = CoCreateInstance(&SearchFolderItemFactory, None, CLSCTX_INPROC_SERVER)?;
+            s.SetCondition(&c)?;
+            let perfil: IShellItem = SHGetKnownFolderItem(&FOLDERID_Profile, KF_FLAG_DEFAULT, None)?;
+            let onde: IShellItemArray = SHCreateShellItemArrayFromShellItem(&perfil)?;
+            s.SetScope(&onde)?;
+            let ini = Instant::now();
+            percorrer(&s.GetShellItem::<IShellItem>()?, |i| {
+                if let Ok(p) = i.GetDisplayName(SIGDN_FILESYSPATH).map(texto) {
+                    v.push(arquivo(Path::new(&p)));
+                }
+                v.len() < 8 && ini.elapsed() < Duration::from_secs(4)
+            })
+        }
+    };
+    let _ = f();
+    v
+}
+
+// ------------------------------------------------------------------ do lado do Cais
+
+struct Leitor<R: Read>(R);
+
+impl<R: Read> Leitor<R> {
+    fn bytes(&mut self, n: usize) -> Option<Vec<u8>> {
+        // nada do que vem passa disto; mais que isso é defeito
+        if n > 4 << 20 {
+            return None;
+        }
+        let mut v = vec![0; n];
+        self.0.read_exact(&mut v).ok()?;
+        Some(v)
+    }
+    fn numero(&mut self) -> Option<u32> {
+        let mut b = [0; 4];
+        self.0.read_exact(&mut b).ok()?;
+        Some(u32::from_le_bytes(b))
+    }
+    fn texto(&mut self) -> Option<String> {
+        let n = self.numero()? as usize;
+        String::from_utf8(self.bytes(n)?).ok()
+    }
+    fn imagem(&mut self) -> Option<Arc<Pixmap>> {
+        let (w, h) = (self.numero()?, self.numero()?);
+        if w > 512 || h > 512 {
+            return None;
+        }
+        let d = self.bytes((w * h * 4) as usize)?;
+        Pixmap::from_vec(d, tiny_skia::IntSize::from_wh(w, h)?).map(Arc::new)
+    }
+    /// A próxima notícia, ou `None` quando o auxiliar termina.
+    fn proxima(&mut self) -> Option<Novidade> {
+        let mut t = [0];
+        self.0.read_exact(&mut t).ok()?;
+        Some(match t[0] {
+            b'A' => {
+                let mut v = vec![];
+                for _ in 0..self.numero()?.min(5000) {
+                    let (id, nome, exe) = (self.texto()?, self.texto()?, self.texto()?);
+                    let (uso, oculto) = (f32::from_bits(self.numero()?), self.numero()? != 0);
+                    v.push(App { chave: simples(&nome), id, nome, exe, uso, oculto });
+                }
+                Novidade::Apps(v)
+            }
+            b'R' => {
+                let mut v = vec![];
+                for _ in 0..self.numero()?.min(100) {
+                    v.push(Arquivo { caminho: self.texto()?, nome: self.texto()?, pasta: self.texto()? });
+                }
+                Novidade::Recentes(v)
+            }
+            b'I' => Novidade::Icone(self.texto()?, self.imagem()?),
+            b'P' => {
+                let nome = self.texto()?;
+                Novidade::Pessoa { nome, foto: if self.numero()? != 0 { Some(self.imagem()?) } else { None } }
+            }
+            _ => return None,
+        })
+    }
+}
+
+fn chamar(modo: &str, lado: u32, entrada: &str) -> Option<Child> {
+    const SEM_JANELA_E_SEM_PRESSA: u32 = 0x0800_0000 | 0x0000_4000;
+    let mut p = Command::new(std::env::current_exe().ok()?)
+        .args([modo, &lado.to_string()])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .creation_flags(SEM_JANELA_E_SEM_PRESSA)
+        .spawn()
+        .inspect_err(|e| crate::log!("auxiliar: {e}"))
+        .ok()?;
+    if let Some(mut i) = p.stdin.take() {
+        let _ = i.write_all(entrada.as_bytes());
+    }
+    Some(p)
+}
+
 pub fn iniciar(avisa: Avisa) -> Sender<Pedido> {
     let (tx, rx) = channel::<Pedido>();
     std::thread::Builder::new()
         .name("vitrine".into())
-        .stack_size(1024 * 1024)
+        .stack_size(256 * 1024)
         .spawn(move || {
-            crate::casca::com_casca(|| {
-                let mandar = |n: Novidade| avisa.mandar(Nova::Inicio(n));
-                let mut lista: Vec<App> = vec![];
-                let mut quando: Option<Instant> = None;
-                let mut prontos: HashMap<String, u32> = HashMap::new();
-                while let Ok(p) = rx.recv() {
-                    if quando.is_none_or(|q| q.elapsed() > Duration::from_secs(20)) {
-                        lista = apps();
-                        quando = Some(Instant::now());
-                        mandar(Novidade::Apps(lista.clone()));
-                    }
-                    let Pedido::Tudo { lado } = p else { continue };
-                    let (nome, foto) = pessoa();
-                    mandar(Novidade::Pessoa { nome, foto });
-                    let r = recentes(6);
-                    mandar(Novidade::Recentes(r.clone()));
-                    // primeiro o que aparece sem rolar
-                    let mut ordem: Vec<&App> = lista.iter().filter(|a| a.uso > 0.0).collect();
-                    ordem.sort_by(|a, b| b.uso.total_cmp(&a.uso));
-                    ordem.truncate(14);
-                    ordem.extend(lista.iter().filter(|a| !a.oculto));
-                    ordem.extend(lista.iter().filter(|a| a.oculto));
-                    let mini = lado * 34 / 52;
-                    for a in &r {
-                        if prontos.get(&a.caminho) != Some(&mini) {
-                            if let Some(i) = miniatura(&a.caminho, mini) {
-                                prontos.insert(a.caminho.clone(), mini);
-                                mandar(Novidade::Icone(a.caminho.clone(), Arc::new(i)));
-                            }
+            let mut tem: HashSet<String> = HashSet::new();
+            let mut lado_antes = 0;
+            while let Ok(mut p) = rx.recv() {
+                // só o último pedido interessa
+                while let Ok(q) = rx.try_recv() {
+                    p = q;
+                }
+                if p.lado != lado_antes {
+                    tem.clear();
+                    lado_antes = p.lado;
+                }
+                let conhecidos = tem.iter().map(|s| s.as_str()).collect::<Vec<_>>().join("\n");
+                let Some(mut f) = chamar("--vitrine", p.lado, &conhecidos) else { continue };
+                if let Some(o) = f.stdout.take() {
+                    let mut l = Leitor(BufReader::new(o));
+                    while let Some(n) = l.proxima() {
+                        if let Novidade::Icone(k, _) = &n {
+                            tem.insert(k.clone());
                         }
-                    }
-                    for a in ordem {
-                        if prontos.get(&a.id) == Some(&lado) {
-                            continue;
-                        }
-                        prontos.insert(a.id.clone(), lado);
-                        if let Some(i) = icone_do_app(&a.id, lado) {
-                            mandar(Novidade::Icone(a.id.clone(), Arc::new(i)));
-                        }
+                        avisa.mandar(Nova::Inicio(n));
                     }
                 }
-            })
+                let _ = f.wait();
+            }
         })
         .ok();
     tx
@@ -318,53 +512,57 @@ pub fn iniciar(avisa: Avisa) -> Sender<Pedido> {
 /// A busca mais nova; as anteriores param sozinhas.
 static VEZ: AtomicU32 = AtomicU32::new(0);
 
-/// Procura arquivos pelo nome no índice do Windows. O resultado chega depois, com o número da vez.
+/// Procura arquivos em segundo plano. O resultado chega depois, com o número da vez.
 pub fn procurar(avisa: Avisa, busca: String, lado: u32) -> u32 {
     let vez = VEZ.fetch_add(1, Ordering::SeqCst) + 1;
     if busca.chars().count() < 2 {
         return vez;
     }
     std::thread::spawn(move || {
+        let velha = || VEZ.load(Ordering::SeqCst) != vez;
         // espera a pessoa parar de digitar
         std::thread::sleep(Duration::from_millis(170));
-        if VEZ.load(Ordering::SeqCst) != vez {
+        if velha() {
             return;
         }
-        crate::casca::com_casca(|| {
-            let mut v = vec![];
-            let mut f = || -> Result<()> {
-                unsafe {
-                    let cf: IConditionFactory2 = CoCreateInstance(&ConditionFactory, None, CLSCTX_INPROC_SERVER)?;
-                    let b = HSTRING::from(&busca);
-                    let c: ICondition =
-                        cf.CreateStringLeaf(&PKEY_ItemNameDisplay, COP_VALUE_CONTAINS, &b, PCWSTR::null(), CONDITION_CREATION_DEFAULT)?;
-                    let s: ISearchFolderItemFactory = CoCreateInstance(&SearchFolderItemFactory, None, CLSCTX_INPROC_SERVER)?;
-                    s.SetCondition(&c)?;
-                    let perfil: IShellItem = SHGetKnownFolderItem(&FOLDERID_Profile, KF_FLAG_DEFAULT, None)?;
-                    let onde: IShellItemArray = SHCreateShellItemArrayFromShellItem(&perfil)?;
-                    s.SetScope(&onde)?;
-                    let ini = Instant::now();
-                    percorrer(&s.GetShellItem::<IShellItem>()?, |i| {
-                        if let Ok(p) = i.GetDisplayName(SIGDN_FILESYSPATH).map(texto) {
-                            v.push(arquivo(Path::new(&p)));
-                        }
-                        v.len() < 8 && VEZ.load(Ordering::SeqCst) == vez && ini.elapsed() < Duration::from_secs(4)
-                    })
+        let Some(mut f) = chamar("--procurar", lado, &busca) else { return };
+        if let Some(o) = f.stdout.take() {
+            let mut l = Leitor(BufReader::new(o));
+            while let Some(n) = l.proxima() {
+                if velha() {
+                    break;
                 }
-            };
-            if let Err(e) = f() {
-                crate::log!("busca de arquivos: {e}");
+                avisa.mandar(Nova::Inicio(match n {
+                    Novidade::Recentes(arquivos) => Novidade::Achados { vez, arquivos },
+                    n => n,
+                }));
             }
-            if VEZ.load(Ordering::SeqCst) != vez {
-                return;
-            }
-            avisa.mandar(Nova::Inicio(Novidade::Achados { vez, arquivos: v.clone() }));
-            for a in v {
-                if let Some(i) = miniatura(&a.caminho, lado) {
-                    avisa.mandar(Nova::Inicio(Novidade::Icone(a.caminho, Arc::new(i))));
-                }
-            }
-        });
+        }
+        let _ = f.kill();
+        let _ = f.wait();
     });
     vez
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    #[test]
+    fn o_que_entra_no_cano_sai_igual() {
+        let mut b = vec![];
+        let mut c = Cano(&mut b);
+        let a = Arquivo { caminho: "C:\\ç\\á.txt".into(), nome: "á.txt".into(), pasta: "ç".into() };
+        c.arquivos(&[a.clone(), a.clone()]);
+        let mut p = Pixmap::new(3, 2).unwrap();
+        p.data_mut()[5] = 7;
+        c.icone("x", &p);
+        let mut l = Leitor(&b[..]);
+        assert!(matches!(l.proxima(), Some(Novidade::Recentes(v)) if v == [a.clone(), a]));
+        assert!(matches!(l.proxima(), Some(Novidade::Icone(k, q)) if k == "x" && *q == p));
+        assert!(l.proxima().is_none());
+        // um cano cortado no meio não derruba ninguém
+        assert!(Leitor(&b[..b.len() - 4]).proxima().is_some());
+        assert_eq!(rot13("Zvpebfbsg"), "Microsoft");
+    }
 }

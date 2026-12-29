@@ -209,6 +209,13 @@ fn entrada_bruta(l: LPARAM) -> bool {
     }
 }
 
+/// Há outra tecla no fundo agora? Quem solta a tecla Windows antes da outra também fez um atalho.
+fn outra_apertada() -> bool {
+    (8..0xFFu16)
+        .filter(|k| ![VK_LWIN.0, VK_RWIN.0, MASCARA.0].contains(k))
+        .any(|k| unsafe { GetAsyncKeyState(k as i32) } < 0)
+}
+
 fn tecla_bruta(k: VIRTUAL_KEY, soltou: bool) {
     let (mut baixa, sozinha) = INICIO.get();
     if matches!(k, VK_LWIN | VK_RWIN) && !soltou {
@@ -225,11 +232,12 @@ fn tecla_bruta(k: VIRTUAL_KEY, soltou: bool) {
         (VK_LWIN | VK_RWIN, false) => {}
         (VK_LWIN | VK_RWIN, true) => {
             INICIO.set((false, false));
-            if baixa && sozinha {
+            if baixa && sozinha && !outra_apertada() {
                 anotar(Ev::TeclaInicio);
             }
         }
-        (MASCARA, _) | (_, true) => {}
+        (MASCARA, _) => {}
+        // vale também quando ela sobe: em atalhos do Windows, só a subida chega até aqui
         _ => INICIO.set((baixa, false)),
     }
 }

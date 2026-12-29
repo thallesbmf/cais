@@ -100,15 +100,16 @@ pub fn ajustado(img: Pixmap, lado: u32) -> Option<Pixmap> {
     crate::grafico::reduzir(&enquadrar(img)?, lado, lado)
 }
 
-/// Onde o desenho começa e acaba, e quantos pontos ele tem. `margem` deixa a beirada de fora.
-fn area_do_desenho(img: &Pixmap, margem: u32) -> (u32, u32, u32, u32, u32) {
-    let (w, h) = (img.width(), img.height());
-    let (mut x0, mut y0, mut x1, mut y1, mut cheios) = (w, h, 0u32, 0u32, 0u32);
-    for (i, p) in img.data().chunks_exact(4).enumerate() {
-        let (x, y) = (i as u32 % w, i as u32 / w);
-        if p[3] > 24 && x >= margem && y >= margem && x + margem < w && y + margem < h {
-            (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x + 1), y1.max(y + 1));
-            cheios += 1;
+/// Onde o desenho começa e acaba dentro de um pedaço da imagem, e quantos pontos ele tem.
+fn area_do_desenho(img: &Pixmap, (l, t, r, b): (u32, u32, u32, u32)) -> (u32, u32, u32, u32, u32) {
+    let w = img.width();
+    let (mut x0, mut y0, mut x1, mut y1, mut cheios) = (r, b, 0u32, 0u32, 0u32);
+    for y in t..b {
+        for x in l..r {
+            if img.data()[((y * w + x) * 4 + 3) as usize] > 24 {
+                (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x + 1), y1.max(y + 1));
+                cheios += 1;
+            }
         }
     }
     (x0, y0, x1, y1, cheios)
@@ -117,13 +118,15 @@ fn area_do_desenho(img: &Pixmap, margem: u32) -> (u32, u32, u32, u32, u32) {
 /// Os ícones do Windows vêm com margens muito diferentes. Aqui todos ficam com o mesmo peso visual.
 fn enquadrar(img: Pixmap) -> Option<Pixmap> {
     let (w, h) = (img.width(), img.height());
-    let (mut x0, mut y0, mut x1, mut y1, mut cheios) = area_do_desenho(&img, 0);
-    if w >= 128 && w == h {
+    let (mut x0, mut y0, mut x1, mut y1, mut cheios) = area_do_desenho(&img, (0, 0, w, h));
+    let lado = x1.saturating_sub(x0);
+    if lado >= 96 && y1.saturating_sub(y0).abs_diff(lado) < 8 {
         // Programas só com ícone pequeno: o Windows põe ele no meio de um quadro grande e vazio,
         // com um risco fino em volta. Só o miolo interessa.
-        let d = area_do_desenho(&img, w / 12);
+        let m = lado / 12;
+        let d = area_do_desenho(&img, (x0 + m, y0 + m, x1 - m, y1 - m));
         let risco = cheios - d.4;
-        if d.4 > 0 && (d.2 - d.0).max(d.3 - d.1) < w * 2 / 5 && risco < w * 12 {
+        if d.4 > 0 && (d.2 - d.0).max(d.3 - d.1) < lado * 2 / 5 && risco < lado * 12 {
             (x0, y0, x1, y1, cheios) = d;
         }
     }
@@ -241,7 +244,7 @@ mod testes {
 
     /// Largura do desenho, em partes do ícone todo.
     fn ocupa(p: &Pixmap) -> f32 {
-        let a = area_do_desenho(p, 0);
+        let a = area_do_desenho(p, (0, 0, p.width(), p.height()));
         (a.2 - a.0) as f32 / p.width() as f32
     }
 
@@ -253,6 +256,13 @@ mod testes {
         bloco(&mut p, 0, 0, 2, 256, 60);
         bloco(&mut p, 254, 0, 256, 256, 60);
         bloco(&mut p, 100, 105, 157, 150, 255);
+        assert!(ocupa(&enquadrar(p).unwrap()) > 0.85);
+        // a moldura nem sempre encosta na beirada da imagem
+        let mut p = Pixmap::new(256, 256).unwrap();
+        for (a, b, c, d) in [(20, 20, 236, 21), (20, 235, 236, 236), (20, 20, 21, 236), (235, 20, 236, 236)] {
+            bloco(&mut p, a, b, c, d, 60);
+        }
+        bloco(&mut p, 112, 112, 144, 144, 255);
         assert!(ocupa(&enquadrar(p).unwrap()) > 0.85);
         // um anel de verdade com um ponto no meio continua inteiro
         let mut p = Pixmap::new(256, 256).unwrap();
