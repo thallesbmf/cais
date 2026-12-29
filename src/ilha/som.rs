@@ -138,7 +138,7 @@ impl Ilha {
             self.volume_do_programa(i, ((v + passos * 0.02) * 100.0).round() / 100.0, serv);
             return true;
         }
-        let abaixo = self.mouse.is_some_and(|p| p.1 > TOPO + TOPO_SOM);
+        let abaixo = self.mouse.is_some_and(|p| p.1 > self.topo + TOPO_SOM);
         if abaixo && self.conteudo_som() > MAX_SOM {
             self.rolar_som(passos);
             self.sujo = true;

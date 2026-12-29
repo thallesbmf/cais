@@ -75,6 +75,8 @@ impl Lugar {
 pub struct Config {
     /// Vira uma linha fina quando uma janela ocupa o lugar da ilha.
     pub recolher: bool,
+    /// Encostada no alto da tela, sem vão, como o recorte da tela do MacBook.
+    pub grudada: bool,
     pub segundos: bool,
     pub data: bool,
     pub barrinhas: bool,
@@ -147,6 +149,7 @@ impl Default for Config {
     fn default() -> Self {
         Config {
             recolher: true,
+            grudada: true,
             segundos: false,
             data: true,
             barrinhas: true,
@@ -207,6 +210,7 @@ impl Config {
             let sim = v == "sim";
             match k {
                 "recolher" => c.recolher = sim,
+                "grudada" => c.grudada = sim,
                 "segundos" => c.segundos = sim,
                 "data" => c.data = sim,
                 "barrinhas" => c.barrinhas = sim,
@@ -283,8 +287,9 @@ impl Config {
             Esconder::Sempre => "sempre",
         };
         let mut s = format!(
-            "recolher = {}\nsegundos = {}\ndata = {}\nbarrinhas = {}\ntitulo = {}\ntamanho = {:.2}\n",
+            "recolher = {}\ngrudada = {}\nsegundos = {}\ndata = {}\nbarrinhas = {}\ntitulo = {}\ntamanho = {:.2}\n",
             b(self.recolher),
+            b(self.grudada),
             b(self.segundos),
             b(self.data),
             b(self.barrinhas),

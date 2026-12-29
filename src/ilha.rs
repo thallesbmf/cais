@@ -25,12 +25,13 @@ use crate::{Estado, Servicos};
 
 const ALT: f32 = 34.0;
 const LETRA: f32 = 13.0;
-const TOPO: f32 = 6.0;
+/// O vão entre a ilha e o alto da tela, quando ela não está grudada nele.
+const VAO: f32 = 6.0;
 const CINZA: f32 = 0.56;
 const VERMELHO: u32 = 0xFF453A;
 const MARGEM: f32 = 44.0;
 /// Chaves de ligar e desligar nos ajustes.
-const CHAVES: usize = 29;
+const CHAVES: usize = 30;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Painel {
@@ -60,6 +61,7 @@ pub enum Aba {
 pub enum Ajuste {
     Aba(Aba),
     Recolher,
+    Grudada,
     Data,
     Segundos,
     Barrinhas,
@@ -197,6 +199,9 @@ pub struct Ilha {
     mes: (i32, u32),
     confirma: Option<(A, Instant)>,
     titulo_ate: Option<Instant>,
+    /// 1 = encostada no alto da tela.
+    grude: Suave,
+    topo: f32,
     barras: [f32; 4],
     saidas: Vec<Saida>,
     mesa: som::Mesa,
@@ -270,6 +275,8 @@ impl Ilha {
             mes: (t.wYear as i32, t.wMonth as u32),
             confirma: None,
             titulo_ate: None,
+            grude: Suave::nova(0.0, 14.0),
+            topo: VAO,
             barras: [0.16; 4],
             saidas: vec![],
             mesa: Default::default(),
@@ -343,7 +350,7 @@ impl Ilha {
             Painel::Ajustes => (
                 392.0,
                 match self.aba {
-                    Aba::Ilha => 604.0,
+                    Aba::Ilha => 658.0,
                     Aba::Dock => 660.0,
                     Aba::Janelas => 594.0,
                     Aba::Mouse => 588.0,
@@ -357,7 +364,7 @@ impl Ilha {
     /// O pedaço da tela que a pílula ocupa quando está aberta.
     pub fn lugar(&self, mon: &Monitor) -> windows::Win32::Foundation::RECT {
         let l = ((self.larguras.iter().map(|m| m.alvo).sum::<f32>() + 14.0) * self.e / 2.0) as i32;
-        let t = mon.livre.top + (TOPO * self.e) as i32;
+        let t = mon.livre.top + (self.topo * self.e) as i32;
         windows::Win32::Foundation::RECT { left: mon.cx() - l, right: mon.cx() + l, top: t, bottom: t + (ALT * self.e) as i32 }
     }
 
@@ -491,6 +498,7 @@ impl Ilha {
             c.widgets[1].ligado,
             c.widgets[2].ligado,
             c.widgets[3].ligado,
+            c.grudada,
         ]
     }
 
@@ -879,6 +887,7 @@ impl Ilha {
                     Ajuste::DockModo(m) => est.cfg.dock_modo = m,
                     Ajuste::DockTam | Ajuste::DockZoom => {}
                     Ajuste::Recolher => est.cfg.recolher ^= true,
+                    Ajuste::Grudada => est.cfg.grudada ^= true,
                     Ajuste::Data => est.cfg.data ^= true,
                     Ajuste::Segundos => est.cfg.segundos ^= true,
                     Ajuste::Barrinhas => est.cfg.barrinhas ^= true,
@@ -921,6 +930,15 @@ impl Ilha {
             }
             mexe |= self.larguras[i].passo(dt);
         }
+        let g = if est.cfg.grudada { 1.0 } else { 0.0 };
+        match self.primeira {
+            true => self.grude.saltar(g),
+            false => self.grude.ir(g),
+        }
+        mexe |= self.grude.passo(dt);
+        let g = self.grude.v;
+        self.topo = VAO * (1.0 - g);
+        let topo = self.topo;
         self.primeira = false;
         let quer_linha =
             self.coberta && est.cfg.recolher && self.mouse.is_none() && self.painel.is_none() && self.aviso_ate.is_none() && !self.mural.na_tela();
@@ -949,9 +967,12 @@ impl Ilha {
         let h = mistura(h1, self.ph.v, t).max(3.0);
         // o quanto a forma já é a de um painel
         let tn = t.max(n).clamp(0.0, 1.0);
-        let y = mistura(mistura(TOPO, 2.0, l), TOPO, tn).max(0.0);
+        let y = mistura(mistura(topo, 2.0 * (1.0 - g), l), topo, tn).max(0.0);
         let r1 = mistura(h0 / 2.0, 27.0, n.clamp(0.0, 1.0));
-        let raio = mistura(r1, 30.0, t.clamp(0.0, 1.0)).min(h / 2.0).min(w / 2.0);
+        let raio = mistura(r1, 30.0, t.clamp(0.0, 1.0)).min(h / mistura(2.0, 1.0, g)).min(w / 2.0);
+        // grudada, os cantos de cima sobem para fora da tela, e a beirada se abre em curva dos dois lados
+        let sobe = g * (2.0 * raio + 10.0);
+        let orelha = g * mistura(mistura(9.0, 13.0, tn), 3.0, l.clamp(0.0, 1.0)).min(h);
 
         let larg_px = (((w + 2.0 * MARGEM) * e / 2.0).ceil() as i32) * 2;
         let alt_px = ((y + h + MARGEM) * e).ceil() as i32;
@@ -959,13 +980,15 @@ impl Ilha {
         let forma = Ret::novo(-w / 2.0, y, w, h);
         let na_tela = Ret::novo(forma.x * e + larg_px as f32 / 2.0, forma.y * e, w * e, h * e);
         self.forma = na_tela.folga(2.0);
+        let forma = Ret { y: y - sobe, h: h + sobe, ..forma };
+        let na_tela = Ret { y: forma.y * e, h: forma.h * e, ..na_tela };
 
         // o realce acompanha o item sob o mouse
         let mut x = -natural / 2.0 + 7.0;
         let mut alvo = None;
         if t.max(n) < 0.3 && l < 0.5 && self.aviso.v < 0.5 {
             for m in &self.larguras {
-                let r = Ret::novo(x, 0.0, m.v, TOPO + ALT);
+                let r = Ret::novo(x, 0.0, m.v, topo + ALT);
                 if m.v > 8.0 && self.mouse.is_some_and(|p| r.tem(p)) {
                     alvo = Some(r);
                 }
@@ -996,7 +1019,11 @@ impl Ilha {
             // faixa quase invisível até a borda da tela: encostar o mouse no alto já acerta a ilha
             ui.caixa(Ret::novo(-w / 2.0 - 10.0 * l, 0.0, w + 20.0 * l, y + 3.0 + 4.0 * l), 0.0, cor(0, 0.005));
             ui.caixa(forma, raio, cor(0x000000, mistura(1.0, 0.82, l.clamp(0.0, 1.0))));
-            ui.contorno(forma, raio, 1.0, branco(mistura(0.09, 0.30, l.clamp(0.0, 1.0))));
+            let risco = branco(mistura(0.09, 0.30, l.clamp(0.0, 1.0)));
+            ui.contorno(forma, raio, 1.0, risco);
+            for lado in [-1.0, 1.0] {
+                ui.orelha(lado * w / 2.0, lado, orelha, cor(0x000000, mistura(1.0, 0.82, l.clamp(0.0, 1.0))), risco);
+            }
             if recortar {
                 if let Some(f) = arredondado(na_tela, raio * e) {
                     ui.recorte = mascara(larg_px as u32, alt_px as u32, &f);
@@ -1018,14 +1045,14 @@ impl Ilha {
             ui.clicavel = self.mural.na_tela() && n > 0.6;
             if ui.alfa > 0.01 {
                 ui.dx = -notas::LARG_NOTA / 2.0;
-                ui.dy = TOPO;
+                ui.dy = topo;
                 self.nota(&mut ui, est);
             }
             ui.alfa = degrau(0.55, 0.96, t) * self.troca.v;
             ui.clicavel = self.painel.is_some() && t > 0.6;
             if ui.alfa > 0.01 {
                 ui.dx = -self.pw.alvo / 2.0;
-                ui.dy = TOPO;
+                ui.dy = topo;
                 match self.mostrado {
                     Painel::Calendario => self.calendario(&mut ui, est),
                     Painel::Musica => self.musica(&mut ui, est),
@@ -1056,7 +1083,7 @@ impl Ilha {
         }
         let fim = -w.iter().sum::<f32>() / 2.0 + w[..=n].iter().sum::<f32>();
         let (e, meio) = (self.e, self.larg_px as f32 / 2.0);
-        let r = Ret::novo(fim - 23.0, TOPO + ALT / 2.0 - 9.0, 18.0, 18.0);
+        let r = Ret::novo(fim - 23.0, self.topo + ALT / 2.0 - 9.0, 18.0, 18.0);
         let pedaco = windows::Win32::Foundation::RECT {
             left: (r.x * e + meio).floor() as i32,
             top: (r.y * e).floor() as i32,
@@ -1073,11 +1100,11 @@ impl Ilha {
     }
 
     fn pilula(&self, ui: &mut Ui<A>, est: &Estado, natural: f32) {
-        let cy = TOPO + ALT / 2.0;
+        let cy = self.topo + ALT / 2.0;
         if self.realce.v > 0.01 {
             let a = ui.alfa;
             ui.alfa *= self.realce.v;
-            ui.caixa(Ret::novo(self.realce_x.v, TOPO + 4.0, self.realce_w.v, ALT - 8.0), 13.0, branco(0.15));
+            ui.caixa(Ret::novo(self.realce_x.v, self.topo + 4.0, self.realce_w.v, ALT - 8.0), 13.0, branco(0.15));
             ui.alfa = a;
         }
         let a = ui.alfa;
@@ -1089,7 +1116,7 @@ impl Ilha {
                 continue;
             }
             ui.alfa = a * degrau(0.3, 1.0, w / cheia.max(w.min(30.0)));
-            let r = Ret::novo(x, 0.0, w, TOPO + ALT);
+            let r = Ret::novo(x, 0.0, w, self.topo + ALT);
             let cx = x + w / 2.0;
             match it {
                 Item::Controle => {
@@ -1206,7 +1233,7 @@ impl Ilha {
     }
 
     fn faixa_volume(&self, ui: &mut Ui<A>, est: &Estado, w: f32) {
-        let cy = TOPO + ALT / 2.0;
+        let cy = self.topo + ALT / 2.0;
         let (v, m) = est.som.unwrap_or((0.0, true));
         let v = if m { 0.0 } else { v };
         ui.icone(icone_volume(v, m), -w / 2.0 + 20.0, cy, 17.0, branco(0.95));
@@ -1429,6 +1456,7 @@ impl Ilha {
             ],
             Aba::Ilha => &[
                 (0, Ajuste::Recolher, "Recolher sob janelas", "Vira uma linha; o mouse no alto da tela traz de volta"),
+                (29, Ajuste::Grudada, "Grudada no alto da tela", "Sem vão em cima, como no MacBook"),
                 (1, Ajuste::Data, "Mostrar a data", ""),
                 (2, Ajuste::Segundos, "Mostrar os segundos", ""),
                 (3, Ajuste::Barrinhas, "Barrinhas da música", "Seguem o som que está saindo agora"),
