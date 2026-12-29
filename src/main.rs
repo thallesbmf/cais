@@ -161,6 +161,17 @@ fn main() {
             return barra_windows::vigiar(pid.parse().unwrap_or(0), estado.parse().unwrap_or(0));
         }
     }
+    if let [_, modo, pid] = &args[..] {
+        if modo == "--troca" {
+            // a versão anterior está saindo; esta entra quando ela terminar
+            unsafe {
+                if let Ok(p) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid.parse().unwrap_or(0)) {
+                    WaitForSingleObject(p, 8000);
+                    let _ = CloseHandle(p);
+                }
+            }
+        }
+    }
     if let [_, modo, lado] = &args[..] {
         if modo == "--vitrine" || modo == "--procurar" {
             return vitrine::ajudante(modo, lado.parse().unwrap_or(52));
@@ -200,6 +211,33 @@ fn main() {
         Err(e) => log!("não abriu: {e}"),
     }
     log!("cais fechou");
+}
+
+/// Uma versão nova deixada na pasta do programa, com o nome `Cais-novo.exe`, entra no lugar desta
+/// sem precisar fechar nada à mão. Devolve `true` quando ela já foi aberta.
+fn trocar_versao() -> bool {
+    let Ok(eu) = std::env::current_exe() else { return false };
+    let (nova, velha) = (eu.with_file_name("Cais-novo.exe"), eu.with_file_name("Cais-velho.exe"));
+    let Ok(m) = std::fs::metadata(&nova) else { return false };
+    let idade = m.modified().ok().and_then(|t| t.elapsed().ok()).unwrap_or_default();
+    // ainda pode estar sendo copiada
+    if idade < Duration::from_secs(3) || m.len() < 100_000 {
+        return false;
+    }
+    let _ = std::fs::remove_file(&velha);
+    if let Err(e) = std::fs::rename(&eu, &velha) {
+        log!("versão nova: {e}");
+        return false;
+    }
+    let abriu = std::fs::rename(&nova, &eu).and_then(|_| {
+        std::process::Command::new(&eu).args(["--troca", &std::process::id().to_string()]).spawn()
+    });
+    if let Err(e) = &abriu {
+        log!("versão nova: {e}");
+        let _ = std::fs::rename(&eu, &nova);
+        let _ = std::fs::rename(&velha, &eu);
+    }
+    abriu.is_ok()
 }
 
 struct Cais {
@@ -809,7 +847,10 @@ impl Cais {
                 }
             }
 
-            Ev::Relogio(PULSO) => self.pulso(),
+            Ev::Relogio(PULSO) => {
+                self.pulso();
+                return self.segundos % 3 == 0 && trocar_versao();
+            }
             Ev::Relogio(BATIDA) => {
                 self.ilha.batida(est, serv);
                 if self.inicio.aberto {
@@ -916,6 +957,12 @@ impl Cais {
         self.conferir_vidro();
         if self.segundos % 2 == 0 {
             self.botoes.pulso();
+        }
+        if self.segundos == 9 {
+            // a versão anterior, se esta acabou de entrar no lugar dela
+            if let Ok(eu) = std::env::current_exe() {
+                let _ = std::fs::remove_file(eu.with_file_name("Cais-velho.exe"));
+            }
         }
         self.ilha.sujo |= self.est.atualizar_relogio();
         if self.segundos % 5 == 0 {

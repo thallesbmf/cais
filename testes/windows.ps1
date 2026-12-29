@@ -228,6 +228,15 @@ $antes = $q.TotalProcessorTime.TotalMilliseconds; Start-Sleep 10; $q.Refresh()
 Get-Process cais | Where-Object Id -ne $p.Id | ForEach-Object { "vigia: memoria privada $([math]::Round($_.PrivateMemorySize64 / 1MB, 1)) MB" }
 "tamanho do arquivo: $([math]::Round((Get-Item $Exe).Length / 1MB, 2)) MB"
 
+# versao nova deixada na pasta entra sozinha no lugar da antiga
+$pasta = Split-Path (Resolve-Path $Exe); Copy-Item $Exe "$pasta\Cais-novo.exe"; (Get-Item "$pasta\Cais-novo.exe").LastWriteTime = Get-Date
+Start-Sleep 14
+"troca de versao: a antiga saiu $($p.HasExited), sobrou arquivo novo $(Test-Path "$pasta\Cais-novo.exe"), sobrou o velho $(Test-Path "$pasta\Cais-velho.exe")"
+$n = Get-Process cais -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne $p.Id } | Sort-Object StartTime | Select-Object -First 1
+if (-not $p.HasExited -or -not $n) { $falhas += "a versao nova nao entrou no lugar" } else { $p = $n }
+"ilha da versao nova: $([M]::IsWindowVisible([M]::FindWindow("CaisIlha", "Cais - ilha")))"; Start-Sleep 9
+"sobrou o velho, depois: $(Test-Path "$pasta\Cais-velho.exe")"
+
 [F]::PostMessage([M]::FindWindow("CaisCentral", "Cais"), 0x10, 0, 0) | Out-Null
 if (-not $p.WaitForExit(5000)) { $falhas += "nao fechou quando pedi" }
 Start-Sleep 1
