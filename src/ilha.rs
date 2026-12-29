@@ -8,7 +8,6 @@ use windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY;
 use self::redes::Redes;
 use crate::anim::*;
 use crate::audio::Saida;
-use crate::bicho::{self, Bicho, Especie, Humor, Quem};
 use crate::config::{Esconder, Titulo};
 use crate::grafico::*;
 use crate::icones::Ico;
@@ -26,8 +25,6 @@ const TOPO: f32 = 6.0;
 const CINZA: f32 = 0.56;
 const VERMELHO: u32 = 0xFF453A;
 const MARGEM: f32 = 44.0;
-/// Lado do lugar do bichinho: dois pixels por quadradinho dele, na escala normal.
-const BICHO: f32 = 26.0;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Painel {
@@ -45,7 +42,6 @@ pub enum Painel {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Aba {
     Ilha,
-    Bicho,
     Dock,
     Janelas,
 }
@@ -74,8 +70,6 @@ pub enum Ajuste {
     BotoesOrdem(bool),
     BotoesCinza(bool),
     BotoesTam,
-    Bicho,
-    Especie(Quem, Especie),
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -111,7 +105,6 @@ pub enum A {
     Saida(usize),
     MaisSom,
     Icone(usize),
-    Bicho,
     Ajuste(Ajuste),
     Sair,
 }
@@ -124,13 +117,12 @@ enum Item {
     Relogio,
     Bateria,
     Musica,
-    Bicho,
     Bandeja,
 }
 
-const ITENS: usize = 8;
+const ITENS: usize = 7;
 const ORDEM: [Item; ITENS] =
-    [Item::Controle, Item::Rede, Item::Volume, Item::Relogio, Item::Bateria, Item::Musica, Item::Bicho, Item::Bandeja];
+    [Item::Controle, Item::Rede, Item::Volume, Item::Relogio, Item::Bateria, Item::Musica, Item::Bandeja];
 /// Ícones por linha no painel da bandeja.
 const COLUNAS: usize = 6;
 
@@ -163,19 +155,17 @@ pub struct Ilha {
     barras: [f32; 4],
     saidas: Vec<Saida>,
     pub redes: Redes,
-    chaves: [Suave; 14],
+    chaves: [Suave; 13],
     /// Aba aberta nos ajustes.
     pub aba: Aba,
     tempo_arrasto: Option<f32>,
     aberta_em: Instant,
     primeira: bool,
     pub sujo: bool,
-    /// Só as barrinhas ou o bichinho mudaram: basta redesenhar o cantinho deles.
+    /// Só as barrinhas da música mudaram: basta redesenhar o cantinho delas.
     pub retoque: bool,
     /// Nada se mexe, e a pílula está inteira na tela.
     parada: bool,
-    pub bicho: Bicho,
-    olhar: f32,
     forma: Ret,
     e: f32,
     larg_px: i32,
@@ -236,7 +226,7 @@ impl Ilha {
             barras: [0.16; 4],
             saidas: vec![],
             redes: Redes::default(),
-            chaves: [Suave::nova(0.0, 18.0); 14],
+            chaves: [Suave::nova(0.0, 18.0); 13],
             aba: Aba::Ilha,
             tempo_arrasto: None,
             aberta_em: Instant::now(),
@@ -244,8 +234,6 @@ impl Ilha {
             sujo: true,
             retoque: false,
             parada: false,
-            bicho: Bicho::default(),
-            olhar: 0.0,
             forma: Ret::default(),
             e: 1.0,
             larg_px: 1,
@@ -274,8 +262,6 @@ impl Ilha {
                 30.0 + t + if est.cfg.barrinhas { 22.0 } else { 0.0 }
             }
             Item::Musica => 0.0,
-            Item::Bicho if est.cfg.bicho && self.bicho.quem.is_some() => BICHO + 8.0,
-            Item::Bicho => 0.0,
             Item::Bandeja if est.cfg.bandeja && est.bandeja.iter().any(|i| !i.oculto) => 26.0,
             Item::Bandeja => 0.0,
         }
@@ -306,7 +292,6 @@ impl Ilha {
                 392.0,
                 match self.aba {
                     Aba::Ilha => 604.0,
-                    Aba::Bicho => 440.0,
                     Aba::Dock => 552.0,
                     Aba::Janelas => 408.0,
                 },
@@ -403,13 +388,18 @@ impl Ilha {
     }
 
     #[cfg(feature = "demo")]
+    pub fn fingir_som(&mut self, v: f32) {
+        self.barras = [v * 0.5, v, v * 0.7, v * 0.3];
+    }
+
+    #[cfg(feature = "demo")]
     pub fn fingir_saidas(&mut self, v: Vec<Saida>) {
         self.saidas = v;
     }
 
-    fn valores_chaves(&self, est: &Estado) -> [bool; 14] {
+    fn valores_chaves(&self, est: &Estado) -> [bool; 13] {
         let c = &est.cfg;
-        [c.recolher, c.data, c.segundos, c.barrinhas, est.inicio, c.dock, c.sem_barra, c.dock_vidro, c.lixeira, c.bandeja, c.teclas_som, c.inicio, c.botoes, c.bicho]
+        [c.recolher, c.data, c.segundos, c.barrinhas, est.inicio, c.dock, c.sem_barra, c.dock_vidro, c.lixeira, c.bandeja, c.teclas_som, c.inicio, c.botoes]
     }
 
     // ------------------------------------------------------------ o que muda sozinho
@@ -422,8 +412,6 @@ impl Ilha {
                 || self.titulo_ate.is_some()
                 || self.redes.esperando()
                 || self.quer_teclado()
-                || (self.painel == Some(Painel::Ajustes) && self.aba == Aba::Bicho)
-                || (est.cfg.bicho && self.bicho.quem.is_some() && self.linha.alvo < 0.5)
                 || (est.cfg.barrinhas && self.linha.alvo < 0.5 && (est.midia.tocando || self.barras[0] > 0.17)))
     }
 
@@ -464,18 +452,6 @@ impl Ilha {
         }
         if self.painel == Some(Painel::Musica) && est.midia.tocando {
             self.sujo = true;
-        }
-        if self.bicho.batida() {
-            self.retoque = true;
-        }
-        if self.painel == Some(Painel::Ajustes) && self.aba == Aba::Bicho {
-            self.sujo = true;
-        }
-        if self.retoque && est.cfg.bicho {
-            // ele se vira para o lado do mouse
-            let meio = self.posicao(Item::Bicho).map_or(0.0, |(x, w)| x + w / 2.0);
-            let d = janela::mouse().0 as f32 - self.cam.x as f32 - self.larg_px as f32 / 2.0 - meio * self.e;
-            self.olhar = (d / 260.0).clamp(-1.0, 1.0);
         }
         // cursor piscando e pontinhos de espera
         self.sujo |= self.redes.esperando() || self.quer_teclado();
@@ -746,10 +722,6 @@ impl Ilha {
                 }
                 self.fechar();
             }
-            A::Bicho => {
-                self.bicho.pular();
-                crate::apps::trazer(self.bicho.janela);
-            }
             A::Saida(i) => {
                 if let Some(s) = self.saidas.get(i) {
                     serv.audio.usar(&s.id);
@@ -769,9 +741,6 @@ impl Ilha {
                     Ajuste::BotoesOrdem(mac) => est.cfg.botoes_mac = mac,
                     Ajuste::BotoesCinza(c) => est.cfg.botoes_cinza = c,
                     Ajuste::BotoesTam => {}
-                    Ajuste::Bicho => est.cfg.bicho ^= true,
-                    Ajuste::Especie(Quem::Claude, e) => est.cfg.bicho_claude = e,
-                    Ajuste::Especie(Quem::ChatGpt, e) => est.cfg.bicho_gpt = e,
                     Ajuste::Dock => est.cfg.dock ^= true,
                     Ajuste::SemBarra => est.cfg.sem_barra ^= true,
                     Ajuste::Vidro => est.cfg.dock_vidro ^= true,
@@ -808,12 +777,9 @@ impl Ilha {
 
     /// Avança as animações e desenha. Devolve `true` se ainda há movimento.
     pub fn quadro(&mut self, est: &Estado, tipos: &Tipos, mon: &Monitor, dt: f32) -> bool {
-        if self.parada && !self.sujo {
-            if self.retoque {
-                self.retocar(est, tipos);
-            }
-            self.retoque = self.bicho.pulando();
-            return self.retoque;
+        if std::mem::take(&mut self.retoque) && self.parada && !self.sujo {
+            self.retocar(est, tipos);
+            return false;
         }
         self.e = mon.escala * est.cfg.tamanho;
         let e = self.e;
@@ -937,63 +903,32 @@ impl Ilha {
         self.zonas = zonas;
         self.sujo = false;
         self.parada = !mexe && self.painel.is_none() && [l, t, self.aviso.v, self.realce.v].iter().all(|v| *v == 0.0);
-        self.retoque = est.cfg.bicho && self.bicho.pulando();
-        mexe || self.retoque
+        mexe
     }
 
-    /// Onde um item da pílula está: começo e largura.
-    fn posicao(&self, qual: Item) -> Option<(f32, f32)> {
-        let natural = self.larguras.iter().map(|m| m.v.max(0.0)).sum::<f32>() + 14.0;
-        let mut x = -natural / 2.0 + 7.0;
-        for (i, it) in ORDEM.iter().enumerate() {
-            let w = self.larguras[i].v.max(0.0);
-            if *it == qual {
-                return (w > 8.0).then_some((x, w));
-            }
-            x += w;
-        }
-        None
-    }
-
-    /// Redesenha só as barrinhas e o bichinho, por cima do quadro que já está na tela.
+    /// Redesenha só as barrinhas da música, por cima do quadro que já está na tela.
     fn retocar(&mut self, est: &Estado, tipos: &Tipos) {
-        let cy = TOPO + ALT / 2.0;
-        let barras = self.posicao(Item::Musica).filter(|_| est.cfg.barrinhas && est.midia.ativa);
-        let barras = barras.map(|(x, w)| Ret::novo(x + w - 23.0, cy - 9.0, 18.0, 18.0));
-        let bicho = self.posicao(Item::Bicho).map(|(x, _)| Ret::novo(x + 4.0, cy - BICHO / 2.0, BICHO, BICHO));
-        let (Some(a), Some(b)) = (barras.or(bicho), bicho.or(barras)) else { return };
+        let n = ORDEM.iter().position(|i| *i == Item::Musica).unwrap_or(0);
+        let w: Vec<f32> = self.larguras.iter().map(|m| m.v.max(0.0)).collect();
+        if !est.cfg.barrinhas || !est.midia.ativa || w[n] < 24.0 {
+            return;
+        }
+        let fim = -w.iter().sum::<f32>() / 2.0 + w[..=n].iter().sum::<f32>();
         let (e, meio) = (self.e, self.larg_px as f32 / 2.0);
-        // os dois são vizinhos: um pedaço só cobre ambos
+        let r = Ret::novo(fim - 23.0, TOPO + ALT / 2.0 - 9.0, 18.0, 18.0);
         let pedaco = windows::Win32::Foundation::RECT {
-            left: (a.x * e + meio).floor() as i32,
-            top: (a.y.min(b.y) * e).floor() as i32,
-            right: ((b.x + b.w) * e + meio).ceil() as i32,
-            bottom: ((a.y + a.h).max(b.y + b.h) * e).ceil() as i32,
+            left: (r.x * e + meio).floor() as i32,
+            top: (r.y * e).floor() as i32,
+            right: ((r.x + r.w) * e + meio).ceil() as i32,
+            bottom: ((r.y + r.h) * e).ceil() as i32,
         };
         let mut cam = std::mem::replace(&mut self.cam, Camada::vazia());
         cam.retocar(pedaco, |p| {
             let mut ui: Ui<A> = Ui::nova(p, e, meio, 0.0, None, tipos);
-            if let Some(r) = barras {
-                ui.apagar(r, cor(0x000000, 1.0));
-                self.barrinhas(&mut ui, est, r.cx(), cy, 14.0);
-            }
-            if let Some(r) = bicho {
-                ui.apagar(r, cor(0x000000, 1.0));
-                self.retrato(&mut ui, est, r);
-            }
+            ui.apagar(r, cor(0x000000, 1.0));
+            self.barrinhas(&mut ui, est, r.cx(), r.cy(), 14.0);
         });
         self.cam = cam;
-    }
-
-    /// O bichinho da vez, no quadradinho dele.
-    fn retrato(&self, ui: &mut Ui<A>, est: &Estado, r: Ret) {
-        let Some(q) = self.bicho.quem else { return };
-        let e = if q == Quem::Claude { est.cfg.bicho_claude } else { est.cfg.bicho_gpt };
-        let som = if est.midia.tocando && est.cfg.barrinhas { (self.barras.iter().sum::<f32>() / 4.0 - 0.16).max(0.0) } else { 0.0 };
-        let lado = (r.w * self.e).round() as u32;
-        if let Some(p) = self.bicho.desenho(lado, e, self.olhar, som) {
-            ui.nitida(&p, r);
-        }
     }
 
     fn pilula(&self, ui: &mut Ui<A>, est: &Estado, natural: f32) {
@@ -1047,10 +982,6 @@ impl Ilha {
                         ui.icone(icone_bateria(b), x + 14.0, cy, 20.0, c);
                         ui.texto(&porcento(b.carga), x + 27.0, cy, 12.0, MEDIO, branco(0.85), f32::MAX);
                     }
-                }
-                Item::Bicho => {
-                    ui.zona(r, A::Bicho);
-                    self.retrato(ui, est, Ret::novo(x + 4.0, cy - BICHO / 2.0, BICHO, BICHO));
                 }
                 Item::Bandeja => {
                     ui.zona(r, A::Abrir(Painel::Bandeja));
@@ -1347,9 +1278,8 @@ impl Ilha {
         let (w, c) = (self.pw.alvo, &est.cfg);
         ui.texto("Ajustes", 22.0, 32.0, 18.0, FORTE, branco(1.0), 200.0);
         ui.texto_dir(concat!("Cais ", env!("CARGO_PKG_VERSION")), w - 22.0, 33.0, 12.0, NORMAL, branco(0.38), 160.0);
-        self.escolha(ui, 54.0, &[(Aba::Ilha, "Ilha"), (Aba::Bicho, "Bichinho"), (Aba::Dock, "Dock"), (Aba::Janelas, "Janelas")].map(|(a, n)| (Ajuste::Aba(a), n, self.aba == a)));
+        self.escolha(ui, 54.0, &[(Aba::Ilha, "Ilha"), (Aba::Dock, "Dock"), (Aba::Janelas, "Janelas")].map(|(a, n)| (Ajuste::Aba(a), n, self.aba == a)));
         let linhas: &[(usize, Ajuste, &str, &str)] = match self.aba {
-            Aba::Bicho => &[(13, Ajuste::Bicho, "Bichinho na ilha", "Aparece quando você usa o Claude ou o ChatGPT")],
             Aba::Janelas => &[(12, Ajuste::Botoes, "Bolinhas nas janelas", "No lugar de minimizar, maximizar e fechar")],
             Aba::Dock => &[
                 (5, Ajuste::Dock, "Mostrar a dock", ""),
@@ -1393,12 +1323,6 @@ impl Ilha {
             let o = [(Ajuste::BotoesCinza(false), "Sempre coloridas", !c.botoes_cinza), (Ajuste::BotoesCinza(true), "Só com o mouse", c.botoes_cinza)];
             self.escolha(ui, y + 96.0, &o);
             self.deslizante(ui, y + 154.0, "Tamanho", (c.botoes_tam - 9.0) / 11.0, &format!("{:.0}", c.botoes_tam), Ajuste::BotoesTam);
-        } else if self.aba == Aba::Bicho {
-            for (n, (q, nome, atual)) in [(Quem::Claude, "No Claude", c.bicho_claude), (Quem::ChatGpt, "No ChatGPT", c.bicho_gpt)].iter().enumerate() {
-                let y = y + 112.0 * n as f32;
-                ui.texto(nome, 22.0, y, 13.5, MEDIO, branco(0.96), 200.0);
-                self.bichinhos(ui, y + 18.0, *q, *atual, est.acento);
-            }
         } else if self.aba == Aba::Dock {
             ui.texto("Esconder a dock", 22.0, y, 13.5, MEDIO, branco(0.96), 200.0);
             let m = |e: Esconder| (Ajuste::DockModo(e), c.dock_modo == e);
@@ -1424,31 +1348,6 @@ impl Ilha {
 }
 
 impl Ilha {
-    /// Os bichinhos lado a lado, para escolher.
-    fn bichinhos(&self, ui: &mut Ui<A>, y: f32, q: Quem, atual: Especie, acento: u32) {
-        let (lado, vao) = (52.0, 7.2);
-        for (n, (e, nome)) in Especie::TODAS.iter().enumerate() {
-            let r = Ret::novo(22.0 + (lado + vao) * n as f32, y, lado, lado);
-            let sobre = ui.zona(Ret { h: lado + 20.0, ..r }, A::Ajuste(Ajuste::Especie(q, *e)));
-            let sim = *e == atual;
-            ui.caixa(r, 13.0, branco(if sobre { 0.16 } else { 0.09 }));
-            if sim {
-                ui.contorno(r, 13.0, 2.0 * self.e, cor(acento, 1.0));
-            }
-            let c = bicho::Cena {
-                t: self.aberta_em.elapsed().as_secs_f32() + n as f32 * 1.7 + if q == Quem::Claude { 0.0 } else { 0.9 },
-                humor: if sobre { Humor::Trabalhando } else { Humor::Acordado },
-                pulo: 0.0,
-                olhar: ui.mouse.map_or(0.0, |m| (m.0 - ui.dx - r.cx()) / 90.0),
-                som: 0.0,
-            };
-            if let Some(p) = bicho::desenhar(((lado - 13.0) * self.e).round() as u32, *e, &c) {
-                ui.nitida(&p, r);
-            }
-            ui.texto_meio(nome, r.cx(), y + lado + 12.0, 11.0, if sim { FORTE } else { NORMAL }, branco(if sim || sobre { 0.95 } else { 0.6 }), lado + vao);
-        }
-    }
-
     /// Como as bolinhas vão ficar, com os ajustes de agora.
     fn amostra_botoes(&self, ui: &mut Ui<A>, c: &crate::config::Config, dir: f32, y: f32) {
         let mut cores = [0xFF5F57, 0xFEBC2E, 0x28C840];
