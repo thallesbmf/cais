@@ -39,6 +39,7 @@ mod notas;
 mod numeros;
 mod registro;
 mod sistema;
+mod sons;
 mod tamanhos;
 mod tarefas;
 mod teclado;
@@ -78,6 +79,7 @@ use crate::ilha::{Ilha, Painel};
 use crate::janela::*;
 use crate::menu::{Linha, Menu, M};
 use crate::midia::Midia;
+use crate::sons::Quando;
 use crate::widget::{Qual, Toque};
 use crate::sistema::Bateria;
 use crate::texto::Tipos;
@@ -89,6 +91,9 @@ const PULSO: usize = 1;
 const BATIDA: usize = 2;
 /// Uma vez só, pouco depois de uma janela abrir ou fechar.
 const LISTA: usize = 3;
+/// Uma vez só, depois de uma janela deixar de estar maximizada: pode ser um vídeo indo para a tela
+/// cheia, que não faz barulho.
+const RESTAUROU: usize = 4;
 
 /// Teclas de volume do teclado, com e sem Shift, Ctrl ou Alt apertados junto.
 /// Ctrl+Shift+Espaço, para falar com o assistente.
@@ -230,6 +235,12 @@ impl Servicos {
             let _ = tx.send(p);
         }
     }
+}
+
+/// A janela escolhida no Alt+Tab vem para a frente.
+fn escolheu_janela(h: HWND) {
+    sons::tocar(Quando::Escolher);
+    apps::trazer(h);
 }
 
 /// A qual parte do farolzinho uma janela pertence.
@@ -452,6 +463,21 @@ struct Cais {
     atalho_mare: bool,
     /// O que já foi pedido sobre a foto na tela de bloqueio do Windows.
     foto: Option<bool>,
+    ouvido: Ouvido,
+}
+
+/// O que estava aberto na volta anterior, e a janela da frente. O que mudou faz barulho.
+struct Ouvido {
+    painel: bool,
+    inicio: bool,
+    conversa: bool,
+    /// A janela marcada no Alt+Tab.
+    marcada: Option<usize>,
+    janela: HWND,
+    maximizada: bool,
+    minimizada: bool,
+    /// Quando ela veio para a frente. Muitas se ajeitam sozinhas ao abrir.
+    desde: Instant,
 }
 
 impl Cais {
@@ -544,6 +570,7 @@ impl Cais {
             mare: None,
             atalho_mare: false,
             foto: None,
+            ouvido: Ouvido { painel: false, inicio: false, conversa: false, marcada: None, janela: HWND::default(), maximizada: false, minimizada: false, desde: Instant::now() },
         })
     }
 
@@ -663,7 +690,7 @@ impl Cais {
             janela::AVISO_TROCA_ACIMA => self.troca.andar(Passo::Acima),
             janela::AVISO_TROCA_ABAIXO => self.troca.andar(Passo::Abaixo),
             janela::AVISO_TROCA_FECHA => self.troca.escolhida().into_iter().for_each(apps::fechar),
-            janela::AVISO_TROCA_FIM => self.troca.escolher().into_iter().for_each(apps::trazer),
+            janela::AVISO_TROCA_FIM => self.troca.escolher().into_iter().for_each(escolheu_janela),
             _ => self.troca.fechar(),
         }
     }
@@ -699,6 +726,7 @@ impl Cais {
                 unsafe {
                     let _ = AllowSetForegroundWindow(ASFW_ANY);
                 }
+                sons::tocar(Quando::App);
                 let _ = self.serv.casca.send(Pedido::Abrir(o));
                 self.fechar_inicio();
             }
@@ -1047,6 +1075,7 @@ impl Cais {
             if self.mare.is_none() && std::mem::take(&mut self.conferir) {
                 self.conferir_telas();
             }
+            self.fazer_barulho();
 
             let quer = self.ilha.quer_teclado();
             self.ilha.cam.focar(quer);
@@ -1260,6 +1289,7 @@ impl Cais {
         if let Some(c) = &self.cursor {
             c.pausar(cheia);
         }
+        self.ouvir_janela(cheia);
         teclado::TROCA.store(self.est.cfg.troca && !cheia, Ordering::Relaxed);
         if self.dock.cheia != cheia {
             (self.dock.cheia, self.dock.sujo) = (cheia, true);
@@ -1293,10 +1323,55 @@ impl Cais {
         }
     }
 
+    /// Maximizar, restaurar e minimizar fazem barulho, venham de onde vierem.
+    fn ouvir_janela(&mut self, cheia: bool) {
+        let (o, h) = (&mut self.ouvido, unsafe { GetForegroundWindow() });
+        let (maximizada, minimizada) = unsafe { (IsZoomed(h).as_bool(), IsIconic(h).as_bool()) };
+        // uma janela minimizada pode continuar sendo a da frente, se não houver outra
+        if !cheia && !std::mem::replace(&mut o.minimizada, unsafe { IsIconic(o.janela) }.as_bool()) && o.minimizada {
+            sons::tocar_se(Quando::Janela, false);
+        }
+        if cheia || h != o.janela {
+            // sair da tela cheia também muda a janela de tamanho: conta como se ela tivesse acabado de chegar
+            (o.janela, o.maximizada, o.minimizada, o.desde) = (h, maximizada, minimizada, Instant::now());
+        } else if std::mem::replace(&mut o.maximizada, maximizada) != maximizada && o.desde.elapsed() > Duration::from_millis(700) {
+            match maximizada {
+                true => sons::tocar_se(Quando::Janela, true),
+                false => _ = unsafe { SetTimer(Some(self.central), RESTAUROU, 60, None) },
+            }
+        }
+    }
+
+    /// Os cliques já foram anotados por quem os recebeu. Aqui entra o que abriu e fechou, e no fim
+    /// toca um som só, o mais importante.
+    fn fazer_barulho(&mut self) {
+        let (painel, inicio) = (self.ilha.painel.is_some(), self.inicio.aberto);
+        let conversa = self.faro.as_ref().is_some_and(|f| f.conversando());
+        let marcada = self.troca.marcada();
+        let (o, widgets) = (&mut self.ouvido, &self.widgets);
+        if (painel, inicio) != (o.painel, o.inicio) {
+            let abriu = painel && !o.painel || inicio && !o.inicio;
+            // fechou porque o mouse desceu em outra parte do Cais: quem faz barulho é o clique
+            if abriu || !janela::apertando().is_some_and(|h| janela::e_nossa(h) && widgets.dono(h).is_none()) {
+                sons::tocar_se(Quando::Abrir, abriu);
+            }
+        }
+        if conversa != o.conversa {
+            sons::tocar_se(Quando::Faro, conversa);
+        }
+        if marcada.is_some() && marcada != o.marcada {
+            sons::tocar(Quando::Passar);
+        }
+        (o.painel, o.inicio, o.conversa, o.marcada) = (painel, inicio, conversa, marcada);
+        sons::soltar(&self.est.cfg, self.dock.cheia || self.dormindo());
+    }
+
     /// Ouve os movimentos só da janela da frente: maximizar pelo teclado ou com dois cliques não
     /// passa por nenhum outro aviso, e ouvir todas daria trabalho à toa.
     fn seguir_frente(&mut self) {
-        let h = if self.est.cfg.botoes { unsafe { GetForegroundWindow() } } else { HWND::default() };
+        let c = &self.est.cfg;
+        let quer = c.botoes || c.sons && c.som[Quando::Janela as usize].is_some();
+        let h = if quer { unsafe { GetForegroundWindow() } } else { HWND::default() };
         if h == self.seguida.0 {
             return;
         }
@@ -1403,7 +1478,7 @@ impl Cais {
             }
             Ev::Move(h, x, y) if self.troca.e_minha(h) => self.troca.moveu(x, y),
             Ev::Baixo(h, x, y) if self.troca.e_minha(h) => self.troca.baixo(x, y),
-            Ev::Cima(h, x, y) if self.troca.e_minha(h) => self.troca.cima(x, y).into_iter().for_each(apps::trazer),
+            Ev::Cima(h, x, y) if self.troca.e_minha(h) => self.troca.cima(x, y).into_iter().for_each(escolheu_janela),
             Ev::Meio(h, x, y) if self.troca.e_minha(h) => self.troca.meio(x, y).into_iter().for_each(apps::fechar),
             Ev::Roda(h, d) if self.troca.e_minha(h) => self.troca.andar(if d < 0 { troca::Passo::Proxima } else { troca::Passo::Anterior }),
             Ev::Aviso(m @ janela::AVISO_TROCA..=janela::AVISO_TROCA_FECHA) => self.trocar(m),
@@ -1417,6 +1492,7 @@ impl Cais {
                     est.cfg.salvar();
                 }
                 if let Some(t) = toque {
+                    sons::tocar(Quando::Botao);
                     let _ = serv.midia.send(match t {
                         Toque::Anterior => midia::Cmd::Anterior,
                         Toque::Tocar => midia::Cmd::Alternar,
@@ -1452,6 +1528,7 @@ impl Cais {
                     est.cfg.salvar();
                 }
                 if let Some(a) = a {
+                    sons::tocar(Quando::Botao);
                     self.ilha.agir_ia(a, est, serv);
                 }
             }
@@ -1521,6 +1598,15 @@ impl Cais {
                 }
                 if self.troca.aberta {
                     self.batida_da_troca();
+                }
+            }
+            Ev::Relogio(RESTAUROU) => {
+                unsafe {
+                    let _ = KillTimer(Some(self.central), RESTAUROU);
+                    let h = GetForegroundWindow();
+                    if h == self.ouvido.janela && !IsZoomed(h).as_bool() && !IsIconic(h).as_bool() && !janelas_abertas::tela_cheia(self.mon.tudo) {
+                        sons::tocar_se(Quando::Janela, false);
+                    }
                 }
             }
             Ev::Relogio(LISTA) => {
@@ -1608,7 +1694,10 @@ impl Cais {
                 self.reservado.1 = 0;
                 est.dock_mudou = true;
             }
-            Ev::Atalho(ATALHO_MARE) => self.bloquear(true),
+            Ev::Atalho(ATALHO_MARE) => {
+                sons::tocar(Quando::Chave);
+                self.bloquear(true);
+            }
             Ev::Aviso(AVISO_MARE) => {
                 if let Some(m) = &mut self.mare {
                     m.cobriu = true;
@@ -1870,6 +1959,11 @@ impl Cais {
     }
 
     fn escolheu(&mut self, a: M) -> bool {
+        sons::tocar(match a {
+            M::Janela(_) | M::Nova(_) | M::AbrirLixeira | M::AppAdmin(_) | M::AppPasta(_) => Quando::App,
+            M::Bloquear => Quando::Chave,
+            _ => Quando::Botao,
+        });
         match a {
             M::Janela(h) => apps::trazer(h),
             M::Nova(c) => self.dock.lancar(c, &self.serv),

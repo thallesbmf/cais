@@ -1,5 +1,6 @@
 //! Ajustes, guardados em um texto simples: %LOCALAPPDATA%\Cais\ajustes.txt
 use crate::apps::Fixado;
+use crate::sons::{self, Som};
 use crate::widget::TIPOS;
 use std::path::PathBuf;
 
@@ -209,6 +210,10 @@ pub struct Config {
     pub mare_ondas: f32,
     /// A tela de bloqueio do Windows fica com uma foto da maré.
     pub mare_foto: bool,
+    pub sons: bool,
+    pub sons_volume: f32,
+    /// O som de cada coisa, na ordem de `sons::QUANDO`. Nenhum: fica em silêncio.
+    pub som: [Option<Som>; sons::QUANTOS],
     pub fixados: Vec<Fixado>,
     /// Os apps presos na barra do Windows já foram trazidos uma vez.
     pub importou: bool,
@@ -275,6 +280,9 @@ impl Default for Config {
             mare_vao: 56.0,
             mare_ondas: 1.0,
             mare_foto: false,
+            sons: true,
+            sons_volume: 0.5,
+            som: sons::QUANDO.map(|q| Some(q.3)),
             fixados: vec![],
             importou: false,
         }
@@ -365,11 +373,15 @@ impl Config {
                 "mare_vao" => c.mare_vao = v.parse::<f32>().unwrap_or(56.0).clamp(10.0, 120.0),
                 "mare_ondas" => c.mare_ondas = v.parse::<f32>().unwrap_or(1.0).clamp(0.0, 1.8),
                 "mare_foto" => c.mare_foto = sim,
+                "sons" => c.sons = sim,
+                "sons_volume" => c.sons_volume = v.parse::<f32>().unwrap_or(0.5).clamp(0.0, 1.0),
                 "importou" => c.importou = sim,
                 "fixado" => c.fixados.extend(Fixado::ler(v)),
                 _ => {
                     if let Some(i) = NOMES.iter().position(|n| k.strip_prefix("widget_") == Some(n)) {
                         c.widgets[i] = Lugar::ler(v).unwrap_or(c.widgets[i]);
+                    } else if let Some(i) = sons::QUANDO.iter().position(|q| k.strip_prefix("som_") == Some(q.1)) {
+                        c.som[i] = if v == "nenhum" { None } else { Som::ler(v).or(c.som[i]) };
                     }
                 }
             }
@@ -445,6 +457,10 @@ impl Config {
         s += &format!("mare = {}\nmare_pin = {}\nmare_espera = {}\nmare_musica = {}\n", b(self.mare), b(self.mare_pin), self.mare_espera, b(self.mare_musica));
         s += &format!("mare_tamanho = {:.2}\nmare_traco = {:.2}\nmare_vao = {:.0}\nmare_ondas = {:.2}\n", self.mare_tam, self.mare_traco, self.mare_vao, self.mare_ondas);
         s += &format!("mare_foto = {}\n", b(self.mare_foto));
+        s += &format!("sons = {}\nsons_volume = {:.2}\n", b(self.sons), self.sons_volume);
+        for (q, x) in sons::QUANDO.iter().zip(self.som) {
+            s += &format!("som_{} = {}\n", q.1, x.map_or("nenhum", Som::nome));
+        }
         for f in &self.fixados {
             s += &format!("fixado = {}\n", f.texto());
         }

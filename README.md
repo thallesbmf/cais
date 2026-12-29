@@ -23,6 +23,7 @@ Uma ilha no alto da tela e uma dock embaixo ou em um dos lados, para o Windows 1
 - **Tela de bloqueio** própria, desligada de fábrica: a maré cobre a tela e deixa um relógio de vidro em cima da água, que reflete o papel de parede. Para voltar, quem pede o PIN é o Windows.
 - **Número de mensagens** em cima dos ícones da dock (Discord, WhatsApp, Telegram...).
 - **Wi-Fi e Bluetooth** com listas próprias, e o aviso de volume na ilha.
+- **Sons** curtos ao abrir a ilha, apertar um botão, ligar uma chave, abrir um app, maximizar uma janela e passar pelo Alt+Tab. Dá para trocar o som de cada coisa, mudar o volume ou desligar tudo. Em tela cheia eles ficam quietos.
 - **Bandeja**: os ícones dos programas (Discord, Steam...) ficam na setinha da ilha.
 - **Some** quando um jogo ou vídeo está em tela cheia.
 
@@ -52,4 +53,5 @@ O programa sai em `target\release\cais.exe`.
 
 - Ideia inspirada no [Mac Island & Dock](https://github.com/cesarkali), de caliberda. As brincadeiras do ponteiro têm a ideia do [Animated Dynamic Cursor](https://github.com/Deepma1ya), de Deepma1ya. O código do Cais foi escrito do zero.
 - O jeito de perguntar a bateria ao mouse K-Snake X11 foi entendido com o [ksnake-x11-control](https://github.com/dluccz/ksnake-x11-control), de dluccz.
+- Sons: [Interface Sounds](https://kenney.nl/assets/interface-sounds), do Kenney (CC0).
 - Ícones: [Phosphor Icons](https://phosphoricons.com) (MIT). Desenho: [tiny-skia](https://github.com/linebender/tiny-skia) (BSD). As licenças estão em `recursos/LICENCAS-DE-TERCEIROS.txt`.

@@ -121,8 +121,17 @@ Mover 300 400
 Get-Process | Where-Object { $_.ProcessName -like "*notepad*" } | Stop-Process -Force; Start-Sleep 2
 Clique ($cx + 40) $cy; Foto "7-calendario"
 Clique 60 200
-Clique ($cx + 40) $cy "d"; Clique ($cx - 148) ($r.t + 70); Foto "8-ajustes-dock"
+Clique ($cx + 40) $cy "d"; Clique ($cx - 177) ($r.t + 70); Foto "8-ajustes-dock"
 Clique 60 200
+
+# sons: aqui nao ha placa de som, mas o diario conta qual foi pedido em cada coisa
+$dia = "$(Split-Path (Resolve-Path $Exe))\diagnostico.txt"
+function Sons($de = 0) { @(Get-Content $dia -Encoding utf8 | Where-Object { $_ -match "som: [a-z]+-\d" } | ForEach-Object { ($_ -split "som: ")[1] -replace "contr.rio", "contrario" }) | Select-Object -Skip $de }
+$s0 = @(Sons).Count; Clique ($cx + 40) $cy; Clique 60 200; Clique ($cx + 40) $cy "d"; Clique ($cx + 118) ($r.t + 70); Foto "8-ajustes-sons"
+Clique ($cx + 190) ($r.t + 123); Clique ($cx + 190) ($r.t + 123); Clique ($cx + 253) ($r.t + 222); Clique ($cx + 107) ($r.t + 222); Clique ($cx + 180) ($r.t + 474); Clique 60 200
+$v = (Sons $s0) -join ", "; "sons: $v"
+$c = "maximize-008 (Abrir), maximize-008 ao contrario (Abrir), maximize-008 (Abrir), select-004 (Botao), switch-007 (Chave), maximize-009 (Abrir), maximize-008 (Abrir), maximize-006 (Faro), maximize-008 ao contrario (Abrir)"
+if ($v -ne $c) { $falhas += "os sons da ilha nao foram os esperados" }
 
 # vidro: uma janela listrada atras da dock
 $fv = New-Object System.Windows.Forms.Form
@@ -287,7 +296,7 @@ Tecla 0x5B; Start-Sleep 1
 # a dock nos lados da tela, escolhida nos ajustes
 $meio = [int]($tela.Height / 2) - 60
 function PorDock($dx) {
-  [M]::GetWindowRect($ilha, [ref]$r) | Out-Null; Clique ($cx + 40) $cy "d"; Clique ($cx - 148) ($r.t + 70); Clique ($cx + $dx) ($r.t + 506); Clique 60 660; Start-Sleep 1
+  [M]::GetWindowRect($ilha, [ref]$r) | Out-Null; Clique ($cx + 40) $cy "d"; Clique ($cx - 177) ($r.t + 70); Clique ($cx + $dx) ($r.t + 506); Clique 60 660; Start-Sleep 1
   $q = New-Object M+R; [M]::GetWindowRect($dock, [ref]$q) | Out-Null; $q
 }
 $c1 = Widget "calendario"; $q = PorDock -133; "dock na esquerda: janela $($q.l),$($q.t)-$($q.r),$($q.b)"
@@ -312,7 +321,7 @@ function Balao { $q = DoFaro "balao do Faro"; $q.l += 40; $q.t += 40; $q.r -= 40
 function Escreve($t) { foreach ($c in $t.ToUpper().ToCharArray()) { Tecla ([byte][char]$c) 25; Start-Sleep -Milliseconds 15 } }
 function Processador($seg) { $q = Get-Process -Id $p.Id; $a = $q.TotalProcessorTime.TotalMilliseconds; Start-Sleep $seg; $q.Refresh(); [math]::Round($q.TotalProcessorTime.TotalMilliseconds - $a) }
 $chave = "sk-ant-api03-de-mentira-para-o-teste-0123456789abcdef"; $cofre = "$env:LOCALAPPDATA\Cais\chave.bin"; Remove-Item $cofre -ErrorAction SilentlyContinue
-[M]::GetWindowRect($ilha, [ref]$r) | Out-Null; Clique ($cx + 40) $cy "d"; Clique ($cx + 206) ($r.t + 70); Foto "zq-ajustes-ia"
+[M]::GetWindowRect($ilha, [ref]$r) | Out-Null; Clique ($cx + 40) $cy "d"; Clique ($cx + 236) ($r.t + 70); Foto "zq-ajustes-ia"
 Clique ($cx + 190) ($r.t + 177); Clique 60 200; Start-Sleep 2; $f1 = DoFaro "Faro"; Foto "zr-faro"
 "Faro: a vista $($f1.v), em $($f1.l),$($f1.t)-$($f1.r),$($f1.b); balao $((DoFaro 'balao do Faro').v)"
 if (-not $f1.v) { $falhas += "o Faro nao apareceu" }
@@ -332,7 +341,7 @@ $f1 = DoFaro "Faro"; Arrasta $f1.x $f1.y -260 -70; do { $antes = (DoFaro "Faro")
 if ([math]::Abs($f2.l - $f1.l + 260) -gt 4 -or [math]::Abs($f2.b - $f1.b) -gt 3) { $falhas += "o Faro nao foi para onde foi levado, ou nao caiu no chao" }
 Clique $f2.x $f2.y "d"; Foto "zw-faro-menu"; Clique 60 200
 Remove-Item $cofre -ErrorAction SilentlyContinue
-[M]::GetWindowRect($ilha, [ref]$r) | Out-Null; Clique ($cx + 40) $cy "d"; Clique ($cx + 206) ($r.t + 70); Clique ($cx + 190) ($r.t + 177); Clique 60 200
+[M]::GetWindowRect($ilha, [ref]$r) | Out-Null; Clique ($cx + 40) $cy "d"; Clique ($cx + 236) ($r.t + 70); Clique ($cx + 190) ($r.t + 177); Clique 60 200
 "Faro desligado: $((DoFaro 'Faro').h -eq 0)"; if ((DoFaro "Faro").h -ne 0) { $falhas += "o Faro nao saiu da tela ao desligar" }
 
 # bolinhas no lugar dos botoes das janelas
@@ -393,7 +402,7 @@ if (-not (Faixa $nb)) { $falhas += "o Bloco de Notas ficou sem bolinhas" } else 
   # outra janela por cima cobre as bolinhas
   Start-Process explorer "C:\Windows"; Start-Sleep 5; $ex = (New-Object -ComObject Shell.Application).Windows() | Select-Object -Last 1
   if ($ex) { $he = [IntPtr]$ex.HWND; [J]::SetWindowPos($he, 0, 300, 160, 700, 420, 0x14) | Out-Null; [J]::SetForegroundWindow($he) | Out-Null; Start-Sleep 2; "Explorer: $(Descreve $he)"; Foto "o-duas-janelas"; $ex.Quit(); Start-Sleep 2 }
-  $b = Bolinha $nb 0; if ($b) { Clique $b[0] $b[1] }; "amarela: minimizada $([F]::IsIconic($nb))"
+  $s0 = @(Sons).Count; $b = Bolinha $nb 0; if ($b) { Clique $b[0] $b[1] }; "amarela: minimizada $([F]::IsIconic($nb))"
   if (-not [F]::IsIconic($nb)) { $falhas += "a bolinha amarela nao minimizou" }
   [F]::ShowWindow($nb, 9) | Out-Null; Start-Sleep 2
   $b = Bolinha $nb 1; if ($b) { Clique $b[0] $b[1] }; Start-Sleep 1; "verde: maximizada $([J]::IsZoomed($nb)); $(Descreve $nb)"; Foto "p-maximizada"
@@ -401,6 +410,8 @@ if (-not (Faixa $nb)) { $falhas += "o Bloco de Notas ficou sem bolinhas" } else 
   $b = Bolinha $nb 1; if ($b) { Clique $b[0] $b[1] }; Start-Sleep 1; "verde de novo: maximizada $([J]::IsZoomed($nb))"
   $b = Bolinha $nb 2; if ($b) { Clique $b[0] $b[1] }; Start-Sleep 1; "vermelha: janela aberta $([J]::IsWindow($nb))"
   if ([J]::IsWindow($nb)) { $falhas += "a bolinha vermelha nao fechou" }
+  $v = (Sons $s0) -join ", "; "sons da janela: $v"
+  if ($v -ne "maximize-009 ao contrario (Janela), maximize-009 (Janela), maximize-009 ao contrario (Janela), select-004 (Botao)") { $falhas += "os sons da janela nao foram os esperados" }
 }
 Get-Process | Where-Object { $_.ProcessName -like "*notepad*" } | Stop-Process -Force
 
@@ -505,7 +516,7 @@ if ((TituloDaFrente) -ne $t4 -or [M]::IsWindowVisible($troca)) { $falhas += "Esc
 [F]::ShowWindow($nb, 6) | Out-Null; Start-Sleep 1; Segura 0x12; Tecla 0x09 40; Start-Sleep 1; Foto "za-troca-minimizada"; Tecla 0x1B 40; Solta 0x12; Start-Sleep 1
 # em 3D, escolhido nos ajustes
 function Palco { $h = [M]::FindWindow("CaisTroca", "Cais - palco"); $h -ne 0 -and [M]::IsWindowVisible($h) }
-[M]::GetWindowRect($ilha, [ref]$r) | Out-Null; Clique ($cx + 40) $cy "d"; Clique ($cx - 88) ($r.t + 70); Clique $cx ($r.t + 316); Foto "gi-ajustes-troca"; Clique 60 660
+[M]::GetWindowRect($ilha, [ref]$r) | Out-Null; Clique ($cx + 40) $cy "d"; Clique ($cx - 118) ($r.t + 70); Clique $cx ($r.t + 316); Foto "gi-ajustes-troca"; Clique 60 660
 Segura 0x12; Tecla 0x09 40; Start-Sleep 2; "Alt+Tab em 3D: $(Palco)"; Foto "gj-troca-3d"; if (-not (Palco)) { $falhas += "o Alt+Tab em 3D nao apareceu" }
 Tecla 0x09 40; Start-Sleep 1; Foto "gk-troca-3d-andou"; Solta 0x12; Start-Sleep 1; "escolheu '$(TituloDaFrente)', palco ainda na tela: $(Palco)"; if (Palco) { $falhas += "o palco do Alt+Tab ficou na tela" }
 Get-Content "$env:LOCALAPPDATA\Cais\cais.log" -Encoding utf8 | Select-String "3D|palco" | ForEach-Object { $_.Line }
@@ -520,14 +531,19 @@ $f.FormBorderStyle = "None"; $f.StartPosition = "Manual"; $f.Bounds = $tela; $f.
 $f.Show(); $f.Activate(); 1..10 | ForEach-Object { [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 100 }
 # um clique garante a vez: o Windows pode negar a troca de janela a quem nao foi usado agora
 Clique 500 400; 1..20 | ForEach-Object { [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 100 }
-"em tela cheia (na frente: $(NaFrente)): ilha $([M]::IsWindowVisible($ilha)), dock $([M]::IsWindowVisible($dock))"
+$s0 = @(Sons).Count; "em tela cheia (na frente: $(NaFrente)): ilha $([M]::IsWindowVisible($ilha)), dock $([M]::IsWindowVisible($dock))"
 Foto "c-tela-cheia"
 Segura 0x12; Tecla 0x09 40; Start-Sleep 1; "Alt+Tab no jogo: troca do Cais $([M]::IsWindowVisible($troca)), na frente $(NaFrente)"
 if ([M]::IsWindowVisible($troca)) { $falhas += "o Alt+Tab do Cais apareceu em cima do jogo" }
 Tecla 0x1B 40; Solta 0x12; Start-Sleep 1; $f.Activate(); [System.Windows.Forms.Application]::DoEvents()
+$v = (Sons $s0) -join ", "; if ($v) { $falhas += "o Cais fez barulho em cima do jogo: $v" }
 $f.Close(); $f.Dispose(); [System.Windows.Forms.Application]::DoEvents(); Start-Sleep 3
 "depois da tela cheia: ilha $([M]::IsWindowVisible($ilha)), dock $([M]::IsWindowVisible($dock))"
 if (-not [M]::IsWindowVisible($ilha)) { $falhas += "a ilha nao voltou da tela cheia" }
+
+# cada coisa que faz barulho ja aconteceu ao menos uma vez
+"todos os sons: $((Sons | Group-Object | ForEach-Object { "$($_.Count)x $($_.Name)" }) -join ", ")"
+foreach ($q in "Abrir", "Janela", "Chave", "Botao", "App", "Passar", "Escolher", "Faro") { if (-not (Sons | Where-Object { $_ -like "*($q)" })) { $falhas += "nenhum som de $q" } }
 
 # a tela de bloqueio
 SemAvisos
@@ -536,7 +552,7 @@ function Coberta { $s = New-Object System.Text.StringBuilder 64; [F]::GetClassNa
 function Diario($a, $t) { @(Get-Content "$env:LOCALAPPDATA\Cais\$a.log" -Encoding utf8 -ErrorAction SilentlyContinue | Select-String $t -SimpleMatch).Count }
 function Espera($s, $ate) { for ($k = 0; $k -lt $s * 5 -and -not (& $ate); $k++) { Start-Sleep -Milliseconds 200 }; [bool](& $ate) }
 function Bloquear { [F]::keybd_event(0x11, 0, 0, 0); [F]::keybd_event(0x12, 0, 0, 0); Tecla 0x4C 60; [F]::keybd_event(0x12, 0, 2, 0); [F]::keybd_event(0x11, 0, 2, 0); Espera 12 { Coberta } | Out-Null }
-function AbaBloqueio { [M]::GetWindowRect($ilha, [ref]$r) | Out-Null; Clique ($cx + 40) $cy "d"; Clique ($cx + 148) ($r.t + 70) }
+function AbaBloqueio { [M]::GetWindowRect($ilha, [ref]$r) | Out-Null; Clique ($cx + 40) $cy "d"; Clique ($cx + 177) ($r.t + 70) }
 $n = Start-Process notepad -PassThru; Start-Sleep 3; $nb = Janela "*notepad*"
 AbaBloqueio; Clique $cx ($r.t + 123); Foto "ha-ajustes-bloqueio"; Clique $cx ($r.t + 543); $v = Espera 12 { Coberta }; Start-Sleep 5; "so para ver: cobriu $v"; Foto "hb-mare"; if (-not $v) { $falhas += "a tela de bloqueio nao apareceu" }
 Tecla 0x1B; "Esc tirou: $(Espera 8 { -not (Mare) }), na frente: $(NaFrente)"; if (Mare) { $falhas += "a tela de bloqueio nao saiu com uma tecla" }; Start-Sleep 1; Foto "hb-de-volta-aos-ajustes"; Clique 60 660

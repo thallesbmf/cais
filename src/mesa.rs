@@ -108,6 +108,10 @@ fn sessoes() -> Result<Vec<Sessao>> {
                     String::new()
                 } else {
                     let pid = c.GetProcessId().unwrap_or(0);
+                    if pid == std::process::id() {
+                        // os sons do próprio Cais têm o volume nos ajustes
+                        continue;
+                    }
                     let exe = caminho(dono(pid, &todos), &todos);
                     // de um processo que já fechou não há o que mostrar
                     if pid == 0 || exe.is_empty() {
