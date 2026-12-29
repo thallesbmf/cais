@@ -605,7 +605,7 @@ impl Cais {
                 troca::Janela { h, nome: i.map_or_else(|| apps::arquivo_de(&q.exe).into(), |i| i.nome.clone()), icone: i.and_then(|i| i.icone.clone()) }
             });
             self.sem_alt = 0;
-            return self.troca.abrir(v.collect(), frente, m == janela::AVISO_TROCA_VOLTA, self.est.cfg.troca_icones, &self.mon);
+            return self.troca.abrir(v.collect(), frente, m == janela::AVISO_TROCA_VOLTA, self.est.cfg.troca_jeito, &self.mon);
         }
         match m {
             janela::AVISO_TROCA => self.troca.andar(Passo::Proxima),
@@ -620,8 +620,8 @@ impl Cais {
 
     fn batida_da_troca(&mut self) {
         let antes = self.troca.na_tela();
-        self.troca.batida(&self.mon);
-        if !antes && self.troca.na_tela() && self.est.cfg.dock_vidro && sistema::transparencia() {
+        self.troca.batida(&self.mon, &self.tipos, self.dock.vidro.as_deref());
+        if !antes && self.troca.na_tela() && !self.troca.em_3d() && self.est.cfg.dock_vidro && sistema::transparencia() {
             self.troca.cristal = self.novo_vidro(w!("Cais - vidro da troca"));
         }
         // o Alt pode ser solto onde ninguém vê: na tela de senha, por exemplo
@@ -1219,10 +1219,11 @@ impl Cais {
                 let s = self.inicio.direito(x, y);
                 self.saida_inicio(s);
             }
-            Ev::Move(h, x, y) if h == self.troca.cam.h => self.troca.moveu(x, y),
-            Ev::Baixo(h, x, y) if h == self.troca.cam.h => self.troca.baixo(x, y),
-            Ev::Cima(h, x, y) if h == self.troca.cam.h => self.troca.cima(x, y).into_iter().for_each(apps::trazer),
-            Ev::Meio(h, x, y) if h == self.troca.cam.h => self.troca.meio(x, y).into_iter().for_each(apps::fechar),
+            Ev::Move(h, x, y) if self.troca.e_minha(h) => self.troca.moveu(x, y),
+            Ev::Baixo(h, x, y) if self.troca.e_minha(h) => self.troca.baixo(x, y),
+            Ev::Cima(h, x, y) if self.troca.e_minha(h) => self.troca.cima(x, y).into_iter().for_each(apps::trazer),
+            Ev::Meio(h, x, y) if self.troca.e_minha(h) => self.troca.meio(x, y).into_iter().for_each(apps::fechar),
+            Ev::Roda(h, d) if self.troca.e_minha(h) => self.troca.andar(if d < 0 { troca::Passo::Proxima } else { troca::Passo::Anterior }),
             Ev::Aviso(m @ janela::AVISO_TROCA..=janela::AVISO_TROCA_FECHA) => self.trocar(m),
 
             Ev::Move(h, x, y) if let Some(q) = self.widgets.dono(h) => self.widgets.moveu(q, x, y, &mut est.cfg, &self.area),

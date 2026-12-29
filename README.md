@@ -15,7 +15,7 @@ Uma ilha no alto da tela e uma dock embaixo ou em um dos lados, para o Windows 1
 - **Bolinhas** no lugar de minimizar, maximizar e fechar, com ordem, cor e tamanho à sua escolha.
 - **Arquivos**: uma janela própria, com favoritos, discos, busca e as mesmas bolinhas. Mostra o que ocupa espaço no disco, da maior pasta para a menor. Abre pela dock e por Windows+E.
 - **Ponteiro do mouse** próprio, que balança no movimento, encolhe no clique e cresce quando você sacode. Parado, ele brinca: dança, pesca, solta pipa, dorme... são 32 números.
-- **Alt+Tab** próprio, com a miniatura viva de cada janela ou só os ícones.
+- **Alt+Tab** próprio, com a miniatura viva de cada janela, só os ícones, ou em 3D: as janelas saem voando do lugar e ficam em pé, viradas para a escolhida.
 - **Volume de cada programa**: no painel de som, ou girando a roda do mouse em cima do ícone na dock.
 - **Notificações** saindo da própria ilha, com foto, texto e botão para copiar códigos. Um sininho guarda as que chegaram, com o *Não incomodar* do Windows junto.
 - **Widgets** na área de trabalho: bateria (notebook, fones, mouse, controles e até o iPhone), relógio, calendário e música.

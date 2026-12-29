@@ -467,6 +467,12 @@ $t4 = TituloDaFrente; Segura 0x12; Tecla 0x09 40; Start-Sleep -Milliseconds 500;
 "desistir com Esc: '$(TituloDaFrente)', troca visivel: $([M]::IsWindowVisible($troca))"
 if ((TituloDaFrente) -ne $t4 -or [M]::IsWindowVisible($troca)) { $falhas += "Esc nao desistiu do Alt+Tab" }
 [F]::ShowWindow($nb, 6) | Out-Null; Start-Sleep 1; Segura 0x12; Tecla 0x09 40; Start-Sleep 1; Foto "za-troca-minimizada"; Tecla 0x1B 40; Solta 0x12; Start-Sleep 1
+# em 3D, escolhido nos ajustes
+function Palco { $h = [M]::FindWindow("CaisTroca", "Cais - palco"); $h -ne 0 -and [M]::IsWindowVisible($h) }
+[M]::GetWindowRect($ilha, [ref]$r) | Out-Null; Clique ($cx + 40) $cy "d"; Clique ($cx - 56) ($r.t + 70); Clique $cx ($r.t + 316); Foto "gi-ajustes-troca"; Clique 60 660
+Segura 0x12; Tecla 0x09 40; Start-Sleep 2; "Alt+Tab em 3D: $(Palco)"; Foto "gj-troca-3d"; if (-not (Palco)) { $falhas += "o Alt+Tab em 3D nao apareceu" }
+Tecla 0x09 40; Start-Sleep 1; Foto "gk-troca-3d-andou"; Solta 0x12; Start-Sleep 1; "escolheu '$(TituloDaFrente)', palco ainda na tela: $(Palco)"; if (Palco) { $falhas += "o palco do Alt+Tab ficou na tela" }
+Get-Content "$env:LOCALAPPDATA\Cais\cais.log" -Encoding utf8 | Select-String "3D|palco" | ForEach-Object { $_.Line }
 $q = Get-Process -Id $p.Id; "memoria depois do Alt+Tab: $([math]::Round($q.PrivateMemorySize64 / 1MB, 1)) MB"
 if ($ex) { $ex.Quit() }; $fm.Close(); $fm.Dispose(); [System.Windows.Forms.Application]::DoEvents()
 Get-Process | Where-Object { $_.ProcessName -like "*notepad*" } | Stop-Process -Force; Start-Sleep 2

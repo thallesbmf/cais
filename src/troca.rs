@@ -4,6 +4,7 @@
 //! por cima da placa; ícones, títulos e o realce são nossos, na placa de baixo.
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tiny_skia::Pixmap;
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
@@ -12,6 +13,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::anim::{Mola, Suave};
 use crate::apps;
+use crate::config::Jeito;
 use crate::cristal::{Cristal, Placa};
 use crate::grafico::*;
 use crate::imagens::Icone;
@@ -19,6 +21,9 @@ use crate::janela::{mouse, Camada, Monitor};
 use crate::janelas_abertas::moldura;
 use crate::texto::*;
 use crate::ui::*;
+
+mod palco;
+use palco::{Fonte, Palco};
 
 const CLASSE_MINI: PCWSTR = w!("CaisMiniatura");
 const MARGEM: f32 = 44.0;
@@ -198,7 +203,8 @@ pub struct Troca {
     apertada: Option<usize>,
     /// Onde o mouse estava ao abrir: parado, ele não escolhe nada.
     mouse0: (i32, i32),
-    so_icones: bool,
+    jeito: Jeito,
+    palco: Option<Palco>,
     e: f32,
     pub sujo: bool,
 }
@@ -219,14 +225,16 @@ impl Troca {
             zonas: vec![],
             apertada: None,
             mouse0: (0, 0),
-            so_icones: false,
+            jeito: Jeito::Miniaturas,
+            palco: None,
             e: 1.0,
             sujo: false,
         }
     }
 
     /// Começa uma troca. A primeira da lista é a mais recente.
-    pub fn abrir(&mut self, janelas: Vec<Janela>, frente: HWND, volta: bool, so_icones: bool, mon: &Monitor) {
+    pub fn abrir(&mut self, janelas: Vec<Janela>, frente: HWND, volta: bool, jeito: Jeito, mon: &Monitor) {
+        self.palco = None;
         self.cartoes = janelas
             .into_iter()
             .take(MAX)
@@ -253,7 +261,7 @@ impl Troca {
             // com a área de trabalho na frente, a primeira já é "a anterior"
             false => (self.cartoes[0].h == frente && n > 1) as usize,
         };
-        (self.aberta, self.a_vista, self.so_icones, self.apertada) = (true, false, so_icones, None);
+        (self.aberta, self.a_vista, self.jeito, self.apertada) = (true, false, jeito, None);
         (self.desde, self.mouse0) = (Instant::now(), mouse());
         self.aparece.saltar(0.0);
         self.arrumar(mon);
@@ -266,6 +274,12 @@ impl Troca {
             return;
         }
         let k = self.escolhido;
+        // no palco há uma fila só
+        let p = match p {
+            Passo::Abaixo if self.palco.is_some() => Passo::Proxima,
+            Passo::Acima if self.palco.is_some() => Passo::Anterior,
+            p => p,
+        };
         self.escolhido = match p {
             Passo::Proxima => (k + 1) % n,
             Passo::Anterior => (k + n - 1) % n,
@@ -283,6 +297,9 @@ impl Troca {
     /// Solta o Alt: devolve a janela escolhida.
     pub fn escolher(&mut self) -> Option<HWND> {
         let h = self.aberta.then(|| self.cartoes.get(self.escolhido).map(|c| c.h)).flatten();
+        if let (Some(p), Some(_)) = (&mut self.palco, h) {
+            p.fechar(Some(self.escolhido));
+        }
         self.fechar();
         h
     }
@@ -292,12 +309,18 @@ impl Troca {
     }
 
     pub fn fechar(&mut self) {
+        if let Some(p) = &mut self.palco {
+            p.fechar(None);
+        }
         self.aberta = false;
         self.aparece.ir(0.0);
         self.sujo = true;
     }
 
     fn realcar(&mut self, ja: bool) {
+        if let Some(p) = &mut self.palco {
+            p.ir(self.escolhido);
+        }
         if let Some(c) = self.cartoes.get(self.escolhido) {
             for (m, v) in self.realce.iter_mut().zip([c.r.x, c.r.y, c.r.w, c.r.h]) {
                 m.ir(v);
@@ -310,11 +333,14 @@ impl Troca {
     }
 
     /// Chamada 20 vezes por segundo enquanto a troca está aberta.
-    pub fn batida(&mut self, mon: &Monitor) {
+    pub fn batida(&mut self, mon: &Monitor, tipos: &Tipos, vidro: Option<&Pixmap>) {
         if !self.a_vista && self.desde.elapsed() >= ESPERA {
             (self.a_vista, self.sujo) = (true, true);
             self.aparece.ir(1.0);
-            if !self.so_icones {
+            if self.jeito == Jeito::Palco {
+                self.montar_palco(mon, tipos, vidro);
+            }
+            if self.jeito == Jeito::Miniaturas {
                 for c in &mut self.cartoes {
                     // de uma janela minimizada o Windows não guarda a imagem: fica o ícone
                     if !c.minimizada {
@@ -324,28 +350,64 @@ impl Troca {
             }
         }
         // janelas que fecharam enquanto a troca estava aberta
-        let antes = self.cartoes.len();
-        self.cartoes.retain(|c| unsafe { IsWindow(Some(c.h)).as_bool() && IsWindowVisible(c.h).as_bool() });
-        if self.cartoes.len() != antes {
+        let vivas: Vec<bool> = self.cartoes.iter().map(|c| unsafe { IsWindow(Some(c.h)).as_bool() && IsWindowVisible(c.h).as_bool() }).collect();
+        if vivas.contains(&false) {
+            let mut v = vivas.iter();
+            self.cartoes.retain(|_| *v.next().unwrap_or(&true));
+            if let Some(p) = &mut self.palco {
+                p.manter(&vivas);
+            }
             if self.cartoes.is_empty() {
                 return self.fechar();
             }
-            self.escolhido = self.escolhido.min(self.cartoes.len() - 1);
+            // a escolhida continua a mesma quando some uma que vinha antes dela
+            let sairam = vivas.iter().take(self.escolhido).filter(|v| !**v).count();
+            self.escolhido = (self.escolhido - sairam).min(self.cartoes.len() - 1);
             self.arrumar(mon);
             self.realcar(false);
         }
+    }
+
+    /// Onde o Windows não deixa montar o palco, ficam as miniaturas comuns.
+    fn montar_palco(&mut self, mon: &Monitor, tipos: &Tipos, vidro: Option<&Pixmap>) {
+        let v: Vec<Fonte> = self
+            .cartoes
+            .iter()
+            .map(|c| Fonte { h: c.h, nome: c.nome.clone(), icone: c.icone.clone(), corte: if c.minimizada { None } else { parte_visivel(c.h) }, prop: c.prop, minimizada: c.minimizada })
+            .collect();
+        match Palco::novo(w!("CaisTroca"), &v, self.escolhido, vidro, mon, tipos) {
+            Ok(mut p) => {
+                p.abrir();
+                self.palco = Some(p);
+            }
+            Err(e) => {
+                crate::log!("sem o Alt+Tab em 3D: {e}");
+                self.jeito = Jeito::Miniaturas;
+                self.arrumar(mon);
+                self.realcar(true);
+            }
+        }
+    }
+
+    pub fn em_3d(&self) -> bool {
+        self.palco.is_some()
+    }
+
+    pub fn e_minha(&self, h: HWND) -> bool {
+        h == self.cam.h || self.palco.as_ref().is_some_and(|p| p.e_minha(h))
     }
 
     /// Dá lugar a cada cartão: se não couberem em três linhas, as miniaturas encolhem.
     fn arrumar(&mut self, mon: &Monitor) {
         let e = mon.escala;
         let max = ((mon.tudo.right - mon.tudo.left) as f32 / e * 0.88).min(1560.0) - 2.0 * BORDA;
-        let mut alt = if self.so_icones { 76.0 } else { [220.0, 220.0, 220.0, 190.0, 170.0][self.cartoes.len().min(4)] };
+        let so_icones = self.jeito == Jeito::Icones;
+        let mut alt = if so_icones { 76.0 } else { [220.0, 220.0, 220.0, 190.0, 170.0][self.cartoes.len().min(4)] };
         let (larguras, linhas) = loop {
             let l: Vec<f32> = self
                 .cartoes
                 .iter()
-                .map(|c| if self.so_icones { alt + 20.0 } else { (alt * c.prop).clamp(118.0, alt * 1.85) + 2.0 * FOLGA })
+                .map(|c| if so_icones { alt + 20.0 } else { (alt * c.prop).clamp(118.0, alt * 1.85) + 2.0 * FOLGA })
                 .collect();
             let v = linhas(&l, max);
             if v.len() <= 3 || alt < 70.0 {
@@ -353,7 +415,7 @@ impl Troca {
             }
             alt *= 0.88;
         };
-        let cabeca = if self.so_icones { 0.0 } else { CABECA };
+        let cabeca = if so_icones { 0.0 } else { CABECA };
         let alt_cartao = cabeca + alt + 2.0 * FOLGA;
         let w = linhas.iter().map(|l| larguras[l.clone()].iter().sum::<f32>()).fold(0.0, f32::max);
         for (n, l) in linhas.iter().enumerate() {
@@ -365,19 +427,19 @@ impl Troca {
                 c.r = Ret::novo(x, y, larguras[i], alt_cartao);
                 let (lw, lh) = (larguras[i] - 2.0 * FOLGA, alt);
                 // janelas muito largas ou muito estreitas ficam inteiras, com sobra em volta
-                let (fw, fh) = if self.so_icones { (alt, alt) } else if lw / lh > c.prop { (lh * c.prop, lh) } else { (lw, lw / c.prop) };
+                let (fw, fh) = if so_icones { (alt, alt) } else if lw / lh > c.prop { (lh * c.prop, lh) } else { (lw, lw / c.prop) };
                 c.foto = Ret::novo(x + FOLGA + (lw - fw) / 2.0, y + FOLGA + cabeca + (lh - fh) / 2.0, fw, fh);
                 x += larguras[i];
             }
         }
         // com só ícones, o nome do escolhido vai embaixo
-        let pe = if self.so_icones { 24.0 } else { 0.0 };
+        let pe = if so_icones { 24.0 } else { 0.0 };
         self.tam = (w + 2.0 * BORDA, alt_cartao * linhas.len() as f32 + 2.0 * BORDA + pe);
         self.sujo = true;
     }
 
     #[cfg(feature = "demo")]
-    pub fn fingir(&mut self, v: Vec<(&str, f32, Option<Arc<Icone>>)>, so_icones: bool, mon: &Monitor) {
+    pub fn fingir(&mut self, v: Vec<(&str, f32, Option<Arc<Icone>>)>, jeito: Jeito, mon: &Monitor) {
         self.cartoes = v
             .into_iter()
             .map(|(t, prop, icone)| Cartao {
@@ -394,7 +456,7 @@ impl Troca {
                 linha: 0,
             })
             .collect();
-        (self.aberta, self.a_vista, self.so_icones, self.escolhido) = (true, true, so_icones, 1);
+        (self.aberta, self.a_vista, self.jeito, self.escolhido) = (true, true, jeito, 1);
         self.aparece.saltar(1.0);
         self.arrumar(mon);
         self.realcar(true);
@@ -403,11 +465,19 @@ impl Troca {
     // ------------------------------------------------------------ mouse
 
     fn sob(&self, x: i32, y: i32) -> Option<usize> {
+        if let Some(p) = &self.palco {
+            let (x, y) = mouse();
+            return p.sob(x, y);
+        }
         let p = (x as f32 / self.e - MARGEM, y as f32 / self.e - MARGEM);
         self.zonas.iter().find(|z| z.r.tem(p)).map(|z| z.acao).filter(|i| *i < self.cartoes.len())
     }
 
     pub fn moveu(&mut self, x: i32, y: i32) {
+        // no palco tudo anda quando a escolha muda: passar por cima não escolhe
+        if self.palco.is_some() {
+            return;
+        }
         let (mx, my) = mouse();
         if (mx - self.mouse0.0).abs().max((my - self.mouse0.1).abs()) < 4 {
             return;
@@ -440,7 +510,7 @@ impl Troca {
     // ------------------------------------------------------------ desenho
 
     pub fn na_tela(&self) -> bool {
-        self.a_vista && (self.aberta || self.aparece.v > 0.01)
+        self.a_vista && (self.aberta || self.aparece.v > 0.01 || self.palco.is_some())
     }
 
     pub fn quadro(&mut self, acento: u32, escuro: bool, tipos: &Tipos, mon: &Monitor, dt: f32) -> bool {
@@ -452,6 +522,21 @@ impl Troca {
                 self.cristal = None;
             }
             return false;
+        }
+        if let Some(p) = &mut self.palco {
+            self.aparece.passo(dt);
+            // todas as janelas fecharam no meio do caminho
+            let Some(c) = self.cartoes.get(self.escolhido) else {
+                self.palco = None;
+                return false;
+            };
+            let mexe = p.quadro(self.escolhido, || (&c.titulo, &c.nome, c.icone.as_ref()), tipos, dt);
+            if p.acabou() {
+                self.palco = None;
+                self.cartoes.clear();
+                return false;
+            }
+            return mexe;
         }
         self.e = mon.escala;
         let e = self.e;
@@ -513,7 +598,7 @@ impl Troca {
         for (n, c) in self.cartoes.iter().enumerate() {
             ui.zona(c.r, n);
             let forte = n == self.escolhido;
-            if self.so_icones {
+            if self.jeito == Jeito::Icones {
                 figura(ui, c, c.foto);
                 if forte {
                     let t = if c.titulo.is_empty() { &c.nome } else { &c.titulo };

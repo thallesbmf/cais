@@ -1,5 +1,6 @@
 //! Cenas de mentira para conferir o desenho sem um computador de verdade por trás.
 use super::*;
+use crate::config::Jeito;
 use crate::grafico::{arredondado, cor, Ret};
 use crate::trabalho::TipoRede;
 use std::sync::Arc;
@@ -228,8 +229,8 @@ pub fn cenas(c: &mut Cais) {
         let props = [1.6, 1.78, 1.5, 1.4, 1.78, 0.62, 1.3];
         (0..n).map(|i| (nomes[i % 7], props[i % 7], icone_falso(cores[i % 7]))).collect()
     };
-    for (n, so_icones, nome) in [(4, false, "23_troca"), (11, false, "24_troca_cheia"), (7, true, "25_troca_icones")] {
-        c.troca.fingir(v(n), so_icones, &c.mon);
+    for (n, jeito, nome) in [(4, Jeito::Miniaturas, "23_troca"), (11, Jeito::Miniaturas, "24_troca_cheia"), (7, Jeito::Icones, "25_troca_icones")] {
+        c.troca.fingir(v(n), jeito, &c.mon);
         c.troca.quadro(c.est.acento, true, &c.tipos, &c.mon, 0.016);
         c.troca.cam.salvar(&format!("{nome}.bgra"));
     }

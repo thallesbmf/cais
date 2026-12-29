@@ -12,7 +12,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY;
 use self::redes::Redes;
 use crate::anim::*;
 use crate::audio::Saida;
-use crate::config::{CorCursor, Esconder, Lado, Titulo};
+use crate::config::{CorCursor, Esconder, Jeito, Lado, Titulo};
 use crate::grafico::*;
 use crate::icones::Ico;
 use crate::janela::{self, Camada, Monitor};
@@ -104,7 +104,7 @@ pub enum Ajuste {
     CursorEspera,
     Arquivos,
     Troca,
-    TrocaIcones(bool),
+    TrocaJeito(Jeito),
     Notas,
     NotasTexto,
     NotasTempo,
@@ -942,7 +942,7 @@ impl Ilha {
                     Ajuste::DockVolume => est.cfg.dock_volume ^= true,
                     Ajuste::DockAvisos => est.cfg.dock_avisos ^= true,
                     Ajuste::Troca => est.cfg.troca ^= true,
-                    Ajuste::TrocaIcones(s) => est.cfg.troca_icones = s,
+                    Ajuste::TrocaJeito(j) => est.cfg.troca_jeito = j,
                     Ajuste::Notas => est.cfg.notas ^= true,
                     Ajuste::NotasTexto => est.cfg.notas_texto ^= true,
                     Ajuste::NotasTempo | Ajuste::WidgetsTam | Ajuste::FaroTam => {}
@@ -1572,8 +1572,8 @@ impl Ilha {
         y += 24.0;
         if self.aba == Aba::Janelas {
             ui.texto("Alt+Tab mostra", 22.0, y, 13.5, MEDIO, branco(0.96), 200.0);
-            let o = [(Ajuste::TrocaIcones(false), "Miniaturas", !c.troca_icones), (Ajuste::TrocaIcones(true), "Só ícones", c.troca_icones)];
-            self.escolha(ui, y + 18.0, &o);
+            let o = [(Jeito::Miniaturas, "Miniaturas"), (Jeito::Palco, "Em 3D"), (Jeito::Icones, "Só ícones")];
+            self.escolha(ui, y + 18.0, &o.map(|(j, n)| (Ajuste::TrocaJeito(j), n, c.troca_jeito == j)));
             y += 78.0;
             ui.texto("Ordem das bolinhas", 22.0, y, 13.5, MEDIO, branco(0.96), 200.0);
             let o = [(Ajuste::BotoesOrdem(true), "Como no Mac", c.botoes_mac), (Ajuste::BotoesOrdem(false), "Como no Windows", !c.botoes_mac)];
