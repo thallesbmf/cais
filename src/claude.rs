@@ -243,9 +243,12 @@ fn explicar(codigo: u32, j: &J) -> String {
 
 /// O que a ilha pede.
 pub enum Pedido {
-    Perguntar { texto: String, sistema: String },
+    /// `vez` numera as perguntas: o que chegar de uma que já foi interrompida não vale mais.
+    Perguntar { vez: u32, texto: String, sistema: String },
     /// O que uma ferramenta devolveu. A imagem é um JPEG, quando ela mostra algo.
     Resultado { id: String, texto: String, erro: bool, imagem: Option<Vec<u8>> },
+    /// A pessoa mandou parar: tira o fio da espera por uma ferramenta.
+    Acordar,
     Esquecer,
 }
 
@@ -261,6 +264,7 @@ pub enum Passo {
 pub struct Linha {
     tx: Sender<Pedido>,
     parar: Arc<AtomicBool>,
+    vez: std::cell::Cell<u32>,
 }
 
 impl Linha {
@@ -271,10 +275,17 @@ impl Linha {
     pub fn recado(&self) -> Sender<Pedido> {
         self.tx.clone()
     }
+    pub fn perguntar(&self, texto: String, sistema: String) {
+        self.vez.set(self.vez.get() + 1);
+        self.mandar(Pedido::Perguntar { vez: self.vez.get(), texto, sistema });
+    }
+    pub fn vez(&self) -> u32 {
+        self.vez.get()
+    }
     pub fn parar(&self) {
+        self.vez.set(self.vez.get() + 1);
         self.parar.store(true, Ordering::SeqCst);
-        // se ele estava esperando uma ferramenta, isto acorda
-        let _ = self.tx.send(Pedido::Esquecer);
+        self.mandar(Pedido::Acordar);
     }
 }
 
@@ -330,7 +341,8 @@ struct Fio {
     conversa: Vec<J>,
     rx: Receiver<Pedido>,
     parar: Arc<AtomicBool>,
-    avisa: Box<dyn Fn(Passo) + Send>,
+    vez: u32,
+    avisa: Box<dyn Fn(u32, Passo) + Send>,
 }
 
 enum Fim {
@@ -366,7 +378,7 @@ impl Fio {
                 let t = j.chegou(b);
                 if !t.is_empty() {
                     mostrou = true;
-                    (self.avisa)(Passo::Texto(t));
+                    (self.avisa)(self.vez, Passo::Texto(t));
                 }
                 !self.parado()
             });
@@ -412,7 +424,7 @@ impl Fio {
                 return Ok(());
             }
             for u in &usos {
-                (self.avisa)(Passo::Usar { id: u.em("id").t().into(), nome: u.em("name").t().into(), args: u.em("input").clone() });
+                (self.avisa)(self.vez, Passo::Usar { id: u.em("id").t().into(), nome: u.em("name").t().into(), args: u.em("input").clone() });
             }
             let mut v: Vec<J> = vec![];
             while v.len() < usos.len() {
@@ -438,10 +450,12 @@ impl Fio {
         let mut ultima = Instant::now();
         while let Ok(p) = self.rx.recv() {
             match p {
-                Pedido::Esquecer if self.parar.swap(false, Ordering::SeqCst) => {}
+                // mandaram parar quando a resposta já tinha terminado
+                Pedido::Acordar => self.parar.store(false, Ordering::SeqCst),
                 Pedido::Esquecer => self.conversa.clear(),
                 Pedido::Resultado { .. } => {}
-                Pedido::Perguntar { texto, sistema } => {
+                Pedido::Perguntar { vez, texto, sistema } => {
+                    self.vez = vez;
                     if ultima.elapsed() > ESQUECE {
                         self.conversa.clear();
                     }
@@ -456,10 +470,12 @@ impl Fio {
                         self.conversa.truncate(antes);
                     }
                     self.parar.store(false, Ordering::SeqCst);
-                    (self.avisa)(match r {
-                        Err(Fim::Erro(e)) => Passo::Erro(e),
-                        _ => Passo::Fim,
-                    });
+                    match r {
+                        Ok(()) => (self.avisa)(vez, Passo::Fim),
+                        Err(Fim::Erro(e)) => (self.avisa)(vez, Passo::Erro(e)),
+                        // quem mandou parar já sabe
+                        Err(Fim::Parado) => {}
+                    }
                     arrumar(&mut self.conversa);
                     podar(&mut self.conversa);
                     ultima = Instant::now();
@@ -472,9 +488,9 @@ impl Fio {
 pub fn iniciar(avisa: Avisa, ferramentas: J) -> Linha {
     let (tx, rx) = channel();
     let parar = Arc::new(AtomicBool::new(false));
-    let f = Fio { lugar: anthropic(), ferramentas, conversa: vec![], rx, parar: parar.clone(), avisa: Box::new(move |p| avisa.mandar(Nova::Claude(p))) };
+    let f = Fio { lugar: anthropic(), ferramentas, conversa: vec![], rx, parar: parar.clone(), vez: 0, avisa: Box::new(move |v, p| avisa.mandar(Nova::Claude(v, p))) };
     std::thread::Builder::new().name("claude".into()).stack_size(512 * 1024).spawn(move || f.rodar(ler_chave)).ok();
-    Linha { tx, parar }
+    Linha { tx, parar, vez: Default::default() }
 }
 
 #[cfg(test)]
@@ -572,9 +588,10 @@ mod testes {
         });
         let (tx, rx) = channel();
         let (volta, passos) = channel();
-        let f = Fio { lugar: Lugar { host: "127.0.0.1".into(), porta, seguro: false }, ferramentas: J::Lista(vec![]), conversa: vec![], rx, parar: Default::default(), avisa: Box::new(move |p| _ = volta.send(p)) };
+        let parar = Arc::new(AtomicBool::new(false));
+        let f = Fio { lugar: Lugar { host: "127.0.0.1".into(), porta, seguro: false }, ferramentas: J::Lista(vec![]), conversa: vec![], rx, parar: parar.clone(), vez: 0, avisa: Box::new(move |_, p| _ = volta.send(p)) };
         std::thread::spawn(move || f.rodar(|| Some("sk-ant-teste".into())));
-        let pergunta = |t: &str| tx.send(Pedido::Perguntar { texto: t.into(), sistema: "s".into() }).unwrap();
+        let pergunta = |t: &str| tx.send(Pedido::Perguntar { vez: 1, texto: t.into(), sistema: "s".into() }).unwrap();
         pergunta("abaixa o som");
         let Passo::Usar { id, nome, args } = passos.recv().unwrap() else { panic!() };
         assert_eq!((id.as_str(), nome.as_str(), args.em("nivel").n()), ("t1", "volume", Some(30.0)));
@@ -588,6 +605,9 @@ mod testes {
             }
         }
         assert_eq!(t, "Pronto, 30%.");
+        // um "parar" que chega tarde não apaga a conversa
+        parar.store(true, Ordering::SeqCst);
+        tx.send(Pedido::Acordar).unwrap();
         pergunta("e agora?");
         let Passo::Erro(e) = passos.recv().unwrap() else { panic!() };
         assert!(e.contains("chave não foi aceita"));
@@ -596,6 +616,9 @@ mod testes {
         let m = J::ler(&c[1].1).unwrap();
         let J::Lista(m) = m.em("messages") else { panic!() };
         assert_eq!(m.len(), 3);
+        // a terceira pergunta leva a conversa anterior, já sem o pensamento e sem a foto
+        let t = J::ler(&c[2].1).unwrap().em("messages").to_string();
+        assert!(t.contains("abaixa o som") && t.contains("Pronto, 30%.") && !t.contains("signature") && !t.contains("Zm9v"));
         // o pensamento volta inteiro, com o selo dele
         assert!(m[1].to_string().contains(r#""thinking":"hum","signature":"abc""#));
         assert!(m[2].to_string().contains(r#""tool_use_id":"t1""#) && m[2].to_string().contains("Zm9v"));

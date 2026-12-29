@@ -18,6 +18,7 @@ use Fim::*;
 
 /// Uma tarefa esperando o sim da pessoa.
 pub struct Espera {
+    vez: u32,
     id: String,
     nome: String,
     args: J,
@@ -91,10 +92,24 @@ pub fn sistema_do_assistente(est: &Estado) -> String {
     s
 }
 
-/// Programas e scripts mexem no computador: abrir um deles pede um sim.
-fn e_programa(caminho: &str) -> bool {
-    let fim = caminho.rsplit('.').next().unwrap_or("").to_lowercase();
-    ["exe", "msi", "bat", "cmd", "com", "ps1", "vbs", "js", "jse", "wsf", "hta", "scr", "reg", "lnk", "url", "jar", "py", "msix", "appx", "cpl", "pif"].contains(&fim.as_str())
+/// Documentos, imagens, sons e vídeos abrem na hora. O resto pode ser um programa ou mandar em um, e
+/// pede um sim.
+const DE_LER: &str = "txt md rtf log csv tsv json xml srt vtt pdf epub doc docx odt xls xlsx ods ppt pptx pps ppsx odp \
+    png jpg jpeg jfif gif bmp webp avif heic heif tif tiff ico svg psd ai eps cdr xd fig raw cr2 nef dng \
+    mp3 wav flac ogg opus m4a aac wma aiff mid midi mp4 m4v mkv avi mov wmv webm mpg mpeg 3gp \
+    zip rar 7z aep prproj als flp cpr song sf2 ttf otf";
+
+fn e_de_ler(caminho: &str) -> bool {
+    // o Windows ignora pontos e espaços no fim do nome: "a.exe." é um programa
+    let nome = caminho.trim_end_matches(['.', ' ']).to_lowercase();
+    nome.rsplit_once('.').is_some_and(|(_, fim)| DE_LER.split_whitespace().any(|x| x == fim))
+}
+
+/// Um caminho comum, em um disco deste computador. Os de rede ficam de fora: abrir um deles entrega a
+/// senha do Windows ao outro lado. E dois-pontos no meio escondem um arquivo dentro de outro.
+fn caminho_daqui(c: &str) -> bool {
+    let b = c.as_bytes();
+    b.len() > 3 && b[0].is_ascii_alphabetic() && &b[1..3] == b":\\" && !c[2..].contains(':')
 }
 
 fn endereco_bom(s: &str) -> Option<String> {
@@ -112,10 +127,12 @@ impl Cais {
             Passo::Texto(t) => self.ilha.ia_disse(&t),
             Passo::Usar { id, nome, args } => self.usar(id, nome, args),
             Passo::Fim => {
+                self.ia_leu = false;
                 self.ilha.ia_terminou();
                 self.responder_por_fora();
             }
             Passo::Erro(e) => {
+                self.ia_leu = false;
                 self.ia_espera.clear();
                 self.ilha.ia_erro(&e);
                 if let Some(f) = &mut self.faro {
@@ -204,7 +221,10 @@ impl Cais {
     fn usar(&mut self, id: String, nome: String, args: J) {
         match self.fazer(&id, &nome, &args, false) {
             Perguntar(frase) => {
-                self.ia_espera.push_back(Espera { id, nome, args, frase });
+                let vez = self.serv.linha_do_claude().vez();
+                // o que ficou de uma pergunta interrompida não volta
+                self.ia_espera.retain(|e| e.vez == vez);
+                self.ia_espera.push_back(Espera { vez, id, nome, args, frase });
                 self.mostrar_espera();
             }
             f => self.contar(id, f),
@@ -252,12 +272,17 @@ impl Cais {
             "abrir_site" => match endereco_bom(t("endereco")) {
                 Some(e) => {
                     let casa = e.split('/').nth(2).unwrap_or("").trim_start_matches("www.").to_string();
+                    // o que estava escrito na tela ou no nome de um arquivo pode ter pedido isto
+                    if self.ia_leu && !pode {
+                        return Perguntar(format!("Abrir {}?", casa.chars().take(60).collect::<String>()));
+                    }
                     self.abrir_por_fora(e);
                     Feito(format!("Abriu {casa}"), "Aberto no navegador.".into())
                 }
                 None => Nao("Endereço inválido.".into()),
             },
             "buscar_arquivos" => {
+                self.ia_leu = true;
                 let (id, busca, linha) = (id.to_string(), t("texto").to_string(), self.serv.recado_ao_claude());
                 std::thread::spawn(move || {
                     let v = vitrine::procurar_agora(&busca);
@@ -271,13 +296,12 @@ impl Cais {
             }
             "abrir_arquivo" => {
                 let c = t("caminho");
-                // caminhos de rede ficam de fora: abrir um deles entrega a senha do Windows ao outro lado
-                let daqui = c.as_bytes().get(1) == Some(&b':') && c.as_bytes().get(2) == Some(&b'\\');
-                if !daqui || !std::path::Path::new(c).exists() {
+                let p = std::path::Path::new(c);
+                if !caminho_daqui(c) || !p.exists() {
                     return Nao("Esse caminho não existe. Use buscar_arquivos antes.".into());
                 }
                 let nome = apps::arquivo_de(c).to_string();
-                if e_programa(c) && !pode {
+                if !p.is_dir() && !e_de_ler(c) && !pode {
                     return Perguntar(format!("Abrir “{nome}”?"));
                 }
                 self.abrir_por_fora(c.to_string());
@@ -362,15 +386,23 @@ impl Cais {
                 None => Nao("Não entendi essa conta.".into()),
             },
             "janelas" => {
+                self.ia_leu = true;
                 let v: Vec<String> = self.janelas.abertas().iter().map(|(h, _)| apps::titulo(*h)).filter(|t| !t.is_empty()).take(30).collect();
                 Feito("Olhou as janelas abertas".into(), if v.is_empty() { "Nenhuma janela aberta.".into() } else { v.join("\n") })
             }
             "janela" => self.ia_janela(t("nome"), t("acao"), pode),
             "ver_tela" if !pode => Perguntar("Deixar eu ver uma foto da sua tela? Ela vai para a Anthropic junto com a pergunta.".into()),
             "ver_tela" => {
+                self.ia_leu = true;
                 let (id, linha, r) = (id.to_string(), self.serv.recado_ao_claude(), self.mon.tudo);
+                // o que interessa é o que está atrás da conversa
+                let mut nossas = vec![self.ilha.cam.h.0 as isize];
+                nossas.extend(self.faro.iter().flat_map(|f| f.janelas()).map(|h| h.0 as isize));
                 std::thread::spawn(move || {
+                    janela::fora_das_fotos(&nossas, true);
+                    std::thread::sleep(Duration::from_millis(120));
                     let f = imagens::foto_da_tela(r, 1400);
+                    janela::fora_das_fotos(&nossas, false);
                     let texto = if f.is_some() { "A foto da tela." } else { "Não consegui tirar a foto." }.to_string();
                     let _ = linha.send(Fala::Resultado { id, texto, erro: f.is_none(), imagem: f });
                 });
@@ -514,9 +546,19 @@ mod testes {
     }
 
     #[test]
-    fn programas_pedem_um_sim() {
-        assert!(["C:\\a\\b.EXE", "C:\\a.ps1", "C:\\x.lnk"].iter().all(|c| e_programa(c)));
-        assert!(!["C:\\a\\foto.png", "C:\\pasta", "C:\\Culto de Natal.pptx"].iter().any(|c| e_programa(c)));
+    fn so_documentos_abrem_sem_perguntar() {
+        assert!(["C:\\a\\foto.PNG", "C:\\Culto de Natal.pptx", "D:\\a.b\\hino.mp3"].iter().all(|c| e_de_ler(c)));
+        for ruim in ["C:\\a\\b.EXE", "C:\\a.ps1", "C:\\x.lnk", "C:\\a\\b.exe.", "C:\\a\\b.exe ", "C:\\a\\semfim", "C:\\foto.png.exe", "C:\\x.docm", "C:\\a.pdf\\b"] {
+            assert!(!e_de_ler(ruim), "{ruim}");
+        }
+    }
+
+    #[test]
+    fn caminhos_so_deste_computador() {
+        assert!(caminho_daqui("C:\\Users\\a\\b.txt"));
+        for ruim in ["\\\\servidor\\a.txt", "C:\\a.txt:oculto.exe", "a.txt", "C:a.txt", "", "file:///C:/a.txt"] {
+            assert!(!caminho_daqui(ruim), "{ruim}");
+        }
     }
 
     #[test]

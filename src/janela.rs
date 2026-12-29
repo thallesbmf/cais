@@ -526,6 +526,15 @@ pub fn mouse() -> (i32, i32) {
     (p.x, p.y)
 }
 
+/// Tira janelas nossas das fotos da tela, ou devolve. Elas continuam à vista para a pessoa.
+pub fn fora_das_fotos(v: &[isize], sim: bool) {
+    for h in v {
+        unsafe {
+            let _ = SetWindowDisplayAffinity(HWND(*h as *mut _), if sim { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE });
+        }
+    }
+}
+
 /// Aperta uma combinação de teclas, como se fosse no teclado.
 pub fn teclas(t: &[VIRTUAL_KEY]) {
     let uma = |k: VIRTUAL_KEY, solta: bool| INPUT {

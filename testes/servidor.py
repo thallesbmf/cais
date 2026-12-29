@@ -1,7 +1,8 @@
 """Um Claude de mentira para os testes: responde como a API, aos pedacos, conforme o que a pergunta diz.
 
-Uso: servidor.py PORTA REGISTRO. O registro guarda, por pedido, o que o Cais mandou.
+Uso: servidor.py PORTA REGISTRO. O registro guarda, por pedido, o que o Cais mandou; a ultima foto fica em REGISTRO.jpg.
 """
+import base64
 import json
 import sys
 import time
@@ -50,7 +51,11 @@ class Claude(BaseHTTPRequestHandler):
         corpo = json.loads(self.rfile.read(int(self.headers["content-length"])))
         m = corpo["messages"]
         tipos = [b["type"] for x in m for b in x["content"]]
-        fotos = [len(p["source"]["data"]) for x in m for b in x["content"] if b["type"] == "tool_result" for p in b["content"] if p["type"] == "image"]
+        imagens = [p["source"]["data"] for x in m for b in x["content"] if b["type"] == "tool_result" for p in b["content"] if p["type"] == "image"]
+        fotos = [len(i) for i in imagens]
+        if imagens:
+            with open(REGISTRO + ".jpg", "wb") as f:
+                f.write(base64.b64decode(imagens[-1]))
         with open(REGISTRO, "a", encoding="utf8") as f:
             print(json.dumps({"modelo": corpo["model"], "chave": self.headers["x-api-key"][:8], "versao": self.headers["anthropic-version"], "mensagens": len(m), "tipos": tipos, "fotos": fotos, "ultima": json.dumps(m[-1], ensure_ascii=False)[:300]}, ensure_ascii=False), file=f)
         self.send_response(200)

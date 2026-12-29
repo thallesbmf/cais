@@ -895,6 +895,13 @@ impl Mascote {
         self.fazer(g);
     }
 
+    /// Uma música nova começou: logo mais ele dança.
+    pub fn ouviu_musica(&mut self) {
+        if self.dormiu.is_none() {
+            self.graca_em = Instant::now() + Duration::from_millis(1500);
+        }
+    }
+
     fn acordar(&mut self) {
         if self.dormiu.take().is_some() {
             self.sono.ir(0.0);

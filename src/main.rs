@@ -201,6 +201,10 @@ impl Servicos {
         self.linha_do_claude().mandar(p);
     }
 
+    pub fn perguntar_ao_claude(&self, texto: String, sistema: String) {
+        self.linha_do_claude().perguntar(texto, sistema);
+    }
+
     pub fn recado_ao_claude(&self) -> Sender<claude::Pedido> {
         self.linha_do_claude().recado()
     }
@@ -388,6 +392,8 @@ struct Cais {
     minuto: u16,
     /// Tarefas do assistente esperando um sim.
     ia_espera: std::collections::VecDeque<tarefas::Espera>,
+    /// Ele já leu, nesta resposta, algo que outra pessoa pode ter escrito: títulos, nomes ou a tela.
+    ia_leu: bool,
     lembretes: Vec<(Instant, String)>,
     /// O farolzinho, quando a pessoa quer ele na tela.
     faro: Option<mascote::Mascote>,
@@ -478,6 +484,7 @@ impl Cais {
             baterias: None,
             minuto: 99,
             ia_espera: Default::default(),
+            ia_leu: false,
             lembretes: vec![],
             faro: None,
             faro_avisou: vec![],
@@ -1495,6 +1502,9 @@ impl Cais {
                     est.midia = m;
                     if outra {
                         self.ilha.trocou_musica();
+                        if let Some(f) = self.faro.as_mut().filter(|_| est.cfg.faro_gracas) {
+                            f.ouviu_musica();
+                        }
                     }
                     self.widgets.sujar(Qual::Musica);
                 }
@@ -1551,8 +1561,11 @@ impl Cais {
                     self.avisar_baterias();
                 }
                 Nova::Quieto => est.quieto = notas::quieto(),
-                Nova::Claude(p) => {
-                    self.passo_do_claude(p);
+                Nova::Claude(vez, p) => {
+                    // de uma pergunta que a pessoa já interrompeu, nada mais interessa
+                    if vez == self.serv.linha_do_claude().vez() {
+                        self.passo_do_claude(p);
+                    }
                     continue;
                 }
                 Nova::Vidro(v) => {
