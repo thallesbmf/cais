@@ -63,8 +63,29 @@ $tema = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
 Set-ItemProperty $tema EnableTransparency 1 -Type DWord
 "barra do Windows antes: $(Barra)"
 
+Add-Type @"
+using System; using System.Runtime.InteropServices;
+public static class K {
+  [DllImport("user32.dll")] static extern IntPtr LoadCursor(IntPtr i, int n);
+  [DllImport("user32.dll")] static extern bool DrawIconEx(IntPtr dc, int x, int y, IntPtr h, int w, int a, uint p, IntPtr b, uint f);
+  [StructLayout(LayoutKind.Sequential)] public struct CI { public int n, f; public IntPtr h; public int x, y; }
+  [DllImport("user32.dll")] static extern bool GetCursorInfo(ref CI c);
+  public static int Mostra() { var c = new CI(); c.n = Marshal.SizeOf(c); GetCursorInfo(ref c); return c.f; }
+  public static void Desenha(IntPtr dc, int qual, int x, int y) { DrawIconEx(dc, x, y, LoadCursor(IntPtr.Zero, qual), 0, 0, 0, IntPtr.Zero, 3); }
+}
+"@
+# o ponteiro do mouse de agora, em numeros
+function Ponteiro {
+  $b = New-Object System.Drawing.Bitmap 96, 96; $g = [System.Drawing.Graphics]::FromImage($b); $g.Clear([System.Drawing.Color]::SteelBlue)
+  $dc = $g.GetHdc(); [K]::Desenha($dc, 32512, 8, 8); [K]::Desenha($dc, 32649, 48, 48); $g.ReleaseHdc($dc)
+  $m = New-Object System.IO.MemoryStream; $b.Save($m, [System.Drawing.Imaging.ImageFormat]::Bmp); $g.Dispose(); $b.Dispose()
+  [BitConverter]::ToString([System.Security.Cryptography.SHA1]::HashData($m.ToArray())).Substring(0, 11)
+}
+$ponteiro0 = Ponteiro; "ponteiro do Windows: $ponteiro0, a mostra: $([K]::Mostra())"
+
 $p = Start-Process $Exe -PassThru
 Start-Sleep 7
+"ponteiro com o Cais: $(Ponteiro)"; if ((Ponteiro) -eq $ponteiro0) { $falhas += "o ponteiro do mouse nao mudou" }
 if ($p.HasExited) { throw "o Cais fechou sozinho, codigo $($p.ExitCode)" }
 $ilha = [M]::FindWindow("CaisIlha", "Cais - ilha"); $dock = [M]::FindWindow("CaisDock", "Cais - dock")
 "ilha visivel: $([M]::IsWindowVisible($ilha)), dock visivel: $([M]::IsWindowVisible($dock))"
@@ -107,6 +128,23 @@ $fv.Close(); $fv.Dispose(); [System.Windows.Forms.Application]::DoEvents(); Star
 Mover 60 300; Start-Sleep 3
 $q = Get-Process -Id $p.Id; $antes = $q.TotalProcessorTime.TotalMilliseconds; Start-Sleep 10; $q.Refresh()
 "processador parado, antes de tudo, em 10 s: $([math]::Round($q.TotalProcessorTime.TotalMilliseconds - $antes)) ms"
+# o ponteiro em movimento, quadro a quadro
+$tira = New-Object System.Drawing.Bitmap 1008, 336; $gt = [System.Drawing.Graphics]::FromImage($tira); $gt.Clear([System.Drawing.Color]::SteelBlue)
+$gt.FillRectangle([System.Drawing.Brushes]::White, 0, 0, 1008, 84)
+function Quadro($k) { $dc = $gt.GetHdc(); [K]::Desenha($dc, 32512, 24 + ($k % 12) * 84, 20 + [math]::Floor($k / 12) * 84); $gt.ReleaseHdc($dc) }
+[M]::SetCursorPos(200, 500) | Out-Null; Start-Sleep -Milliseconds 600; Quadro 0
+1..11 | ForEach-Object { [M]::SetCursorPos(200 + $_ * 45, 500) | Out-Null; Start-Sleep -Milliseconds 22; Quadro $_ }
+12..23 | ForEach-Object { Start-Sleep -Milliseconds 40; Quadro $_ }
+[M]::mouse_event(2, 0, 0, 0, 0); 24..29 | ForEach-Object { Start-Sleep -Milliseconds 25; Quadro $_ }; [M]::mouse_event(4, 0, 0, 0, 0)
+30..35 | ForEach-Object { Start-Sleep -Milliseconds 25; Quadro $_ }
+36..47 | ForEach-Object { $j = $_; 1..4 | ForEach-Object { [M]::SetCursorPos(400 + $(if ($j % 2) { $_ * 30 } else { 120 - $_ * 30 }), 500) | Out-Null; Start-Sleep -Milliseconds 16 }; Quadro $_ }
+$gt.Dispose(); $m = New-Object System.IO.MemoryStream; $tira.Save($m, [System.Drawing.Imaging.ImageFormat]::Png); $b64 = [Convert]::ToBase64String($m.ToArray())
+for ($k = 0; $k -lt $b64.Length; $k += 4000) { Write-Host "FOTO|r-cursor|$($b64.Substring($k, [math]::Min(4000, $b64.Length - $k)))" }; $tira.Dispose()
+$q = Get-Process -Id $p.Id; $antes = $q.TotalProcessorTime.TotalMilliseconds
+1..250 | ForEach-Object { [M]::SetCursorPos(300 + [int](200 * [math]::Sin($_ / 9)), 400 + [int](120 * [math]::Cos($_ / 7))) | Out-Null; Start-Sleep -Milliseconds 16 }
+$q.Refresh(); "processador com o mouse andando 4 s: $([math]::Round($q.TotalProcessorTime.TotalMilliseconds - $antes)) ms"
+Mover 60 300; Start-Sleep 2
+
 # bandeja: um programa de verdade poe um icone
 $ni = New-Object System.Windows.Forms.NotifyIcon
 $ni.Icon = [System.Drawing.SystemIcons]::Shield; $ni.Text = "Programa de teste"; $ni.Visible = $true
@@ -240,6 +278,7 @@ if (-not $p.HasExited -or -not $n) { $falhas += "a versao nova nao entrou no lug
 [F]::PostMessage([M]::FindWindow("CaisCentral", "Cais"), 0x10, 0, 0) | Out-Null
 if (-not $p.WaitForExit(5000)) { $falhas += "nao fechou quando pedi" }
 Start-Sleep 1
+"depois de fechar, ponteiro: $(Ponteiro)"; if ((Ponteiro) -ne $ponteiro0) { $falhas += "o ponteiro do Windows nao voltou ao fechar" }
 "depois de fechar, barra do Windows: $(Barra), area livre: $(AreaLivre)"
 if (-not (Barra)) { $falhas += "a barra do Windows nao voltou ao fechar" }
 
@@ -248,6 +287,7 @@ $aj = "$env:LOCALAPPDATA\Cais\ajustes.txt"
 $p = Start-Process $Exe -PassThru; Start-Sleep 5
 "aberto de novo com a dock fixa, barra do Windows: $(Barra), area livre: $(AreaLivre)"
 Stop-Process -Id $p.Id -Force; Start-Sleep 2
+"depois de derrubar o app, ponteiro: $(Ponteiro)"; if ((Ponteiro) -ne $ponteiro0) { $falhas += "o ponteiro do Windows nao voltou quando o app foi derrubado" }
 "depois de derrubar o app, barra do Windows: $(Barra), area livre: $(AreaLivre)"
 if (-not (Barra)) { $falhas += "a barra do Windows nao voltou quando o app foi derrubado" }
 Foto "9-depois"

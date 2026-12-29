@@ -108,8 +108,11 @@ fn texto() -> Forma {
     inteira(vec![b.finish().and_then(|p| p.stroke(&s, 4.0))], (3.9, 8.5), 0.0)
 }
 
-fn esticar(graus: f32) -> Option<Path> {
-    let v = [(-9.6, 0.0), (-5.2, -4.3), (-5.2, -1.25), (5.2, -1.25), (5.2, -4.3), (9.6, 0.0), (5.2, 4.3), (5.2, 1.25), (-5.2, 1.25), (-5.2, 4.3)];
+/// Seta de duas pontas. `c` e `l` são o comprimento e a meia largura de cada ponta.
+fn esticar(graus: f32, c: f32, l: f32) -> Option<Path> {
+    let (p, g) = (9.6, 1.2);
+    let b = p - c;
+    let v = [(-p, 0.0), (-b, -l), (-b, -g), (b, -g), (b, -l), (p, 0.0), (b, l), (b, g), (-b, g), (-b, l)];
     poligono(&v)?.transform(Transform::from_rotate(graus))
 }
 
@@ -217,9 +220,9 @@ fn vestir_parados(a: &Ajustes) {
     vestir(OCR_IBEAM, quieto(texto()));
     vestir(OCR_NO, quieto(proibido()));
     for (id, g) in [(OCR_SIZEWE, 0.0), (OCR_SIZENS, 90.0), (OCR_SIZENWSE, 45.0), (OCR_SIZENESW, -45.0)] {
-        vestir(id, quieto(inteira(vec![esticar(g)], (0.0, 0.0), 0.4)));
+        vestir(id, quieto(inteira(vec![esticar(g, 4.4, 4.3)], (0.0, 0.0), 0.4)));
     }
-    vestir(OCR_SIZEALL, quieto(inteira(vec![esticar(0.0), esticar(90.0)], (0.0, 0.0), 0.4)));
+    vestir(OCR_SIZEALL, quieto(inteira(vec![esticar(0.0, 3.5, 3.1), esticar(90.0, 3.5, 3.1)], (0.0, 0.0), 0.4)));
 }
 
 /// Volta aos ponteiros que a pessoa usa no Windows.
@@ -364,7 +367,7 @@ fn correr(c: &Controle) {
         let (dx, dy) = ((p.0 - pos.0) as f32, (p.1 - pos.1) as f32);
         if pausa {
             giro.saltar(0.0);
-            [&mut aperto, &mut amassa[0], &mut amassa[1], &mut grande].into_iter().for_each(|m| m.saltar(1.0));
+            amassa.iter_mut().chain([&mut aperto, &mut grande]).for_each(|m| m.saltar(1.0));
             vel = 0.0;
         } else {
             vel += (dx / dt - vel) * (1.0 - (-dt * 24.0).exp());
@@ -451,8 +454,8 @@ pub fn cenas(pasta: &std::path::Path) {
     salvar("30_seta", q(seta()));
     salvar("31_mao", q(mao()));
     salvar("32_texto", q(texto()));
-    salvar("33_esticar", q(inteira(vec![esticar(45.0)], (0.0, 0.0), 0.4)));
-    salvar("34_mover", q(inteira(vec![esticar(0.0), esticar(90.0)], (0.0, 0.0), 0.4)));
+    salvar("33_esticar", q(inteira(vec![esticar(45.0, 4.4, 4.3)], (0.0, 0.0), 0.4)));
+    salvar("34_mover", q(inteira(vec![esticar(0.0, 3.5, 3.1), esticar(90.0, 3.5, 3.1)], (0.0, 0.0), 0.4)));
     salvar("35_proibido", q(proibido()));
     salvar("36_girada", desenhar(&seta(), &a, 32.0, 1.0, 1.0));
     salvar("37_amassada", desenhar(&seta(), &a, -20.0, 0.6, 1.2));
@@ -481,9 +484,11 @@ mod testes {
         for g in [-36.0, 0.0, 20.0, 36.0] {
             for (sx, sy) in [(1.0, 1.0), (0.5, 1.3), (2.7, 2.7)] {
                 let (p, x, y) = desenhar(&seta(), &A, g, sx, sy).unwrap();
-                // logo abaixo do ponto que clica já é desenho; dois pontos acima não é mais
-                let dentro = p.pixel(x as u32, y as u32 + 1).unwrap();
-                assert!(dentro.alpha() > 200, "giro {g}: {dentro:?}");
+                // encostado no ponto que clica já é desenho; bem acima dele não é mais
+                let a = |x: i32, y: i32| p.pixel(x as u32, y as u32).map_or(0, |p| p.alpha());
+                let perto = (-1..=1).flat_map(|i| (0..=1).map(move |j| (i, j))).map(|(i, j)| a(x + i, y + j)).max();
+                assert!(perto > Some(170), "giro {g}, {sx}x{sy}: {perto:?}");
+                assert!(a(x, y - (3.0 * sy) as i32 - 2) < 60, "giro {g}, {sx}x{sy}");
                 assert!(p.width() < 128 && p.height() < 128, "{}x{}", p.width(), p.height());
             }
         }

@@ -28,6 +28,10 @@ impl Mola {
         self.alvo = v;
         self.vel = 0.0;
     }
+    /// Dá um tranco: soma na velocidade, por segundo.
+    pub fn empurrar(&mut self, v: f32) {
+        self.vel += v;
+    }
     pub fn parada(&self) -> bool {
         self.v == self.alvo && self.vel == 0.0
     }

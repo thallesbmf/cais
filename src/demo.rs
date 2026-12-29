@@ -101,6 +101,9 @@ pub fn cenas(c: &mut Cais) {
     assentar(ilha, est, "12_ajustes_dock", 400);
     ilha.aba = crate::ilha::Aba::Janelas;
     assentar(ilha, est, "19_ajustes_janelas", 400);
+    ilha.aba = crate::ilha::Aba::Mouse;
+    assentar(ilha, est, "21_ajustes_mouse", 400);
+    crate::cursor::cenas(&crate::registro::pasta());
     let t = Instant::now();
     for _ in 0..200 {
         ilha.quadro(est, tipos, mon, 0.0);

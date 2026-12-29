@@ -135,6 +135,11 @@ pub fn modo_escuro() -> bool {
     ler_numero(TEMA, w!("AppsUseLightTheme")) == Some(0)
 }
 
+/// Tamanho do ponteiro do mouse escolhido na acessibilidade do Windows; o normal é 32.
+pub fn ponteiro() -> u32 {
+    ler_numero(w!("Control Panel\\Cursors"), w!("CursorBaseSize")).unwrap_or(32).clamp(32, 128)
+}
+
 /// "Efeitos de transparência", nas configurações do Windows.
 pub fn transparencia() -> bool {
     ler_numero(TEMA, w!("EnableTransparency")) != Some(0)
