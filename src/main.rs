@@ -7,6 +7,7 @@ mod arquivos;
 mod audio;
 mod bandeja;
 mod barra_windows;
+mod baterias;
 mod bluetooth;
 mod botoes;
 mod busca;
@@ -40,6 +41,7 @@ mod troca;
 mod ui;
 mod vidro;
 mod vitrine;
+mod widget;
 mod wifi;
 
 #[cfg(feature = "demo")]
@@ -106,6 +108,8 @@ pub struct Estado {
     pub notas: Vec<notas::Nota>,
     /// O "Não incomodar" do Windows está ligado.
     pub quieto: bool,
+    /// Quantos aparelhos estão contando a bateria.
+    pub baterias: usize,
 }
 
 impl Estado {
@@ -130,6 +134,7 @@ impl Estado {
             bandeja: vec![],
             notas: vec![],
             quieto: false,
+            baterias: 0,
         };
         e.atualizar_relogio();
         e
@@ -318,11 +323,14 @@ struct Cais {
     teclas_som: bool,
     /// O aviso do Windows no canto da tela, fora de vista enquanto a ilha faz o papel dele.
     canto: canto::Canto,
+    widget: widget::Widget,
+    /// Fio que lê as baterias, enquanto o widget está ligado.
+    baterias: Option<Sender<()>>,
 }
 
 impl Cais {
     fn novo() -> Result<Cais> {
-        for c in [w!("CaisCentral"), w!("CaisIlha"), w!("CaisDock"), w!("CaisBorda"), w!("CaisMenu"), w!("CaisInicio"), w!("CaisTroca"), cristal::CLASSE, botoes::CLASSE] {
+        for c in [w!("CaisCentral"), w!("CaisIlha"), w!("CaisDock"), w!("CaisBorda"), w!("CaisMenu"), w!("CaisInicio"), w!("CaisTroca"), w!("CaisWidget"), cristal::CLASSE, botoes::CLASSE] {
             janela::registrar_classe(c);
         }
         let central = janela::criar_central(w!("CaisCentral"))?;
@@ -386,6 +394,8 @@ impl Cais {
             seguida: Default::default(),
             teclas_som: false,
             canto: Default::default(),
+            widget: widget::Widget::novo(Camada::da_mesa(w!("CaisWidget"), w!("Cais - bateria"))?),
+            baterias: None,
         })
     }
 
@@ -590,6 +600,20 @@ impl Cais {
         }
     }
 
+    /// Liga, desliga ou redesenha o widget de bateria.
+    fn rever_widget(&mut self) {
+        let quer = self.est.cfg.bateria;
+        if quer != self.baterias.is_some() {
+            self.baterias = quer.then(|| baterias::iniciar(self.avisa.clone()));
+        }
+        // sem nenhuma bateria por perto, não há o que mostrar
+        let mostra = quer && self.widget.quantos() > 0;
+        self.widget.sujo = mostra;
+        if !mostra {
+            self.widget.cam.mostrar(false);
+        }
+    }
+
     /// Liga ou desliga as notificações na ilha.
     fn rever_notas(&mut self) {
         let quer = self.est.cfg.notas && self.serv.ler_notas().is_some();
@@ -697,7 +721,7 @@ impl Cais {
         }
 
         let (mut batendo, mut ouvindo) = (false, false);
-        let (mut m_ilha, mut m_dock, mut m_menu, mut m_inicio, mut m_botoes, mut m_troca) = (false, false, false, false, false, false);
+        let (mut m_ilha, mut m_dock, mut m_menu, mut m_inicio, mut m_botoes, mut m_troca, mut m_widget) = (false, false, false, false, false, false, false);
         let mut antes = Instant::now();
         loop {
             teclado::estou_vivo();
@@ -748,7 +772,7 @@ impl Cais {
             }
 
             let agora = Instant::now();
-            let andando = m_ilha || m_dock || m_menu || m_inicio || m_botoes || m_troca;
+            let andando = m_ilha || m_dock || m_menu || m_inicio || m_botoes || m_troca || m_widget;
             let dt = if andando { agora.duration_since(antes).as_secs_f32().min(0.05) } else { 0.016 };
             antes = agora;
             let (est, tipos, mon) = (&self.est, &self.tipos, &self.mon);
@@ -787,7 +811,11 @@ impl Cais {
 
             m_botoes = est.cfg.botoes && self.botoes.quadro(&est.cfg, tipos, dt);
             m_troca = (m_troca || self.troca.sujo) && self.troca.quadro(est.acento, est.escuro, tipos, mon, dt);
-            if m_ilha || m_dock || m_menu || m_inicio || m_botoes || m_troca {
+            if m_widget || self.widget.sujo {
+                m_widget = self.widget.quadro(&est.cfg, est.escuro, tipos, mon, dt);
+                self.widget.cam.mostrar(true);
+            }
+            if m_ilha || m_dock || m_menu || m_inicio || m_botoes || m_troca || m_widget {
                 unsafe {
                     let _ = DwmFlush();
                 }
@@ -833,6 +861,7 @@ impl Cais {
         self.rever_vidro();
         self.rever_teclas();
         self.rever_notas();
+        self.rever_widget();
         self.botoes.redesenhar();
         self.rever_cursor();
         let sem_barra = self.est.cfg.dock && self.est.cfg.sem_barra;
@@ -923,6 +952,9 @@ impl Cais {
         if self.barra.is_some() {
             barra_windows::calar();
         }
+        if self.widget.cam.visivel() {
+            self.widget.cam.para_cima();
+        }
         self.seguir_frente();
         if self.est.cfg.botoes {
             self.botoes.conferir(&self.est.cfg, &self.serv);
@@ -962,6 +994,7 @@ impl Cais {
             self.est.monitor = novo.h.0 as isize;
         }
         (self.ilha.sujo, self.dock.sujo, self.conferir) = (true, true, true);
+        self.widget.sujo = self.widget.cam.visivel();
     }
 
     /// Devolve `true` para encerrar o app.
@@ -1035,6 +1068,26 @@ impl Cais {
             Ev::Cima(h, x, y) if h == self.troca.cam.h => self.troca.cima(x, y).into_iter().for_each(apps::trazer),
             Ev::Meio(h, x, y) if h == self.troca.cam.h => self.troca.meio(x, y).into_iter().for_each(apps::fechar),
             Ev::Aviso(m @ janela::AVISO_TROCA..=janela::AVISO_TROCA_FECHA) => self.trocar(m),
+
+            Ev::Move(h, ..) if h == self.widget.cam.h => self.widget.moveu(&mut est.cfg, &self.mon),
+            Ev::Sai(h) if h == self.widget.cam.h => self.widget.saiu(),
+            Ev::Baixo(h, ..) if h == self.widget.cam.h => self.widget.baixo(),
+            Ev::Cima(h, ..) if h == self.widget.cam.h => {
+                if self.widget.cima(&mut est.cfg, &self.mon) {
+                    est.cfg.salvar();
+                }
+            }
+            Ev::Direito(h, ..) if h == self.widget.cam.h => {
+                let m = est.cfg.bateria_medio;
+                let marca = |sim: bool| sim.then_some(Ico::Certo);
+                self.menu_no_mouse(vec![
+                    Linha::nova("Quadrado", marca(!m), M::WidgetFormato(false)),
+                    Linha::nova("Em fila", marca(m), M::WidgetFormato(true)),
+                    Linha::Risco,
+                    Linha::nova("Ajustes do widget", Some(Ico::Engrenagem), M::WidgetAjustes),
+                    Linha::nova("Tirar da área de trabalho", Some(Ico::Fechar), M::WidgetTirar),
+                ]);
+            }
 
             Ev::SemFoco(h) if h == ini => self.fechar_inicio(),
             Ev::Aviso(AVISO_INICIO) => self.alternar_inicio(),
@@ -1296,8 +1349,15 @@ impl Cais {
                     self.abrir_app(&id);
                     continue;
                 }
+                Nova::Baterias(v) => {
+                    est.baterias = v.len();
+                    self.widget.chegaram(v);
+                    self.rever_widget();
+                }
                 Nova::Quieto => est.quieto = notas::quieto(),
                 Nova::Vidro(v) => {
+                    self.widget.vidro = v.clone();
+                    self.widget.sujo = self.widget.cam.visivel();
                     (self.dock.vidro, self.dock.sujo) = (v, true);
                     continue;
                 }
@@ -1371,6 +1431,20 @@ impl Cais {
             M::AbrirLixeira => _ = self.serv.casca.send(Pedido::Abrir("shell:RecycleBinFolder".into())),
             M::Esvaziar => _ = self.serv.casca.send(Pedido::EsvaziarLixeira),
             M::Ajustes => self.abrir_ajustes(true),
+            M::WidgetFormato(m) => {
+                self.est.cfg.bateria_medio = m;
+                self.est.cfg.salvar();
+                self.rever_widget();
+            }
+            M::WidgetAjustes => {
+                self.abrir_ajustes(false);
+                self.ilha.aba = ilha::Aba::Widgets;
+            }
+            M::WidgetTirar => {
+                self.est.cfg.bateria = false;
+                self.est.cfg.salvar();
+                self.rever_widget();
+            }
             M::Sair => return true,
             M::AppAbrir(i) | M::AppAdmin(i) | M::AppFixar(i) | M::AppPasta(i) => {
                 let Some(app) = self.inicio.apps.get(i).cloned() else { return false };

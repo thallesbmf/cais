@@ -26,7 +26,8 @@ pub struct Aparelho {
     pub tipo: Tipo,
     /// Dá para conectar e soltar por aqui (fones e caixas de som).
     pub liga: bool,
-    grupo: GUID,
+    /// O aparelho físico, para o Windows.
+    pub grupo: GUID,
 }
 
 const LIGADO: &str = "System.Devices.Aep.IsConnected";

@@ -28,6 +28,10 @@ pub enum M {
     Desligar,
     Esvaziar,
     Ajustes,
+    /// Do widget: `true` é o formato em fila.
+    WidgetFormato(bool),
+    WidgetAjustes,
+    WidgetTirar,
     Sair,
 }
 

@@ -105,6 +105,30 @@ impl<'a, A: Copy + PartialEq> Ui<'a, A> {
         }
     }
 
+    /// Um pedaço de anel de pontas redondas, de `de` até `ate` (0 e 1 são o alto; anda como o relógio).
+    #[allow(clippy::too_many_arguments)]
+    pub fn arco(&mut self, cx: f32, cy: f32, raio: f32, de: f32, ate: f32, grossura: f32, c: Color) {
+        if ate - de >= 0.9995 {
+            if let Some(f) = PathBuilder::from_circle(cx, cy, raio) {
+                let (tinta, t) = (self.tinta(c), self.t());
+                self.p.stroke_path(&f, &tinta, &Stroke { width: grossura, ..Default::default() }, t, self.recorte.as_ref());
+            }
+            return;
+        }
+        let mut b = PathBuilder::new();
+        let n = ((ate - de) * 72.0).ceil().max(1.0) as i32;
+        for i in 0..=n {
+            let (s, k) = ((de + (ate - de) * i as f32 / n as f32) * std::f32::consts::TAU).sin_cos();
+            let (x, y) = (cx + raio * s, cy - raio * k);
+            if i == 0 { b.move_to(x, y) } else { b.line_to(x, y) }
+        }
+        if let Some(f) = b.finish() {
+            let (tinta, t) = (self.tinta(c), self.t());
+            let s = Stroke { width: grossura, line_cap: LineCap::Round, line_join: LineJoin::Round, ..Default::default() };
+            self.p.stroke_path(&f, &tinta, &s, t, self.recorte.as_ref());
+        }
+    }
+
     /// Uma linha de ponta redonda.
     #[allow(clippy::too_many_arguments)]
     pub fn traco(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, grossura: f32, c: Color) {

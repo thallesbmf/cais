@@ -99,6 +99,13 @@ pub struct Config {
     pub notas_texto: bool,
     /// Segundos na tela.
     pub notas_tempo: f32,
+    /// O widget de bateria na área de trabalho.
+    pub bateria: bool,
+    /// Em fila, com a porcentagem embaixo; se não, o quadrado pequeno.
+    pub bateria_medio: bool,
+    pub bateria_tam: f32,
+    /// Distância da beirada direita e do alto da tela.
+    pub bateria_lugar: (f32, f32),
     pub fixados: Vec<Fixado>,
     /// Os apps presos na barra do Windows já foram trazidos uma vez.
     pub importou: bool,
@@ -144,6 +151,10 @@ impl Default for Config {
             notas: true,
             notas_texto: true,
             notas_tempo: 6.0,
+            bateria: true,
+            bateria_medio: true,
+            bateria_tam: 1.0,
+            bateria_lugar: (28.0, 64.0),
             fixados: vec![],
             importou: false,
         }
@@ -212,6 +223,14 @@ impl Config {
                 "notas" => c.notas = sim,
                 "notas_texto" => c.notas_texto = sim,
                 "notas_tempo" => c.notas_tempo = v.parse::<f32>().unwrap_or(6.0).clamp(3.0, 15.0),
+                "bateria" => c.bateria = sim,
+                "bateria_formato" => c.bateria_medio = v != "pequeno",
+                "bateria_tamanho" => c.bateria_tam = v.parse::<f32>().unwrap_or(1.0).clamp(0.8, 1.6),
+                "bateria_lugar" => {
+                    if let Some((Ok(d), Ok(a))) = v.split_once(' ').map(|(d, a)| (d.parse(), a.parse())) {
+                        c.bateria_lugar = (d, a);
+                    }
+                }
                 "importou" => c.importou = sim,
                 "fixado" => c.fixados.extend(Fixado::ler(v)),
                 _ => {}
@@ -276,6 +295,14 @@ impl Config {
         s += &format!("cursor_brincar = {}\ncursor_espera = {:.0}\n", b(self.cursor_brincar), self.cursor_espera);
         s += &format!("troca = {}\ntroca_icones = {}\n", b(self.troca), b(self.troca_icones));
         s += &format!("notas = {}\nnotas_texto = {}\nnotas_tempo = {:.0}\n", b(self.notas), b(self.notas_texto), self.notas_tempo);
+        s += &format!(
+            "bateria = {}\nbateria_formato = {}\nbateria_tamanho = {:.2}\nbateria_lugar = {:.0} {:.0}\n",
+            b(self.bateria),
+            if self.bateria_medio { "medio" } else { "pequeno" },
+            self.bateria_tam,
+            self.bateria_lugar.0,
+            self.bateria_lugar.1,
+        );
         for f in &self.fixados {
             s += &format!("fixado = {}\n", f.texto());
         }

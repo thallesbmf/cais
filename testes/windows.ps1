@@ -90,6 +90,8 @@ $env:CAIS_SEM_MOUSE = 1
 # as brincadeiras do ponteiro ficam para o fim: elas mexem na tela o tempo todo
 New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\Cais" | Out-Null; "cursor_brincar = nao" | Set-Content "$env:LOCALAPPDATA\Cais\ajustes.txt" -Encoding utf8
 "" | Set-Content "$(Split-Path (Resolve-Path $Exe))\diagnostico.txt"
+# o recado que o atalho do iPhone deixaria no iCloud Drive
+New-Item -ItemType Directory -Force "$env:USERPROFILE\iCloudDrive\Cais" | Out-Null; "83" | Set-Content "$env:USERPROFILE\iCloudDrive\Cais\iPhone de teste.txt" -Encoding utf8
 $p = Start-Process $Exe -PassThru
 Start-Sleep 7
 "ponteiro com o Cais: $(Ponteiro)"; if ((Ponteiro) -eq $ponteiro0) { $falhas += "o ponteiro do mouse nao mudou" }
@@ -117,7 +119,7 @@ Mover 300 400
 Get-Process | Where-Object { $_.ProcessName -like "*notepad*" } | Stop-Process -Force; Start-Sleep 2
 Clique ($cx + 40) $cy; Foto "7-calendario"
 Clique 60 200
-Clique ($cx + 40) $cy "d"; Clique ($cx + 80) ($r.t + 76); Foto "8-ajustes-dock"
+Clique ($cx + 40) $cy "d"; Clique ($cx - 85) ($r.t + 76); Foto "8-ajustes-dock"
 Clique 60 200
 
 # vidro: uma janela listrada atras da dock
@@ -234,6 +236,22 @@ Clique ($cx + 101) ($r.t + 35); Start-Sleep 2; Foto "zk-limpa"
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File testes\aviso.ps1 -Contar; Clique 60 200
 "--- o que o Cais viu"; Get-Content "$(Split-Path (Resolve-Path $Exe))\diagnostico.txt" -Encoding utf8 | Select-String "apareceu |aviso do Windows" | Select-Object -Last 40 | ForEach-Object { $_.Line }
 Get-Content "$env:LOCALAPPDATA\Cais\cais.log" -Encoding utf8 | Select-String "notifica|incomodar" | ForEach-Object { $_.Line }
+
+# widget de bateria na area de trabalho
+$wb = [M]::FindWindow("CaisWidget", "Cais - bateria"); $qb = New-Object M+R; [M]::GetWindowRect($wb, [ref]$qb) | Out-Null
+"widget: a vista $([M]::IsWindowVisible($wb)), em $($qb.l),$($qb.t)-$($qb.r),$($qb.b)"
+if (-not [M]::IsWindowVisible($wb)) { $falhas += "o widget de bateria nao apareceu" }
+$mx = [int](($qb.l + $qb.r) / 2); $my = [int](($qb.t + $qb.b) / 2); Foto "zl-widget"
+Clique $mx $my "d"; Foto "zm-widget-menu"; Clique 60 200
+[M]::SetCursorPos($mx, $my) | Out-Null; Start-Sleep -Milliseconds 200; [M]::mouse_event(2, 0, 0, 0, 0)
+1..30 | ForEach-Object { [M]::SetCursorPos($mx - $_ * 8, $my + $_ * 5) | Out-Null; Start-Sleep -Milliseconds 16 }; [M]::mouse_event(4, 0, 0, 0, 0); Start-Sleep 1
+$q2 = New-Object M+R; [M]::GetWindowRect($wb, [ref]$q2) | Out-Null; "arrastado: andou $($q2.l - $qb.l), $($q2.t - $qb.t)"
+if ([math]::Abs($q2.l - $qb.l + 240) -gt 12) { $falhas += "o widget nao acompanhou o mouse" }
+$n = Start-Process notepad -PassThru; Start-Sleep 4; $nb = (Get-Process | Where-Object { $_.ProcessName -like "*notepad*" -and $_.MainWindowHandle -ne 0 } | Select-Object -First 1).MainWindowHandle
+if ($nb) { [F]::ShowWindow($nb, 3) | Out-Null }; Start-Sleep 2; Foto "zn-widget-coberto"
+[F]::keybd_event(0x5B, 0, 0, 0); Start-Sleep -Milliseconds 50; [F]::keybd_event(0x44, 0, 0, 0); Start-Sleep -Milliseconds 50; [F]::keybd_event(0x44, 0, 2, 0); [F]::keybd_event(0x5B, 0, 2, 0); Start-Sleep 3; Foto "zo-widget-windows-d"
+Get-Process | Where-Object { $_.ProcessName -like "*notepad*" } | Stop-Process -Force; Start-Sleep 2
+"--- baterias"; Get-Content "$(Split-Path (Resolve-Path $Exe))\diagnostico.txt" -Encoding utf8 | Select-String "bateria|Bluetooth" | Select-Object -Last 8 | ForEach-Object { $_.Line }
 
 # menu Iniciar do Cais, pela tecla Windows
 function Tecla($k, $ms = 90) { [F]::keybd_event($k, 0, 0, 0); Start-Sleep -Milliseconds $ms; [F]::keybd_event($k, 0, 2, 0); Start-Sleep -Milliseconds 150 }

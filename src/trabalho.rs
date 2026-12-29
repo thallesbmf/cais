@@ -57,6 +57,8 @@ pub enum Nova {
     AbrirApp(String),
     /// O "Não incomodar" do Windows mudou.
     Quieto,
+    /// A bateria de cada aparelho por perto.
+    Baterias(Vec<crate::baterias::Carga>),
 }
 
 #[derive(Clone)]
