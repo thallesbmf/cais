@@ -1078,7 +1078,7 @@ impl Cais {
 
             Ev::Move(h, x, y) if let Some(q) = self.widgets.dono(h) => self.widgets.moveu(q, x, y, &mut est.cfg, &self.mon),
             Ev::Sai(h) if let Some(q) = self.widgets.dono(h) => self.widgets.saiu(q),
-            Ev::Baixo(h, ..) if let Some(q) = self.widgets.dono(h) => self.widgets.baixo(q, &est.cfg, &self.mon),
+            Ev::Baixo(h, x, y) if let Some(q) = self.widgets.dono(h) => self.widgets.baixo(q, x, y, &est.cfg, &self.mon),
             Ev::Cima(h, ..) if let Some(q) = self.widgets.dono(h) => {
                 let (toque, mudou) = self.widgets.cima(q, &mut est.cfg, &self.mon);
                 if mudou {
