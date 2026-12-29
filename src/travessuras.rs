@@ -485,6 +485,17 @@ pub fn cena(qual: usize, t: f32, lado: f32) -> Cena {
     c
 }
 
+/// Estrelinhas em volta da cabeça de quem girou demais. `k` é a força, de 0 a 1.
+pub fn tontura(t: f32, k: f32) -> Cena {
+    let mut c = Cena::default();
+    for i in 0..4 {
+        let a = TAU * (t * 0.95 + i as f32 / 4.0);
+        let f = estrela(3.0 + 14.0 * a.cos(), -7.0 + 4.0 * a.sin(), 4.4 * k, 40.0 * t);
+        c.por(a.sin() > 0.0, f, AMARELO, 1.0, 1.7);
+    }
+    c
+}
+
 fn flutuar(c: &mut Cena, t: f32, l: f32) {
     let k = faixa(t, 0.0, 4.0, 0.7);
     let a = TAU * t / 4.8;
