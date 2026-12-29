@@ -28,11 +28,13 @@ pub struct Ui<'a, A> {
     pub recorte: Option<Mask>,
     /// Zonas só valem quando o conteúdo já está à vista.
     pub clicavel: bool,
+    /// Pedaço à vista de uma lista que rola: fora dele nada recebe clique.
+    limite: Option<Ret>,
 }
 
 impl<'a, A: Copy + PartialEq> Ui<'a, A> {
     pub fn nova(p: PixmapMut<'a>, e: f32, ox: f32, oy: f32, mouse: Option<(f32, f32)>, tipos: &'a Tipos) -> Self {
-        Ui { p, e, ox, oy, dx: 0.0, dy: 0.0, alfa: 1.0, mouse, tipos, zonas: vec![], recorte: None, clicavel: true }
+        Ui { p, e, ox, oy, dx: 0.0, dy: 0.0, alfa: 1.0, mouse, tipos, zonas: vec![], recorte: None, clicavel: true, limite: None }
     }
 
     fn px(&self, x: f32) -> f32 {
@@ -182,12 +184,76 @@ impl<'a, A: Copy + PartialEq> Ui<'a, A> {
     }
 
     pub fn sobre(&self, r: Ret) -> bool {
-        self.clicavel && self.mouse.is_some_and(|m| r.tem((m.0 - self.dx, m.1 - self.dy)))
+        self.clicavel && self.mouse.is_some_and(|m| self.a_vista(r).tem((m.0 - self.dx, m.1 - self.dy)))
+    }
+
+    /// A parte de `r` que cabe na lista que está rolando.
+    fn a_vista(&self, r: Ret) -> Ret {
+        let Some(l) = self.limite else { return r };
+        let (y0, y1) = (r.y.max(l.y), (r.y + r.h).min(l.y + l.h));
+        Ret::novo(r.x, y0, r.w, (y1 - y0).max(0.0))
     }
 
     fn anotar(&mut self, r: Ret, acao: A, arrasta: bool) {
-        if self.clicavel {
+        let r = self.a_vista(r);
+        if self.clicavel && r.h > 1.0 {
             self.zonas.push(Zona { r: Ret { x: r.x + self.dx, y: r.y + self.dy, ..r }, acao, arrasta });
+        }
+    }
+
+    /// Desenha uma lista que rola: o que passa de `r` some, com as pontas esmaecendo.
+    pub fn janelinha(&mut self, r: Ret, desenha: impl FnOnce(&mut Self)) {
+        let q = self.em_tela(r);
+        let (w, h) = (self.p.width(), self.p.height());
+        let mut pb = PathBuilder::new();
+        if let Some(x) = Rect::from_xywh(q.x, q.y, q.w.max(1.0), q.h.max(1.0)) {
+            pb.push_rect(x);
+        }
+        let antes = self.recorte.take();
+        self.recorte = match (&antes, pb.finish()) {
+            (Some(m), Some(f)) => {
+                let mut m = m.clone();
+                m.intersect_path(&f, FillRule::Winding, true, Transform::identity());
+                Some(m)
+            }
+            (None, Some(f)) => mascara(w, h, &f),
+            _ => None,
+        };
+        self.limite = Some(r);
+        desenha(self);
+        self.limite = None;
+        self.recorte = antes;
+    }
+
+    /// Campo de texto. `pisca` diz se o cursor aparece neste instante; sem foco, nem isso.
+    #[allow(clippy::too_many_arguments)]
+    pub fn campo(&mut self, r: Ret, c: &crate::campo::Campo, dica: &str, tam: f32, pisca: Option<bool>, acento: u32, acao: A) {
+        self.zona(r, acao);
+        let total = c.letras.len();
+        if total == 0 {
+            self.texto(dica, r.x, r.cy(), tam, NORMAL, branco(0.42), r.w);
+        }
+        let ate = |s: &Self, n: usize| s.tipos.larg(&c.visto(n), tam, NORMAL);
+        // texto comprido desliza para o cursor ficar sempre à vista
+        let xc = ate(self, c.cursor);
+        let puxa = (xc - r.w + 2.0).max(0.0);
+        let (a, b) = c.selecao();
+        let desenho = |s: &mut Self| {
+            if a != b && pisca.is_some() {
+                let (x0, x1) = (ate(s, a) - puxa, ate(s, b) - puxa);
+                s.caixa(Ret::novo(r.x + x0, r.cy() - tam * 0.78, x1 - x0, tam * 1.56), 3.0, cor(acento, 0.45));
+            }
+            if total > 0 {
+                s.texto(&c.visto(total), r.x - puxa, r.cy(), tam, NORMAL, branco(0.98), f32::MAX);
+            }
+            if pisca == Some(true) && a == b {
+                s.caixa(Ret::novo(r.x + xc - puxa - 0.7, r.cy() - tam * 0.68, 1.5, tam * 1.36), 0.7, cor(acento, 1.0));
+            }
+        };
+        if puxa > 0.0 || ate(self, total) > r.w {
+            self.janelinha(Ret::novo(r.x - 1.0, r.y, r.w + 2.0, r.h), desenho);
+        } else {
+            desenho(self);
         }
     }
 

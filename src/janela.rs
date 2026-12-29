@@ -40,6 +40,13 @@ pub enum Ev {
     JanelasMudaram,
     /// Um botão do mouse desceu em qualquer lugar da tela.
     CliqueGlobal,
+    /// Teclado, só para a janela que pediu foco.
+    Letra(char),
+    Tecla(VIRTUAL_KEY),
+    /// A janela com foco perdeu a vez para outra.
+    SemFoco(HWND),
+    /// Uma das teclas que o Cais pediu para o Windows.
+    Atalho(u32),
     /// Outro programa minimizou uma janela nossa.
     Minimizada(HWND),
     Encerrar,
@@ -48,6 +55,19 @@ pub enum Ev {
 thread_local! {
     static FILA: RefCell<VecDeque<Ev>> = const { RefCell::new(VecDeque::new()) };
     static ESPECIAIS: RefCell<(u32, u32)> = const { RefCell::new((0, 0)) };
+    /// Primeira metade de um caractere que vem em duas mensagens (emoji).
+    static METADE: std::cell::Cell<u16> = const { std::cell::Cell::new(0) };
+}
+
+/// Junta as metades de caracteres longos.
+fn letra(u: u16) -> Option<char> {
+    if (0xD800..0xDC00).contains(&u) {
+        METADE.set(u);
+        return None;
+    }
+    let antes = METADE.replace(0);
+    let v = if (0xDC00..0xE000).contains(&u) { vec![antes, u] } else { vec![u] };
+    char::decode_utf16(v).next().and_then(|r| r.ok()).filter(|c| !c.is_control())
 }
 
 pub fn proximo() -> Option<Ev> {
@@ -111,9 +131,20 @@ unsafe extern "system" fn procedimento(h: HWND, m: u32, w: WPARAM, l: LPARAM) ->
             }
             return unsafe { DefWindowProcW(h, m, w, l) };
         }
-        WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+        WM_MOUSEACTIVATE => {
+            let foca = unsafe { GetWindowLongW(h, GWL_EXSTYLE) } as u32 & WS_EX_NOACTIVATE.0 == 0;
+            return LRESULT(if foca { MA_ACTIVATE } else { MA_NOACTIVATE } as isize);
+        }
+        WM_CHAR => {
+            if let Some(c) = letra(w.0 as u16) {
+                anotar(Ev::Letra(c));
+            }
+        }
+        WM_KEYDOWN => anotar(Ev::Tecla(VIRTUAL_KEY(w.0 as u16))),
+        WM_ACTIVATE if w.0 & 0xFFFF == 0 => anotar(Ev::SemFoco(h)),
         WM_SIZE if w.0 as u32 == SIZE_MINIMIZED => anotar(Ev::Minimizada(h)),
         WM_TIMER => anotar(Ev::Relogio(w.0)),
+        WM_HOTKEY => anotar(Ev::Atalho(w.0 as u32)),
         WM_DISPLAYCHANGE | WM_DPICHANGED => anotar(Ev::TelaMudou),
         WM_SETTINGCHANGE | WM_THEMECHANGED | WM_DWMCOLORIZATIONCOLORCHANGED => {
             anotar(Ev::AjusteMudou);
@@ -219,6 +250,8 @@ pub struct Camada {
     pub x: i32,
     pub y: i32,
     visivel: bool,
+    /// Quem estava na frente antes de esta janela pedir o teclado.
+    antes: Option<HWND>,
 }
 
 impl Camada {
@@ -239,13 +272,13 @@ impl Camada {
                 Some(inst.into()),
                 None,
             )?;
-            Ok(Camada { h, tela: None, x: 0, y: 0, visivel: false })
+            Ok(Camada { h, tela: None, x: 0, y: 0, visivel: false, antes: None })
         }
     }
 
     /// Um lugar vago, para emprestar a janela de verdade durante o desenho.
     pub fn vazia() -> Camada {
-        Camada { h: HWND::default(), tela: None, x: 0, y: 0, visivel: false }
+        Camada { h: HWND::default(), tela: None, x: 0, y: 0, visivel: false, antes: None }
     }
 
     pub fn visivel(&self) -> bool {
@@ -261,6 +294,32 @@ impl Camada {
             let _ = ShowWindow(self.h, if sim { SW_SHOWNOACTIVATE } else { SW_HIDE });
             if sim {
                 self.para_cima();
+            }
+        }
+    }
+
+    /// Pede ou devolve o teclado. Fora desses momentos a janela nunca rouba o foco.
+    pub fn focar(&mut self, sim: bool) {
+        if sim == self.antes.is_some() {
+            return;
+        }
+        unsafe {
+            let ex = GetWindowLongW(self.h, GWL_EXSTYLE) as u32;
+            let na_frente = GetForegroundWindow();
+            if sim {
+                self.antes = Some(na_frente);
+                SetWindowLongW(self.h, GWL_EXSTYLE, (ex & !WS_EX_NOACTIVATE.0) as i32);
+                if !SetForegroundWindow(self.h).as_bool() {
+                    SwitchToThisWindow(self.h, true);
+                }
+                let _ = SetFocus(Some(self.h));
+            } else {
+                SetWindowLongW(self.h, GWL_EXSTYLE, (ex | WS_EX_NOACTIVATE.0) as i32);
+                let antes = self.antes.take().unwrap_or_default();
+                // só devolve se ninguém mais pegou a vez no meio do caminho
+                if na_frente == self.h && IsWindow(Some(antes)).as_bool() {
+                    let _ = SetForegroundWindow(antes);
+                }
             }
         }
     }
