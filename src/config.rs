@@ -61,6 +61,28 @@ impl Lado {
     }
 }
 
+/// O que o Alt+Tab mostra.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Jeito {
+    Miniaturas,
+    Icones,
+    /// Em pé sobre um piso, viradas para a escolhida.
+    Palco,
+}
+
+impl Jeito {
+    fn nome(self) -> &'static str {
+        match self {
+            Jeito::Miniaturas => "miniaturas",
+            Jeito::Icones => "icones",
+            Jeito::Palco => "3d",
+        }
+    }
+    fn ler(s: &str) -> Jeito {
+        [Jeito::Icones, Jeito::Palco].into_iter().find(|j| j.nome() == s).unwrap_or(Jeito::Miniaturas)
+    }
+}
+
 /// Um widget da área de trabalho: se está à vista e a distância até as beiradas mais próximas.
 /// Contar da beirada mais perto deixa cada um no seu canto quando a tela ou o tamanho muda.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -147,8 +169,7 @@ pub struct Config {
     pub arquivos: bool,
     /// O Alt+Tab do Cais no lugar do Windows.
     pub troca: bool,
-    /// No Alt+Tab, só os ícones, sem as miniaturas.
-    pub troca_icones: bool,
+    pub troca_jeito: Jeito,
     /// As notificações saem da ilha, no lugar do aviso do Windows.
     pub notas: bool,
     /// Mostra o texto delas, e não só o app.
@@ -216,7 +237,7 @@ impl Default for Config {
             cursor_espera: 4.0,
             arquivos: true,
             troca: true,
-            troca_icones: false,
+            troca_jeito: Jeito::Miniaturas,
             notas: true,
             notas_texto: true,
             notas_tempo: 6.0,
@@ -296,7 +317,9 @@ impl Config {
                 "cursor_espera" => c.cursor_espera = v.parse::<f32>().unwrap_or(4.0).clamp(1.0, 600.0),
                 "arquivos" => c.arquivos = sim,
                 "troca" => c.troca = sim,
-                "troca_icones" => c.troca_icones = sim,
+                "troca_jeito" => c.troca_jeito = Jeito::ler(v),
+                // como era até a 0.10
+                "troca_icones" if sim => c.troca_jeito = Jeito::Icones,
                 "notas" => c.notas = sim,
                 "notas_texto" => c.notas_texto = sim,
                 "notas_tempo" => c.notas_tempo = v.parse::<f32>().unwrap_or(6.0).clamp(3.0, 15.0),
@@ -377,7 +400,7 @@ impl Config {
         );
         s += &format!("dock_volume = {}\ndock_avisos = {}\narquivos = {}\n", b(self.dock_volume), b(self.dock_avisos), b(self.arquivos));
         s += &format!("cursor_brincar = {}\ncursor_espera = {:.0}\n", b(self.cursor_brincar), self.cursor_espera);
-        s += &format!("troca = {}\ntroca_icones = {}\n", b(self.troca), b(self.troca_icones));
+        s += &format!("troca = {}\ntroca_jeito = {}\n", b(self.troca), self.troca_jeito.nome());
         s += &format!("notas = {}\nnotas_texto = {}\nnotas_tempo = {:.0}\n", b(self.notas), b(self.notas_texto), self.notas_tempo);
         for (n, l) in NOMES.iter().zip(self.widgets) {
             s += &format!("widget_{n} = {}\n", l.texto());
