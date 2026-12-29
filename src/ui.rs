@@ -86,6 +86,27 @@ impl<'a, A: Copy + PartialEq> Ui<'a, A> {
         }
     }
 
+    /// Troca o que havia em um pedaço por uma cor lisa, alinhado aos pixels. Devolve o pedaço.
+    pub fn apagar(&mut self, r: Ret, c: Color) {
+        let q = self.pedaco(r);
+        if let Some(q) = Rect::from_ltrb(q.left as f32, q.top as f32, q.right as f32, q.bottom as f32) {
+            let mut p = Paint { blend_mode: BlendMode::Source, anti_alias: false, ..Default::default() };
+            p.set_color(c);
+            self.p.fill_rect(q, &p, Transform::identity(), None);
+        }
+    }
+
+    /// Os pixels inteiros que um pedaço ocupa.
+    pub fn pedaco(&self, r: Ret) -> windows::Win32::Foundation::RECT {
+        let q = self.em_tela(r);
+        windows::Win32::Foundation::RECT {
+            left: q.x.floor() as i32,
+            top: q.y.floor() as i32,
+            right: (q.x + q.w).ceil() as i32,
+            bottom: (q.y + q.h).ceil() as i32,
+        }
+    }
+
     pub fn circulo(&mut self, cx: f32, cy: f32, raio: f32, c: Color) {
         if let Some(f) = PathBuilder::from_circle(cx, cy, raio) {
             let t = self.t();
@@ -170,6 +191,14 @@ impl<'a, A: Copy + PartialEq> Ui<'a, A> {
             ..Default::default()
         };
         self.p.fill_path(&f, &tinta, FillRule::Winding, Transform::identity(), self.recorte.as_ref());
+    }
+
+    /// Imagem no tamanho dela, encaixada nos pixels da tela: nada fica borrado.
+    pub fn nitida(&mut self, img: &Pixmap, r: Ret) {
+        let q = self.em_tela(r);
+        let (x, y) = (q.cx() - img.width() as f32 / 2.0, q.cy() - img.height() as f32 / 2.0);
+        let t = PixmapPaint { opacity: self.alfa.clamp(0.0, 1.0), ..Default::default() };
+        self.p.draw_pixmap(x.round() as i32, y.round() as i32, img.as_ref(), &t, Transform::identity(), self.recorte.as_ref());
     }
 
     /// Preenche uma forma com uma imagem posicionada em pixels da janela (o vidro).

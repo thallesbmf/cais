@@ -81,9 +81,31 @@ pub fn cenas(c: &mut Cais) {
     assentar(ilha, est, "10_fechada", 400);
     let t = Instant::now();
     for _ in 0..500 {
+        ilha.sujo = true;
         ilha.quadro(est, tipos, mon, 0.0);
     }
     log!("pílula com música: {:.3} ms por quadro", t.elapsed().as_secs_f64() * 2.0);
+    ilha.bicho.fingir(crate::bicho::Quem::Claude, false);
+    ilha.sujo = true;
+    assentar(ilha, est, "20_bicho", 400);
+    std::thread::sleep(Duration::from_millis(600));
+    ilha.sujo = true;
+    assentar(ilha, est, "20_bicho", 400);
+    let t = Instant::now();
+    for _ in 0..500 {
+        ilha.retoque = true;
+        ilha.quadro(est, tipos, mon, 0.0);
+    }
+    log!("só o bichinho e as barrinhas: {:.3} ms por quadro", t.elapsed().as_secs_f64() * 2.0);
+    let t = Instant::now();
+    for _ in 0..500 {
+        ilha.bicho.desenho(26, crate::bicho::Especie::Capivara, 0.3, 0.2);
+    }
+    log!("só a conta do bichinho: {:.3} ms por quadro", t.elapsed().as_secs_f64() * 2.0);
+    bichos();
+    ilha.bicho.fingir(crate::bicho::Quem::ChatGpt, true);
+    ilha.retoque = true;
+    assentar(ilha, est, "21_bicho_chamando", 1);
     ilha.coberta = true;
     assentar(ilha, est, "11_linha", 400);
     ilha.coberta = false;
@@ -92,6 +114,8 @@ pub fn cenas(c: &mut Cais) {
     assentar(ilha, est, "12_ajustes_dock", 400);
     ilha.aba = crate::ilha::Aba::Janelas;
     assentar(ilha, est, "19_ajustes_janelas", 400);
+    ilha.aba = crate::ilha::Aba::Bicho;
+    assentar(ilha, est, "22_ajustes_bicho", 400);
     let t = Instant::now();
     for _ in 0..200 {
         ilha.quadro(est, tipos, mon, 0.0);
@@ -120,4 +144,26 @@ pub fn cenas(c: &mut Cais) {
         c.inicio.quadro(c.est.acento, &c.tipos, &c.mon, 980, 0.0);
     }
     log!("iniciar: {:.3} ms por quadro", t.elapsed().as_secs_f64() * 10.0);
+}
+
+/// Todos os bichinhos, em todos os humores.
+fn bichos() {
+    use crate::bicho::{desenhar, Cena, Especie, Humor};
+    const L: usize = 156;
+    let (w, h) = (6 * L, 4 * L);
+    let mut folha = vec![0u8; w * h * 4];
+    for (i, (e, _)) in Especie::TODAS.iter().enumerate() {
+        for (j, humor) in [Humor::Acordado, Humor::Trabalhando, Humor::Dormindo, Humor::Chamando].into_iter().enumerate() {
+            let c = Cena { t: [0.2, 4.0, 1.0, 0.25][j], humor, pulo: 0.0, olhar: 0.5, som: 0.0 };
+            if let Some(p) = desenhar(L as u32, *e, &c) {
+                for y in 0..L {
+                    let de = ((j * L + y) * w + i * L) * 4;
+                    folha[de..de + L * 4].copy_from_slice(&p.data()[y * L * 4..(y + 1) * L * 4]);
+                }
+            }
+        }
+    }
+    let mut v: Vec<u8> = [w as i32, h as i32, 0, 0].iter().flat_map(|n| n.to_le_bytes()).collect();
+    v.extend(folha);
+    let _ = std::fs::write(crate::registro::pasta().join("23_bichos.bgra"), v);
 }

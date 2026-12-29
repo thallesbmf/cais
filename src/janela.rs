@@ -373,8 +373,23 @@ impl Camada {
         matches!(&self.tela, Some(t) if t.larg == larg && t.alt == alt)
     }
 
+    /// Mexe só em um pedaço do desenho que já está na tela.
+    pub fn retocar(&mut self, pedaco: RECT, pinta: impl FnOnce(PixmapMut)) {
+        let Some(t) = &mut self.tela else { return };
+        let r = RECT { left: pedaco.left.max(0), top: pedaco.top.max(0), right: pedaco.right.min(t.larg), bottom: pedaco.bottom.min(t.alt) };
+        if r.right <= r.left || r.bottom <= r.top {
+            return;
+        }
+        pinta(t.pix());
+        self.entregar(self.x, self.y, Some(r));
+    }
+
     /// Entrega ao Windows o desenho que já está pronto, na posição e na opacidade dadas.
     pub fn mover(&mut self, x: i32, y: i32) {
+        self.entregar(x, y, None);
+    }
+
+    fn entregar(&mut self, x: i32, y: i32, pedaco: Option<RECT>) {
         let Some(t) = &self.tela else { return };
         (self.x, self.y) = (x, y);
         unsafe {
@@ -385,17 +400,19 @@ impl Camada {
                 SourceConstantAlpha: (self.alfa.clamp(0.0, 1.0) * 255.0).round() as u8,
                 AlphaFormat: AC_SRC_ALPHA as u8,
             };
-            let r = UpdateLayeredWindow(
-                self.h,
-                None,
-                Some(&POINT { x, y }),
-                Some(&SIZE { cx: t.larg, cy: t.alt }),
-                Some(t.dc),
-                Some(&POINT { x: 0, y: 0 }),
-                COLORREF(0),
-                Some(&mistura),
-                ULW_ALPHA,
-            );
+            let (onde, tam, zero) = (POINT { x, y }, SIZE { cx: t.larg, cy: t.alt }, POINT { x: 0, y: 0 });
+            let i = UPDATELAYEREDWINDOWINFO {
+                cbSize: size_of::<UPDATELAYEREDWINDOWINFO>() as u32,
+                pptDst: &onde,
+                psize: &tam,
+                hdcSrc: t.dc,
+                pptSrc: &zero,
+                pblend: &mistura,
+                dwFlags: ULW_ALPHA,
+                prcDirty: pedaco.as_ref().map_or(std::ptr::null(), |r| r as *const RECT),
+                ..Default::default()
+            };
+            let r = UpdateLayeredWindowIndirect(self.h, &i).ok();
             if let Err(e) = r {
                 crate::log!("falha ao entregar quadro {}x{}: {e}", t.larg, t.alt);
             }

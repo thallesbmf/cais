@@ -1,5 +1,6 @@
 //! Ajustes, guardados em um texto simples: %LOCALAPPDATA%\Cais\ajustes.txt
 use crate::apps::Fixado;
+use crate::bicho::Especie;
 use std::path::PathBuf;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -47,6 +48,10 @@ pub struct Config {
     /// Cinza até o mouse chegar perto.
     pub botoes_cinza: bool,
     pub botoes_tam: f32,
+    /// Bichinho na ilha enquanto o Claude ou o ChatGPT está em uso.
+    pub bicho: bool,
+    pub bicho_claude: Especie,
+    pub bicho_gpt: Especie,
     pub fixados: Vec<Fixado>,
     /// Os apps presos na barra do Windows já foram trazidos uma vez.
     pub importou: bool,
@@ -75,6 +80,9 @@ impl Default for Config {
             botoes_mac: false,
             botoes_cinza: false,
             botoes_tam: 13.0,
+            bicho: true,
+            bicho_claude: Especie::Capivara,
+            bicho_gpt: Especie::Pinguim,
             fixados: vec![],
             importou: false,
         }
@@ -126,6 +134,9 @@ impl Config {
                 "botoes_ordem" => c.botoes_mac = v == "mac",
                 "botoes_cinza" => c.botoes_cinza = sim,
                 "botoes_tamanho" => c.botoes_tam = v.parse::<f32>().unwrap_or(13.0).clamp(9.0, 20.0),
+                "bicho" => c.bicho = sim,
+                "bicho_claude" => c.bicho_claude = Especie::ler(v).unwrap_or(c.bicho_claude),
+                "bicho_chatgpt" => c.bicho_gpt = Especie::ler(v).unwrap_or(c.bicho_gpt),
                 "importou" => c.importou = sim,
                 "fixado" => c.fixados.extend(Fixado::ler(v)),
                 _ => {}
@@ -175,6 +186,12 @@ impl Config {
             if self.botoes_mac { "mac" } else { "windows" },
             b(self.botoes_cinza),
             self.botoes_tam,
+        );
+        s += &format!(
+            "bicho = {}\nbicho_claude = {}\nbicho_chatgpt = {}\n",
+            b(self.bicho),
+            self.bicho_claude.nome().to_lowercase(),
+            self.bicho_gpt.nome().to_lowercase(),
         );
         for f in &self.fixados {
             s += &format!("fixado = {}\n", f.texto());

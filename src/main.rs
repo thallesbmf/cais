@@ -6,6 +6,7 @@ mod apps;
 mod audio;
 mod bandeja;
 mod barra_windows;
+mod bicho;
 mod bluetooth;
 mod botoes;
 mod busca;
@@ -527,7 +528,7 @@ impl Cais {
             let dt = if andando { agora.duration_since(antes).as_secs_f32().min(0.05) } else { 0.016 };
             antes = agora;
             let (est, tipos, mon) = (&self.est, &self.tipos, &self.mon);
-            m_ilha = self.ilha.cam.visivel() && (m_ilha || self.ilha.sujo) && self.ilha.quadro(est, tipos, mon, dt);
+            m_ilha = self.ilha.cam.visivel() && (m_ilha || self.ilha.sujo || self.ilha.retoque) && self.ilha.quadro(est, tipos, mon, dt);
             if self.menu.sujo || m_menu {
                 self.menu.cam.mostrar(true);
                 m_menu = self.menu.quadro(est.acento, tipos, mon, dt);
@@ -689,11 +690,18 @@ impl Cais {
         if self.barra.is_some() {
             barra_windows::calar();
         }
+        self.rever_bicho();
         self.seguir_frente();
         if self.est.cfg.botoes {
             self.botoes.conferir(&self.est.cfg, &self.serv);
         } else {
             self.botoes.limpar();
+        }
+    }
+
+    fn rever_bicho(&mut self) {
+        if self.est.cfg.bicho {
+            self.ilha.sujo |= self.ilha.bicho.conferir(unsafe { GetForegroundWindow() });
         }
     }
 
@@ -825,9 +833,15 @@ impl Cais {
             }
             Ev::Casca(codigo, h) => match codigo {
                 // piscou na barra pedindo atenção
-                0x8006 => self.dock.chamou(h),
+                0x8006 => {
+                    self.dock.chamou(h);
+                    self.ilha.sujo |= self.ilha.bicho.chamou(h);
+                }
                 // só o título mudou
-                6 => {}
+                6 => {
+                    self.ilha.bicho.titulo_mudou(h);
+                    self.rever_bicho();
+                }
                 _ => {
                     if codigo & 0x7FFF == 4 {
                         self.dock.veio_para_frente(h);
