@@ -743,10 +743,6 @@ impl Dock {
             self.sujo = true;
         }
     }
-
-    pub fn sob_mouse(&self) -> bool {
-        self.mouse.is_some()
-    }
 }
 
 fn pintar(ui: &mut Ui<u32>, i: &Item, est: &Estado, r: Ret) {

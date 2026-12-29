@@ -1,6 +1,6 @@
 # Cais
 
-Uma ilha no alto da tela e (em breve) uma dock para o Windows 11. Feito em Rust, sem nada para instalar: um `.exe` só.
+Uma ilha no alto da tela e uma dock embaixo, para o Windows 11. Feito em Rust, sem nada para instalar: um `.exe` só.
 
 ![Prévia da ilha](recursos/previa.png)
 
@@ -10,6 +10,8 @@ Uma ilha no alto da tela e (em breve) uma dock para o Windows 11. Feito em Rust,
 - **Painéis** que crescem da própria ilha: calendário, música, central de controle, som e ajustes.
 - **Volume** com a roda do mouse em cima da ilha. O botão do meio silencia.
 - **Recolhe** em uma linha fina quando uma janela ocupa o lugar dela. Encostar o mouse no alto da tela traz de volta.
+- **Dock** com seus apps, onda de zoom, vidro fosco, menu e lixeira. A barra do Windows fica escondida e volta sozinha quando o Cais fecha.
+- **Bandeja**: os ícones dos programas (Discord, Steam...) ficam na setinha da ilha.
 - **Some** quando um jogo ou vídeo está em tela cheia.
 
 Clique com o botão direito na ilha para abrir os ajustes e para sair.

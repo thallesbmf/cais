@@ -38,6 +38,7 @@ pub enum Nova {
     Detalhe { chave: u32, nome: Option<String>, icone: Option<Icone> },
     Vidro(Option<Arc<Pixmap>>),
     Lixeira(bool),
+    Bandeja(crate::bandeja::Recado),
 }
 
 #[derive(Clone)]

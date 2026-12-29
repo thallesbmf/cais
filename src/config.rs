@@ -26,6 +26,8 @@ pub struct Config {
     pub barrinhas: bool,
     pub titulo: Titulo,
     pub tamanho: f32,
+    /// Ícones da bandeja do Windows dentro da ilha.
+    pub bandeja: bool,
     pub dock: bool,
     pub dock_modo: Esconder,
     pub dock_tam: f32,
@@ -48,6 +50,7 @@ impl Default for Config {
             barrinhas: true,
             titulo: Titulo::AoTrocar,
             tamanho: 1.0,
+            bandeja: true,
             dock: true,
             dock_modo: Esconder::SobJanelas,
             dock_tam: 50.0,
@@ -86,6 +89,7 @@ impl Config {
                     }
                 }
                 "tamanho" => c.tamanho = v.parse::<f32>().unwrap_or(1.0).clamp(0.8, 1.6),
+                "bandeja" => c.bandeja = sim,
                 "dock" => c.dock = sim,
                 "dock_esconder" => {
                     c.dock_modo = match v {
@@ -129,7 +133,8 @@ impl Config {
             self.tamanho,
         );
         s += &format!(
-            "dock = {}\ndock_esconder = {}\ndock_tamanho = {:.0}\ndock_zoom = {:.2}\ndock_vidro = {}\nlixeira = {}\nsem_barra = {}\nimportou = {}\n",
+            "bandeja = {}\ndock = {}\ndock_esconder = {}\ndock_tamanho = {:.0}\ndock_zoom = {:.2}\ndock_vidro = {}\nlixeira = {}\nsem_barra = {}\nimportou = {}\n",
+            b(self.bandeja),
             b(self.dock),
             d,
             self.dock_tam,

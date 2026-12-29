@@ -41,8 +41,17 @@ using System; using System.Runtime.InteropServices;
 public static class F {
   [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c);
+  [DllImport("user32.dll")] public static extern void keybd_event(byte k, byte s, uint f, IntPtr e);
+  [DllImport("user32.dll")] public static extern bool SystemParametersInfo(uint a, uint b, IntPtr r, uint f);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassName(IntPtr h, System.Text.StringBuilder s, int n);
 }
 "@
+function AreaLivre {
+  $b = [System.Runtime.InteropServices.Marshal]::AllocHGlobal(16); [F]::SystemParametersInfo(0x30, 0, $b, 0) | Out-Null
+  $v = 0..3 | ForEach-Object { [System.Runtime.InteropServices.Marshal]::ReadInt32($b, $_ * 4) }
+  [System.Runtime.InteropServices.Marshal]::FreeHGlobal($b); $v
+}
 function Barra { [M]::IsWindowVisible([M]::FindWindow("Shell_TrayWnd", [NullString]::Value)) }
 function Mover($x, $y) { [M]::SetCursorPos($x, $y - 3) | Out-Null; Start-Sleep -Milliseconds 80; [M]::SetCursorPos($x, $y) | Out-Null; Start-Sleep -Milliseconds 1200 }
 $tela = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
@@ -74,6 +83,37 @@ Clique ($cx + 40) $cy; Foto "7-calendario"
 Clique 60 200
 Clique ($cx + 40) $cy "d"; Clique ($cx + 80) ($r.t + 76); Foto "8-ajustes-dock"
 Clique 60 200
+
+# bandeja: um programa de verdade poe um icone
+$ni = New-Object System.Windows.Forms.NotifyIcon
+$ni.Icon = [System.Drawing.SystemIcons]::Shield; $ni.Text = "Programa de teste"; $ni.Visible = $true
+Start-Sleep 2; [System.Windows.Forms.Application]::DoEvents()
+[M]::GetWindowRect($ilha, [ref]$r) | Out-Null
+Clique ($r.r - 64) $cy; Mover ($cx - 115) ($r.t + 78); Foto "a-bandeja"
+Clique 60 200; $ni.Visible = $false; $ni.Dispose()
+
+# menu Iniciar com a barra escondida
+[F]::keybd_event(0x5B, 0, 0, 0); [F]::keybd_event(0x5B, 0, 2, 0); Start-Sleep 3; Foto "b-iniciar"
+"com o Iniciar aberto, barra do Windows: $(Barra)"
+[F]::keybd_event(0x1B, 0, 0, 0); [F]::keybd_event(0x1B, 0, 2, 0); Start-Sleep 2
+
+# jogo em tela cheia
+$f = New-Object System.Windows.Forms.Form
+$f.FormBorderStyle = "None"; $f.StartPosition = "Manual"; $f.Bounds = $tela; $f.BackColor = "DarkGreen"; $f.Text = "Jogo"
+$f.Show(); $f.Activate(); 1..30 | ForEach-Object { [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 100 }
+$sb = New-Object System.Text.StringBuilder 100; [F]::GetClassName([F]::GetForegroundWindow(), $sb, 100) | Out-Null
+"em tela cheia (na frente: $sb): ilha $([M]::IsWindowVisible($ilha)), dock $([M]::IsWindowVisible($dock))"
+Foto "c-tela-cheia"
+$f.Close(); $f.Dispose(); [System.Windows.Forms.Application]::DoEvents(); Start-Sleep 3
+"depois da tela cheia: ilha $([M]::IsWindowVisible($ilha)), dock $([M]::IsWindowVisible($dock))"
+if (-not [M]::IsWindowVisible($ilha)) { $falhas += "a ilha nao voltou da tela cheia" }
+
+# Explorer reiniciando
+Stop-Process -Name explorer -Force; Start-Sleep 10
+"Explorer reiniciado, barra do Windows: $(Barra), Cais aberto: $(-not $p.HasExited)"
+if (Barra) { $falhas += "a barra voltou quando o Explorer reiniciou" }
+Foto "d-explorer"
+
 Mover 60 300; Start-Sleep 4
 $q = Get-Process -Id $p.Id
 $antes = $q.TotalProcessorTime.TotalMilliseconds; Start-Sleep 10; $q.Refresh()
@@ -85,13 +125,15 @@ Get-Process cais | Where-Object Id -ne $p.Id | ForEach-Object { "vigia: memoria 
 [F]::PostMessage([M]::FindWindow("CaisCentral", "Cais"), 0x10, 0, 0) | Out-Null
 if (-not $p.WaitForExit(5000)) { $falhas += "nao fechou quando pedi" }
 Start-Sleep 1
-"depois de fechar, barra do Windows: $(Barra)"
+"depois de fechar, barra do Windows: $(Barra), area livre: $(AreaLivre)"
 if (-not (Barra)) { $falhas += "a barra do Windows nao voltou ao fechar" }
 
+$aj = "$env:LOCALAPPDATA\Cais\ajustes.txt"
+(Get-Content $aj -Encoding utf8) -replace "dock_esconder = .*", "dock_esconder = nunca" | Set-Content $aj -Encoding utf8
 $p = Start-Process $Exe -PassThru; Start-Sleep 5
-"aberto de novo, barra do Windows: $(Barra)"
+"aberto de novo com a dock fixa, barra do Windows: $(Barra), area livre: $(AreaLivre)"
 Stop-Process -Id $p.Id -Force; Start-Sleep 2
-"depois de derrubar o app, barra do Windows: $(Barra)"
+"depois de derrubar o app, barra do Windows: $(Barra), area livre: $(AreaLivre)"
 if (-not (Barra)) { $falhas += "a barra do Windows nao voltou quando o app foi derrubado" }
 Foto "9-depois"
 if (Get-Process cais -ErrorAction SilentlyContinue) { $falhas += "sobrou um processo do Cais" }

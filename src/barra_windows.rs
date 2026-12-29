@@ -11,7 +11,13 @@ fn barras() -> Vec<HWND> {
     for classe in [w!("Shell_TrayWnd"), w!("Shell_SecondaryTrayWnd")] {
         let mut h: Option<HWND> = None;
         while let Ok(n) = unsafe { FindWindowExW(None, h, classe, PCWSTR::null()) } {
-            v.push(n);
+            let mut p = 0;
+            unsafe {
+                GetWindowThreadProcessId(n, Some(&mut p));
+            }
+            if p != std::process::id() {
+                v.push(n);
+            }
             h = Some(n);
         }
     }

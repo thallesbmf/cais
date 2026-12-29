@@ -4,6 +4,7 @@
 mod anim;
 mod apps;
 mod audio;
+mod bandeja;
 mod barra_windows;
 mod casca;
 mod config;
@@ -77,6 +78,7 @@ pub struct Estado {
     pub monitor: isize,
     /// Um ajuste da dock acabou de mudar.
     pub dock_mudou: bool,
+    pub bandeja: Vec<bandeja::Icone>,
 }
 
 impl Estado {
@@ -98,6 +100,7 @@ impl Estado {
             data_longa: String::new(),
             monitor: 0,
             dock_mudou: false,
+            bandeja: vec![],
         };
         e.atualizar_relogio();
         e
@@ -173,6 +176,11 @@ struct Cais {
     reservado: i32,
     conferir: bool,
     segundos: u32,
+    avisa: Avisa,
+    /// Fio que ouve a bandeja, quando ligado.
+    ouve_bandeja: Option<u32>,
+    /// A própria bandeja provoca um aviso de "barra nova": este não conta.
+    ignora_barra_ate: Instant,
 }
 
 impl Cais {
@@ -191,7 +199,7 @@ impl Cais {
             audio: Audio::novo(central),
             midia: midia::iniciar(avisa.clone()),
             trabalho: trabalho::iniciar(avisa.clone()),
-            casca: casca::iniciar(avisa),
+            casca: casca::iniciar(avisa.clone()),
         };
         est.som = serv.audio.nivel();
         for t in [Tarefa::Rede, Tarefa::Radios, Tarefa::LerBrilho(est.monitor)] {
@@ -223,6 +231,9 @@ impl Cais {
             reservado: 0,
             conferir: true,
             segundos: 0,
+            avisa,
+            ouve_bandeja: None,
+            ignora_barra_ate: Instant::now(),
         })
     }
 
@@ -340,6 +351,9 @@ impl Cais {
             }
             let _ = DeregisterShellHookWindow(self.central);
         }
+        if let Some(f) = self.ouve_bandeja.take() {
+            bandeja::parar(f);
+        }
         if self.reservado != 0 {
             barra_windows::liberar(self.central);
         }
@@ -381,6 +395,19 @@ impl Cais {
             }
             self.reservado = alt;
         }
+        match (cfg.bandeja, self.ouve_bandeja) {
+            (true, None) => {
+                self.ignora_barra_ate = Instant::now() + Duration::from_secs(3);
+                self.ouve_bandeja = bandeja::iniciar(self.avisa.clone());
+            }
+            (false, Some(f)) => {
+                bandeja::parar(f);
+                self.ouve_bandeja = None;
+                self.est.bandeja.clear();
+            }
+            _ => {}
+        }
+        let cfg = &self.est.cfg;
         let tem_lixeira = self.dock.itens.iter().any(|i| i.tipo == Tipo::Lixeira);
         if tem_lixeira != cfg.lixeira {
             self.dock.montar(cfg, &self.serv);
@@ -442,7 +469,7 @@ impl Cais {
             Ev::Sai(h) if h == ilha => self.ilha.saiu(),
             Ev::Baixo(h, x, y) if h == ilha => self.ilha.baixo(x, y, est, serv),
             Ev::Cima(h, x, y) if h == ilha => return self.ilha.cima(x, y, est, serv),
-            Ev::Direito(h, ..) if h == ilha => self.ilha.abrir(Painel::Ajustes, est, serv),
+            Ev::Direito(h, x, y) if h == ilha => self.ilha.direito(x, y, est, serv),
             Ev::Meio(h, ..) if h == ilha => self.ilha.meio(est, serv),
             Ev::Roda(h, d) if h == ilha || h == dock => self.ilha.roda(d, est, serv),
 
@@ -509,6 +536,7 @@ impl Cais {
                 self.rever_monitor();
             }
             // o Explorer reiniciou e trouxe uma barra nova
+            Ev::BarraCriada if Instant::now() < self.ignora_barra_ate => {}
             Ev::BarraCriada => {
                 if self.barra.is_some() {
                     std::thread::sleep(Duration::from_millis(400));
@@ -542,6 +570,9 @@ impl Cais {
         self.conferir = true;
         self.dock.conferir_mouse();
         self.ilha.sujo |= self.est.atualizar_relogio();
+        if self.segundos % 5 == 0 {
+            self.ilha.sujo |= bandeja::limpar(&mut self.est.bandeja);
+        }
         if self.segundos % 3 == 0 && self.est.cfg.dock {
             self.dock.atualizar_se_mudou(self.janelas.abertas(), &self.serv);
         }
@@ -575,6 +606,9 @@ impl Cais {
                 Nova::Detalhe { chave, nome, icone } => {
                     self.dock.detalhe(chave, nome, icone);
                     continue;
+                }
+                Nova::Bandeja(r) => {
+                    bandeja::anotar(&mut est.bandeja, r);
                 }
                 Nova::Lixeira(c) => {
                     self.dock.lixeira(c, &self.serv);

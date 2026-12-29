@@ -28,9 +28,6 @@ impl Mola {
         self.alvo = v;
         self.vel = 0.0;
     }
-    pub fn empurrar(&mut self, vel: f32) {
-        self.vel += vel;
-    }
     pub fn parada(&self) -> bool {
         self.v == self.alvo && self.vel == 0.0
     }
