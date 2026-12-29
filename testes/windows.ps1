@@ -340,7 +340,9 @@ Get-Process | Where-Object { $_.ProcessName -like "*notepad*" } | Stop-Process -
 SemAvisos
 $f = New-Object System.Windows.Forms.Form
 $f.FormBorderStyle = "None"; $f.StartPosition = "Manual"; $f.Bounds = $tela; $f.BackColor = "DarkGreen"; $f.Text = "Jogo"
-$f.Show(); $f.Activate(); 1..30 | ForEach-Object { [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 100 }
+$f.Show(); $f.Activate(); 1..10 | ForEach-Object { [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 100 }
+# um clique garante a vez: o Windows pode negar a troca de janela a quem nao foi usado agora
+Clique 500 400; 1..20 | ForEach-Object { [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 100 }
 "em tela cheia (na frente: $(NaFrente)): ilha $([M]::IsWindowVisible($ilha)), dock $([M]::IsWindowVisible($dock))"
 Foto "c-tela-cheia"
 Segura 0x12; Tecla 0x09 40; Start-Sleep 1; "Alt+Tab no jogo: troca do Cais $([M]::IsWindowVisible($troca)), na frente $(NaFrente)"
