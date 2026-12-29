@@ -46,6 +46,10 @@ pub enum Nova {
     Aparelhos(Vec<bluetooth::Aparelho>),
     Inicio(crate::vitrine::Novidade),
     Botoes(isize, crate::botoes::Achado),
+    /// Os programas com som aberto.
+    Mesa(Vec<crate::mesa::Programa>),
+    /// O volume novo de um app da dock, ou nada se ele não está com o som aberto.
+    VolumeDe { chave: u32, passos: f32, volume: Option<(f32, bool)> },
 }
 
 #[derive(Clone)]

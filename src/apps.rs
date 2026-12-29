@@ -109,6 +109,17 @@ fn pid_de(h: HWND) -> u32 {
     p
 }
 
+pub fn caminho_do_processo(pid: u32) -> String {
+    let mut b = [0u16; 1024];
+    let mut n = b.len() as u32;
+    unsafe {
+        let Ok(p) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return String::new() };
+        let ok = QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, PWSTR(b.as_mut_ptr()), &mut n).is_ok();
+        let _ = CloseHandle(p);
+        if ok { String::from_utf16_lossy(&b[..n as usize]) } else { String::new() }
+    }
+}
+
 /// Caminho do programa dono da janela.
 pub fn programa_da(h: HWND) -> String {
     processo(pid_de(h)).exe
@@ -177,6 +188,8 @@ unsafe extern "system" fn junta(h: HWND, l: LPARAM) -> BOOL {
 #[derive(Default)]
 pub struct Janelas {
     donos: HashMap<isize, Quem>,
+    /// O mesmo, para janelas com número no título que não estão na dock.
+    com_aviso: HashMap<isize, Quem>,
 }
 
 impl Janelas {
@@ -188,6 +201,86 @@ impl Janelas {
         }
         self.donos.retain(|k, _| v.iter().any(|h| h.0 as isize == *k));
         v.into_iter().map(|h| (h, self.donos.entry(h.0 as isize).or_insert_with(|| quem(h)).clone())).collect()
+    }
+}
+
+// ------------------------------------------------------------------ mensagens não lidas
+
+/// O que um app conta de mensagens não lidas.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum Aviso {
+    /// Há algo novo, sem dizer quanto.
+    Ponto,
+    Numero(u32),
+}
+
+/// Os apps de conversa escrevem o número no título da janela: "(3) Discord", "Telegram (12)" ou
+/// "• Discord" quando há só algo novo.
+fn aviso_no_titulo(t: &str) -> Option<Aviso> {
+    let t = t.trim();
+    // só esta bolinha: a maior, ●, é a dos editores para "falta salvar"
+    if let Some(r) = t.strip_prefix('•') {
+        return r.starts_with(' ').then_some(Aviso::Ponto);
+    }
+    let numero = |s: &str| {
+        let s = s.strip_suffix('+').unwrap_or(s);
+        (!s.is_empty() && s.len() < 6 && s.bytes().all(|c| c.is_ascii_digit())).then(|| s.parse().ok()).flatten().filter(|n| *n > 0)
+    };
+    if let Some((n, r)) = t.strip_prefix('(').and_then(|r| r.split_once(')')) {
+        return (r.starts_with(' ')).then(|| numero(n)).flatten().map(Aviso::Numero);
+    }
+    let (_, n) = t.strip_suffix(')')?.rsplit_once(" (")?;
+    numero(n).map(Aviso::Numero)
+}
+
+/// No fim do título o número só vale nestes: em outros pode ser "Nova pasta (2)".
+const NUMERO_NO_FIM: [&str; 4] = ["telegram.exe", "signal.exe", "unigram.exe", "slack.exe"];
+/// Nos navegadores o número é da página aberta, não do app.
+const NAVEGADORES: [&str; 9] = [
+    "chrome.exe", "msedge.exe", "firefox.exe", "opera.exe", "brave.exe", "vivaldi.exe", "arc.exe", "zen.exe", "librewolf.exe",
+];
+
+fn vale_aviso(q: &Quem, titulo: &str) -> bool {
+    let e = arquivo_de(&q.exe).to_ascii_lowercase();
+    if e.is_empty() || e == "explorer.exe" {
+        return false;
+    }
+    if NAVEGADORES.contains(&e.as_str()) {
+        // um site instalado como app tem identidade própria
+        return q.id.contains("_crx_") || q.id.contains("-_crx");
+    }
+    titulo.trim_start().starts_with(['(', '•']) || NUMERO_NO_FIM.contains(&e.as_str())
+}
+
+unsafe extern "system" fn junta_avisos(h: HWND, l: LPARAM) -> BOOL {
+    // até janelas fechadas para a bandeja contam: o app continua escrevendo nelas
+    if unsafe { GetWindowLongW(h, GWL_STYLE) as u32 & WS_CAPTION.0 == WS_CAPTION.0 || IsWindowVisible(h).as_bool() } {
+        if let Some(a) = aviso_no_titulo(&titulo(h)) {
+            unsafe { (*(l.0 as *mut Vec<(HWND, Aviso)>)).push((h, a)) };
+        }
+    }
+    true.into()
+}
+
+impl Janelas {
+    /// Quem tem mensagens não lidas agora, e quantas.
+    pub fn avisos(&mut self) -> Vec<(Quem, Aviso)> {
+        let mut v: Vec<(HWND, Aviso)> = vec![];
+        unsafe {
+            let _ = EnumWindows(Some(junta_avisos), LPARAM(&mut v as *mut _ as isize));
+        }
+        self.com_aviso.retain(|k, _| v.iter().any(|x| x.0 .0 as isize == *k));
+        v.into_iter()
+            .filter_map(|(h, a)| {
+                let q = self.donos.get(&(h.0 as isize)).or_else(|| self.com_aviso.get(&(h.0 as isize))).cloned();
+                let q = q.unwrap_or_else(|| {
+                    let q = quem(h);
+                    self.com_aviso.insert(h.0 as isize, q.clone());
+                    q
+                });
+                vale_aviso(&q, &titulo(h)).then_some((q, a))
+            })
+            .collect()
     }
 }
 
@@ -552,6 +645,24 @@ mod testes {
     fn nota(atalho: &str, puro: bool, janela: &str) -> u32 {
         let q = |e: &str| Quem { id: String::new(), exe: e.into() };
         combina(&q(atalho), puro, &q(janela))
+    }
+
+    #[test]
+    fn numero_de_mensagens_no_titulo() {
+        use Aviso::*;
+        assert_eq!(aviso_no_titulo("(3) Discord | #geral"), Some(Numero(3)));
+        assert_eq!(aviso_no_titulo("(99+) WhatsApp"), Some(Numero(99)));
+        assert_eq!(aviso_no_titulo("Telegram (12)"), Some(Numero(12)));
+        assert_eq!(aviso_no_titulo("• Discord | Amigos"), Some(Ponto));
+        for t in ["Discord", "(ao vivo) Rádio", "(0) Discord", "● main.rs - Visual Studio Code", "(2)", "Foto (final).png", ""] {
+            assert_eq!(aviso_no_titulo(t), None, "{t}");
+        }
+        let q = |id: &str, exe: &str| Quem { id: id.into(), exe: exe.into() };
+        assert!(vale_aviso(&q("", r"C:\D\Discord.exe"), "(3) Discord"));
+        assert!(!vale_aviso(&q("Chrome", r"C:\G\chrome.exe"), "(3) YouTube - Google Chrome"));
+        assert!(vale_aviso(&q("Chrome._crx_abc", r"C:\G\chrome.exe"), "(3) WhatsApp"));
+        assert!(!vale_aviso(&q("", r"C:\P\paint.exe"), "Desenho (2)"));
+        assert!(vale_aviso(&q("", r"C:\T\Telegram.exe"), "Telegram (2)"));
     }
 
     #[test]

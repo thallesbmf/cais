@@ -1,7 +1,19 @@
 //! Cenas de mentira para conferir o desenho sem um computador de verdade por trás.
 use super::*;
+use crate::grafico::{arredondado, cor, Ret};
 use crate::trabalho::TipoRede;
 use std::sync::Arc;
+
+/// Um quadrado de canto redondo, no lugar de um ícone de verdade.
+fn icone_falso(c: u32) -> Option<Arc<crate::imagens::Icone>> {
+    let mut p = tiny_skia::Pixmap::new(256, 256)?;
+    let f = arredondado(Ret::novo(16.0, 16.0, 224.0, 224.0), 52.0)?;
+    let mut t = tiny_skia::Paint::default();
+    t.set_color(cor(c, 1.0));
+    t.anti_alias = true;
+    p.fill_path(&f, &t, tiny_skia::FillRule::Winding, tiny_skia::Transform::identity(), None);
+    crate::imagens::Icone::novo(p).map(Arc::new)
+}
 
 pub fn cenas(c: &mut Cais) {
     let Cais { ilha, est, tipos, mon, serv, .. } = c;
@@ -73,6 +85,17 @@ pub fn cenas(c: &mut Cais) {
                 s("Wireless Controller", "Fone de ouvido do headset", false),
                 s("GS512 usb speaker", "", false),
             ]);
+            let p = |exe: &str, volume, mudo, toca| crate::mesa::Programa { exe: exe.into(), volume, mudo, toca };
+            let icones: Vec<_> = [0xE2557A, 0x2BB673, 0x4C6FFF, 0xFFB020, 0x9B59B6].into_iter().filter_map(icone_falso).collect();
+            ilha.fingir_mesa(
+                vec![
+                    (p("a.exe", 0.72, false, true), "Tocador de músicas"),
+                    (p("b.exe", 1.0, false, true), "Navegador"),
+                    (p("c.exe", 0.35, true, false), "Conversa por voz"),
+                    (p("", 0.5, false, false), "Sons do Windows"),
+                ],
+                &icones,
+            );
         }
         assentar(ilha, est, n, 400);
     }
@@ -117,6 +140,11 @@ pub fn cenas(c: &mut Cais) {
         d.quadro(&c.est, &c.tipos, &c.mon, 0.016);
     }
     log!("dock: {:.3} ms por quadro", t.elapsed().as_secs_f64() * 5.0);
+    d.fingir([0x5865F2, 0x25D366, 0x2AABEE, 0xE2557A, 0xFFB020].into_iter().filter_map(icone_falso).collect());
+    for _ in 0..200 {
+        d.quadro(&c.est, &c.tipos, &c.mon, 0.016);
+    }
+    d.cam.salvar("22_dock_numeros.bgra");
     for (busca, nome) in [("", "16_inicio"), ("mu", "17_busca"), ("12,5% * 80", "18_conta")] {
         c.inicio.fingir(&c.mon, busca);
         for _ in 0..200 {

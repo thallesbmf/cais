@@ -6,7 +6,7 @@ use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
 use crate::anim::*;
-use crate::apps::{self, Ficha, Fixado, Quem};
+use crate::apps::{self, Aviso, Ficha, Fixado, Quem};
 use crate::casca::Pedido;
 use crate::config::Config;
 use crate::cristal::{Cristal, Placa};
@@ -49,6 +49,10 @@ pub struct Item {
     pula_desde: Option<Instant>,
     pula_ate: Option<Instant>,
     atencao: bool,
+    /// Mensagens não lidas, pelo que o próprio app escreve no título da janela.
+    aviso: Option<Aviso>,
+    /// Cresce quando o número aparece ou muda.
+    salto: Mola,
     desvio: Mola,
     /// centro e tamanho no último quadro
     cx: f32,
@@ -71,6 +75,8 @@ impl Item {
             pula_desde: None,
             pula_ate: None,
             atencao: false,
+            aviso: None,
+            salto: Mola::nova(0.0, 380.0, 17.0).fina(),
             desvio: Mola::nova(0.0, 420.0, 32.0),
             cx: 0.0,
             lado: 0.0,
@@ -135,6 +141,8 @@ pub struct Dock {
     /// O vidro que mostra o que está atrás. Sem ele, vale a cópia do papel de parede.
     pub cristal: Option<Cristal>,
     lixeira_cheia: bool,
+    /// Volume que a roda do mouse acabou de mudar: de que app, quanto, mudo e até quando mostrar.
+    volume: Option<(u32, f32, bool, Instant)>,
     primeira: bool,
     pub sujo: bool,
     e: f32,
@@ -164,6 +172,7 @@ impl Dock {
             vidro: None,
             cristal: None,
             lixeira_cheia: false,
+            volume: None,
             primeira: true,
             sujo: true,
             e: 1.0,
@@ -377,6 +386,62 @@ impl Dock {
         if let Some(i) = self.itens.iter_mut().find(|i| i.janelas.contains(&h)) {
             self.sujo |= i.atencao;
             i.atencao = false;
+        }
+    }
+
+    /// Os números de mensagens de agora.
+    pub fn avisos(&mut self, v: &[(Quem, Aviso)]) {
+        for i in self.itens.iter_mut().filter(|i| i.tipo == Tipo::App) {
+            let novo = v.iter().filter(|a| apps::mesmo(&i.quem, &a.0)).map(|a| a.1).max();
+            if novo != i.aviso {
+                if novo.is_some() {
+                    i.salto.saltar(if i.aviso.is_some() { 0.7 } else { 0.0 });
+                }
+                i.salto.ir(if novo.is_some() { 1.0 } else { 0.0 });
+                (i.aviso, self.sujo) = (novo, true);
+            }
+        }
+    }
+
+    #[cfg(feature = "demo")]
+    pub fn fingir(&mut self, icones: Vec<Arc<Icone>>) {
+        let avisos = [Some(Aviso::Numero(3)), Some(Aviso::Numero(27)), Some(Aviso::Numero(240)), Some(Aviso::Ponto), None];
+        self.itens.retain(|i| i.tipo != Tipo::App);
+        for (n, x) in icones.into_iter().enumerate() {
+            let mut i = self.criar(Tipo::App);
+            (i.nome, i.icone, i.aviso, i.fixado) = (format!("Conversa {n}"), Some(x), avisos.get(n).copied().flatten(), true);
+            i.aparece.saltar(1.0);
+            i.salto.saltar(1.0);
+            if n == 0 {
+                self.volume = Some((i.chave, 0.64, false, Instant::now() + std::time::Duration::from_secs(60)));
+            }
+            self.itens.insert(1 + n, i);
+        }
+        self.desce.saltar(0.0);
+        self.coberta = false;
+        self.ativo.saltar(1.0);
+        self.mouse = Some((-tam_falso() * 2.0, 60.0));
+        self.mx = -tam_falso() * 2.0;
+    }
+
+    /// O app sob o mouse, se ele pode estar com o som aberto.
+    pub fn app_sob_o_mouse(&self) -> Option<&Item> {
+        let c = self.zona_em(self.mouse?)?;
+        self.item(c).filter(|i| i.tipo == Tipo::App && !(i.janelas.is_empty() && i.quem.exe.is_empty()))
+    }
+
+    pub fn mostrar_volume(&mut self, chave: u32, (v, mudo): (f32, bool)) {
+        self.volume = Some((chave, v, mudo, Instant::now() + std::time::Duration::from_millis(1400)));
+        self.sujo = true;
+    }
+
+    pub fn precisa_batida(&self) -> bool {
+        self.volume.is_some()
+    }
+
+    pub fn batida(&mut self) {
+        if self.volume.is_some_and(|v| v.3 <= Instant::now()) {
+            (self.volume, self.sujo) = (None, true);
         }
     }
 
@@ -597,7 +662,7 @@ impl Dock {
         self.ativo.ir(if self.mouse.is_some() && self.arrastando.is_none() && !self.segura { 1.0 } else { 0.0 });
         mexe |= self.ativo.passo(dt);
         for i in &mut self.itens {
-            mexe |= i.aparece.passo(dt) | i.desvio.passo(dt);
+            mexe |= i.aparece.passo(dt) | i.desvio.passo(dt) | i.salto.passo(dt);
         }
         self.itens.retain(|i| !(i.saindo && i.aparece.v < 0.02));
 
@@ -730,7 +795,11 @@ impl Dock {
                 (i.cx, i.lado) = (cx, lado);
                 let aperto = self.apertada.is_some_and(|a| a.0 == i.chave) && sob == Some(i.chave);
                 ui.alfa = ap * if aperto { 0.72 } else { 1.0 };
-                pintar(&mut ui, i, est, Ret::novo(cx - lado / 2.0, y, lado, lado));
+                let r = Ret::novo(cx - lado / 2.0, y, lado, lado);
+                pintar(&mut ui, i, est, r);
+                if let Some(a) = i.aviso {
+                    numero(&mut ui, a, r, i.salto.v);
+                }
                 ui.alfa = 1.0;
                 if !i.janelas.is_empty() {
                     let c = match i.atencao {
@@ -754,12 +823,19 @@ impl Dock {
                 }
             }
             if let Some((nome, cx, topo)) = etiqueta {
+                let som = self.volume.filter(|v| sob == Some(v.0));
+                let mais = if som.is_some() { 118.0 } else { 0.0 };
                 let l = tipos.linha(&nome, 12.5, MEDIO, 260.0).larg;
-                let r = Ret::novo(cx - l / 2.0 - 11.0, (topo - 36.0).max(1.0), l + 22.0, 27.0);
+                let r = Ret::novo(cx - (l + mais) / 2.0 - 11.0, (topo - 36.0).max(1.0), l + mais + 22.0, 27.0);
                 ui.alfa = degrau(0.2, 0.8, self.ativo.v.max(if self.arrastando.is_some() { 1.0 } else { 0.0 }));
                 ui.caixa(r, 9.0, cor(0x17171B, 0.94));
                 ui.contorno(r, 9.0, 1.0, branco(0.14));
-                ui.texto_meio(&nome, r.cx(), r.cy(), 12.5, MEDIO, branco(0.96), 260.0);
+                ui.texto(&nome, r.x + 11.0, r.cy(), 12.5, MEDIO, branco(0.96), 260.0);
+                if let Some((_, v, mudo, _)) = som {
+                    let v = if mudo { 0.0 } else { v };
+                    ui.linha_tempo(Ret::novo(r.x + l + 22.0, r.cy() - 3.0, 68.0, 6.0), v, None);
+                    ui.texto_dir(&format!("{:.0}%", v * 100.0), r.x + r.w - 11.0, r.cy(), 11.5, MEDIO, branco(0.75), 40.0);
+                }
             }
         });
         self.cam = cam;
@@ -798,6 +874,34 @@ impl Dock {
         if !r.folga(6.0).tem(p) && self.zona_em(p).is_none() {
             self.mouse = None;
             self.sujo = true;
+        }
+    }
+}
+
+#[cfg(feature = "demo")]
+fn tam_falso() -> f32 {
+    55.0
+}
+
+/// O número de mensagens, no canto de cima do ícone.
+fn numero(ui: &mut Ui<u32>, a: Aviso, r: Ret, salto: f32) {
+    let k = salto.max(0.0);
+    let (cx, cy) = (r.x + r.w * 0.86, r.y + r.w * 0.13);
+    let vermelho = cor(0xFF3B30, 1.0);
+    match a {
+        Aviso::Ponto => {
+            ui.circulo(cx, cy, r.w * 0.135 * k + 1.2, cor(0x000000, 0.18));
+            ui.circulo(cx, cy, r.w * 0.135 * k, vermelho);
+        }
+        Aviso::Numero(n) => {
+            let t = if n > 99 { "99+".to_string() } else { n.to_string() };
+            let (h, tam) = (r.w * 0.38 * k, r.w * 0.25 * k);
+            let l = (ui.tipos.larg(&t, tam, FORTE) + h * 0.56).max(h);
+            // cresce para dentro, para um número grande não entrar no ícone do lado
+            let q = Ret::novo((cx - h / 2.0).min(r.x + r.w * 1.05 - l), cy - h / 2.0, l, h);
+            ui.caixa(q.folga(1.2), h / 2.0 + 1.2, cor(0x000000, 0.18));
+            ui.caixa(q, h / 2.0, vermelho);
+            ui.texto_meio(&t, q.cx(), q.cy(), tam, FORTE, branco(1.0), l);
         }
     }
 }
