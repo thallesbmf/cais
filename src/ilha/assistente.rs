@@ -15,6 +15,8 @@ const VAZIA: f32 = 150.0;
 const LETRA_FALA: f32 = 13.5;
 const LINHA: f32 = 18.5;
 const LARG_MINHA: f32 = 262.0;
+/// À direita sobra o lugar do botão de copiar.
+const LARG_DELE: f32 = LARG - 68.0;
 const PERGUNTA: f32 = 84.0;
 
 const SUGESTOES: [&str; 3] = ["Abre o Spotify", "Me lembra em 10 minutos de beber água", "Me ajuda com o que está na tela"];
@@ -104,7 +106,7 @@ impl Conversa {
         for f in self.falas.iter_mut().filter(|f| f.linhas.is_empty()) {
             f.linhas = match f.quem {
                 Quem::Feito => vec![f.texto.clone()],
-                q => tipos.quebrar(&limpar(&f.texto), LETRA_FALA, NORMAL, if q == Quem::Eu { LARG_MINHA } else { LARG - 44.0 }, 400),
+                q => tipos.quebrar(&limpar(&f.texto), LETRA_FALA, NORMAL, if q == Quem::Eu { LARG_MINHA } else { LARG_DELE }, 400),
             };
         }
         if let Some(p) = self.pergunta.as_mut().filter(|p| p.1.is_empty()) {
