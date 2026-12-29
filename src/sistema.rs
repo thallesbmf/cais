@@ -191,10 +191,23 @@ pub fn mostrar_na_pasta(arquivo: &str) {
     abrir("explorer.exe", &format!("/select,\"{arquivo}\""));
 }
 
+/// A tela de bloqueio do Windows. Nos testes, que rodam em uma máquina sem ninguém para destrancar, só
+/// anota o pedido.
 pub fn bloquear() {
+    if std::env::var_os("CAIS_TESTE").is_some() {
+        return crate::log!("aqui o Windows seria trancado");
+    }
     unsafe {
         let _ = windows::Win32::System::Shutdown::LockWorkStation();
     }
+}
+
+/// Algum programa pediu para a tela não apagar: um vídeo, uma apresentação, uma chamada.
+pub fn tela_em_uso() -> bool {
+    use windows::Win32::System::Power::*;
+    let mut v = 0u32;
+    let r = unsafe { CallNtPowerInformation(SystemExecutionState, None, 0, Some(&mut v as *mut _ as *mut _), 4) };
+    r.is_ok() && v & ES_DISPLAY_REQUIRED.0 != 0
 }
 
 pub fn suspender() {

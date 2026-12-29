@@ -318,7 +318,7 @@ pub fn foto_da_tela(r: RECT, max: i32) -> Option<Vec<u8>> {
     }
 }
 
-fn em_jpeg(b: &[u8], w: u32, h: u32) -> Result<Vec<u8>> {
+pub fn em_jpeg(b: &[u8], w: u32, h: u32) -> Result<Vec<u8>> {
     unsafe {
         let f = fabrica()?;
         let img = f.CreateBitmapFromMemory(w, h, &GUID_WICPixelFormat32bppBGR, w * 4, b)?;

@@ -87,6 +87,8 @@ function Ponteiro {
 $ponteiro0 = Ponteiro; "ponteiro do Windows: $ponteiro0, a mostra: $([K]::Mostra())"
 
 $env:CAIS_SEM_MOUSE = 1
+# aqui nao ha ninguem para destrancar o Windows: ele so anota que seria trancado
+$env:CAIS_TESTE = 1
 # as brincadeiras do ponteiro ficam para o fim: elas mexem na tela o tempo todo
 New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\Cais" | Out-Null; "cursor_brincar = nao" | Set-Content "$env:LOCALAPPDATA\Cais\ajustes.txt" -Encoding utf8
 "" | Set-Content "$(Split-Path (Resolve-Path $Exe))\diagnostico.txt"
@@ -119,7 +121,7 @@ Mover 300 400
 Get-Process | Where-Object { $_.ProcessName -like "*notepad*" } | Stop-Process -Force; Start-Sleep 2
 Clique ($cx + 40) $cy; Foto "7-calendario"
 Clique 60 200
-Clique ($cx + 40) $cy "d"; Clique ($cx - 115) ($r.t + 70); Foto "8-ajustes-dock"
+Clique ($cx + 40) $cy "d"; Clique ($cx - 148) ($r.t + 70); Foto "8-ajustes-dock"
 Clique 60 200
 
 # vidro: uma janela listrada atras da dock
@@ -285,7 +287,7 @@ Tecla 0x5B; Start-Sleep 1
 # a dock nos lados da tela, escolhida nos ajustes
 $meio = [int]($tela.Height / 2) - 60
 function PorDock($dx) {
-  [M]::GetWindowRect($ilha, [ref]$r) | Out-Null; Clique ($cx + 40) $cy "d"; Clique ($cx - 115) ($r.t + 70); Clique ($cx + $dx) ($r.t + 506); Clique 60 660; Start-Sleep 1
+  [M]::GetWindowRect($ilha, [ref]$r) | Out-Null; Clique ($cx + 40) $cy "d"; Clique ($cx - 148) ($r.t + 70); Clique ($cx + $dx) ($r.t + 506); Clique 60 660; Start-Sleep 1
   $q = New-Object M+R; [M]::GetWindowRect($dock, [ref]$q) | Out-Null; $q
 }
 $c1 = Widget "calendario"; $q = PorDock -133; "dock na esquerda: janela $($q.l),$($q.t)-$($q.r),$($q.b)"
@@ -310,7 +312,7 @@ function Balao { $q = DoFaro "balao do Faro"; $q.l += 40; $q.t += 40; $q.r -= 40
 function Escreve($t) { foreach ($c in $t.ToUpper().ToCharArray()) { Tecla ([byte][char]$c) 25; Start-Sleep -Milliseconds 15 } }
 function Processador($seg) { $q = Get-Process -Id $p.Id; $a = $q.TotalProcessorTime.TotalMilliseconds; Start-Sleep $seg; $q.Refresh(); [math]::Round($q.TotalProcessorTime.TotalMilliseconds - $a) }
 $chave = "sk-ant-api03-de-mentira-para-o-teste-0123456789abcdef"; $cofre = "$env:LOCALAPPDATA\Cais\chave.bin"; Remove-Item $cofre -ErrorAction SilentlyContinue
-[M]::GetWindowRect($ilha, [ref]$r) | Out-Null; Clique ($cx + 40) $cy "d"; Clique ($cx + 173) ($r.t + 70); Foto "zq-ajustes-ia"
+[M]::GetWindowRect($ilha, [ref]$r) | Out-Null; Clique ($cx + 40) $cy "d"; Clique ($cx + 206) ($r.t + 70); Foto "zq-ajustes-ia"
 Clique ($cx + 190) ($r.t + 177); Clique 60 200; Start-Sleep 2; $f1 = DoFaro "Faro"; Foto "zr-faro"
 "Faro: a vista $($f1.v), em $($f1.l),$($f1.t)-$($f1.r),$($f1.b); balao $((DoFaro 'balao do Faro').v)"
 if (-not $f1.v) { $falhas += "o Faro nao apareceu" }
@@ -330,7 +332,7 @@ $f1 = DoFaro "Faro"; Arrasta $f1.x $f1.y -260 -70; do { $antes = (DoFaro "Faro")
 if ([math]::Abs($f2.l - $f1.l + 260) -gt 4 -or [math]::Abs($f2.b - $f1.b) -gt 3) { $falhas += "o Faro nao foi para onde foi levado, ou nao caiu no chao" }
 Clique $f2.x $f2.y "d"; Foto "zw-faro-menu"; Clique 60 200
 Remove-Item $cofre -ErrorAction SilentlyContinue
-[M]::GetWindowRect($ilha, [ref]$r) | Out-Null; Clique ($cx + 40) $cy "d"; Clique ($cx + 173) ($r.t + 70); Clique ($cx + 190) ($r.t + 177); Clique 60 200
+[M]::GetWindowRect($ilha, [ref]$r) | Out-Null; Clique ($cx + 40) $cy "d"; Clique ($cx + 206) ($r.t + 70); Clique ($cx + 190) ($r.t + 177); Clique 60 200
 "Faro desligado: $((DoFaro 'Faro').h -eq 0)"; if ((DoFaro "Faro").h -ne 0) { $falhas += "o Faro nao saiu da tela ao desligar" }
 
 # bolinhas no lugar dos botoes das janelas
@@ -469,7 +471,7 @@ if ((TituloDaFrente) -ne $t4 -or [M]::IsWindowVisible($troca)) { $falhas += "Esc
 [F]::ShowWindow($nb, 6) | Out-Null; Start-Sleep 1; Segura 0x12; Tecla 0x09 40; Start-Sleep 1; Foto "za-troca-minimizada"; Tecla 0x1B 40; Solta 0x12; Start-Sleep 1
 # em 3D, escolhido nos ajustes
 function Palco { $h = [M]::FindWindow("CaisTroca", "Cais - palco"); $h -ne 0 -and [M]::IsWindowVisible($h) }
-[M]::GetWindowRect($ilha, [ref]$r) | Out-Null; Clique ($cx + 40) $cy "d"; Clique ($cx - 56) ($r.t + 70); Clique $cx ($r.t + 316); Foto "gi-ajustes-troca"; Clique 60 660
+[M]::GetWindowRect($ilha, [ref]$r) | Out-Null; Clique ($cx + 40) $cy "d"; Clique ($cx - 88) ($r.t + 70); Clique $cx ($r.t + 316); Foto "gi-ajustes-troca"; Clique 60 660
 Segura 0x12; Tecla 0x09 40; Start-Sleep 2; "Alt+Tab em 3D: $(Palco)"; Foto "gj-troca-3d"; if (-not (Palco)) { $falhas += "o Alt+Tab em 3D nao apareceu" }
 Tecla 0x09 40; Start-Sleep 1; Foto "gk-troca-3d-andou"; Solta 0x12; Start-Sleep 1; "escolheu '$(TituloDaFrente)', palco ainda na tela: $(Palco)"; if (Palco) { $falhas += "o palco do Alt+Tab ficou na tela" }
 Get-Content "$env:LOCALAPPDATA\Cais\cais.log" -Encoding utf8 | Select-String "3D|palco" | ForEach-Object { $_.Line }
@@ -492,6 +494,33 @@ Tecla 0x1B 40; Solta 0x12; Start-Sleep 1; $f.Activate(); [System.Windows.Forms.A
 $f.Close(); $f.Dispose(); [System.Windows.Forms.Application]::DoEvents(); Start-Sleep 3
 "depois da tela cheia: ilha $([M]::IsWindowVisible($ilha)), dock $([M]::IsWindowVisible($dock))"
 if (-not [M]::IsWindowVisible($ilha)) { $falhas += "a ilha nao voltou da tela cheia" }
+
+# a tela de bloqueio
+SemAvisos
+function Mare { Get-CimInstance Win32_Process -Filter "Name='cais.exe'" | Where-Object { $_.CommandLine -like "*--mare*" } }
+function Coberta { $s = New-Object System.Text.StringBuilder 64; [F]::GetClassName([F]::GetForegroundWindow(), $s, 64) | Out-Null; $s.ToString() -eq "CaisMare" }
+function Diario($a, $t) { @(Get-Content "$env:LOCALAPPDATA\Cais\$a.log" -Encoding utf8 -ErrorAction SilentlyContinue | Select-String $t -SimpleMatch).Count }
+function Espera($s, $ate) { for ($k = 0; $k -lt $s * 5 -and -not (& $ate); $k++) { Start-Sleep -Milliseconds 200 }; [bool](& $ate) }
+function Bloquear { [F]::keybd_event(0x11, 0, 0, 0); [F]::keybd_event(0x12, 0, 0, 0); Tecla 0x4C 60; [F]::keybd_event(0x12, 0, 2, 0); [F]::keybd_event(0x11, 0, 2, 0); Espera 12 { Coberta } | Out-Null }
+function AbaBloqueio { [M]::GetWindowRect($ilha, [ref]$r) | Out-Null; Clique ($cx + 40) $cy "d"; Clique ($cx + 148) ($r.t + 70) }
+$n = Start-Process notepad -PassThru; Start-Sleep 3; $nb = Janela "*notepad*"
+AbaBloqueio; Clique $cx ($r.t + 123); Foto "ha-ajustes-bloqueio"; Clique $cx ($r.t + 543); $v = Espera 12 { Coberta }; Start-Sleep 5; "so para ver: cobriu $v"; Foto "hb-mare"; if (-not $v) { $falhas += "a tela de bloqueio nao apareceu" }
+Tecla 0x1B; "Esc tirou: $(Espera 8 { -not (Mare) }), na frente: $(NaFrente)"; if (Mare) { $falhas += "a tela de bloqueio nao saiu com uma tecla" }; Start-Sleep 1; Foto "hb-de-volta-aos-ajustes"; Clique 60 660
+Bloquear; Start-Sleep 4; Tecla 0x5B; Start-Process "$env:windir\System32\charmap.exe"; Start-Sleep 3; "trancada, com a tecla Windows e outra janela abrindo: na frente $(NaFrente), cobre $(Coberta)"; Foto "hc-mare-trancada"
+if (-not (Coberta)) { $falhas += "algo passou na frente da tela de bloqueio" }
+0..9 | ForEach-Object { [M]::SetCursorPos(300 + 40 * $_, $base - 110 + 20 * ($_ % 2)) | Out-Null; Start-Sleep -Milliseconds 130 }; Foto "hd-mare-ondas"
+# sem PIN nesta maquina, quem pede a senha e o Windows: ele tranca (de mentira), e a pessoa volta por la
+$t = Diario "mare" "seria trancado"; Tecla 0x41; $v = Espera 5 { (Diario "mare" "seria trancado") -gt $t }; "uma tecla passou a vez para o Windows: $v"; if (-not $v) { $falhas += "a tela de bloqueio nao pediu para entrar" }
+$h = [M]::FindWindow("CaisMare", [NullString]::Value); [F]::PostMessage($h, 0x2B1, 7, 0) | Out-Null; Start-Sleep 1; [F]::PostMessage($h, 0x2B1, 8, 0) | Out-Null
+"destrancado, ela saiu: $(Espera 8 { -not (Mare) })"; if (Mare) { $falhas += "a tela de bloqueio ficou depois de o Windows destrancar" }
+# encerrada a forca, o Windows se tranca
+Bloquear; $t = Diario "cais" "seria trancado"; Mare | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }; $v = Espera 5 { (Diario "cais" "seria trancado") -gt $t }; "encerrada a forca, o Windows se tranca: $v"; if (-not $v) { $falhas += "encerrar a tela de bloqueio deixou o PC aberto" }
+# sem pedir o PIN, e a foto na tela do Windows
+AbaBloqueio; Clique $cx ($r.t + 177); Clique $cx ($r.t + 273); Clique 60 660; $v = Espera 20 { (Diario "mare" "com a foto da mar") -gt 0 }; "foto na tela do Windows: $v"; if (-not $v) { $falhas += "a foto da mare nao foi para a tela do Windows" }
+$t = Diario "mare" "seria trancado"; Bloquear; Start-Sleep 1; Tecla 0x20; $v = Espera 8 { -not (Mare) }; "sem PIN, uma tecla entra: $v"; if (-not $v -or (Diario "mare" "seria trancado") -gt $t) { $falhas += "sem PIN, uma tecla nao bastou" }
+AbaBloqueio; Clique $cx ($r.t + 123); Clique $cx ($r.t + 273); Clique 60 660; $v = Espera 20 { (Diario "mare" "voltou a ser a de antes") -gt 0 }; "a imagem de antes voltou: $v"; if (-not $v) { $falhas += "a imagem de antes nao voltou para a tela do Windows" }
+"--- diario da mare"; Get-Content "$env:LOCALAPPDATA\Cais\mare.log" -Encoding utf8
+Get-Process charmap -ErrorAction SilentlyContinue | Stop-Process -Force; Get-Process | Where-Object { $_.ProcessName -like "*notepad*" } | Stop-Process -Force; Start-Sleep 2
 
 # Explorer reiniciando
 Stop-Process -Name explorer -Force; $vezes = @()
