@@ -1104,10 +1104,11 @@ impl Mascote {
     /// Quando a conversa não está aberta, a resposta e os pedidos de permissão aparecem em um recado.
     fn seguir_conversa(&mut self, ia: &Conversa, na_ilha: bool) {
         if self.modo == Modo::Conversa || na_ilha {
-            self.acompanha |= ia.ocupado;
             if na_ilha && self.modo == Modo::Recado && self.acompanha {
                 self.fechar();
             }
+            // o que já foi lido na conversa não volta como recado
+            self.acompanha = ia.ocupado;
             return;
         }
         if !self.acompanha {
