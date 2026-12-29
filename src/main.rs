@@ -35,6 +35,7 @@ mod mare;
 mod mascote;
 mod menu;
 mod json;
+mod luz;
 mod mesa;
 mod mesas;
 mod midia;
@@ -62,6 +63,7 @@ mod demo;
 
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, Sender};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Win32::Foundation::*;
@@ -142,6 +144,12 @@ pub struct Estado {
     pub pede_mare: Option<bool>,
     /// O Windows não deixou trocar a imagem da tela de bloqueio dele.
     pub foto_recusada: bool,
+    /// O que o Claude está fazendo neste PC, e o ícone do app dele, o mesmo que a dock mostra.
+    pub claude: Option<expediente::Obra>,
+    pub claude_icone: Option<Arc<imagens::Icone>>,
+    /// Pediram para abrir o app dele, ou para ver como ele avisa.
+    pub abre_claude: bool,
+    pub ver_claude: bool,
 }
 
 impl Estado {
@@ -172,6 +180,10 @@ impl Estado {
             ia_permitiu: None,
             pede_mare: None,
             foto_recusada: false,
+            claude: None,
+            claude_icone: None,
+            abre_claude: false,
+            ver_claude: false,
         };
         e.atualizar_relogio();
         e
@@ -472,6 +484,9 @@ struct Cais {
     /// O Windows daqui não deixa montar a visão geral: o Windows+Tab fica com ele.
     sem_visao: bool,
     expediente: expediente::Expediente,
+    luz: luz::Luz,
+    /// O que abrir para chegar ao app do Claude, quando ele não está na dock.
+    app_do_claude: Option<String>,
 }
 
 /// O que estava aberto na volta anterior, e a janela da frente. O que mudou faz barulho.
@@ -491,7 +506,7 @@ struct Ouvido {
 
 impl Cais {
     fn novo() -> Result<Cais> {
-        for c in [w!("CaisCentral"), w!("CaisIlha"), w!("CaisDock"), w!("CaisBorda"), w!("CaisMenu"), w!("CaisInicio"), w!("CaisTroca"), w!("CaisWidget"), w!("CaisFaro"), cristal::CLASSE, botoes::CLASSE, visao::CLASSE] {
+        for c in [w!("CaisCentral"), w!("CaisIlha"), w!("CaisDock"), w!("CaisBorda"), w!("CaisMenu"), w!("CaisInicio"), w!("CaisTroca"), w!("CaisWidget"), w!("CaisFaro"), cristal::CLASSE, botoes::CLASSE, visao::CLASSE, luz::CLASSE] {
             janela::registrar_classe(c);
         }
         let central = janela::criar_central(w!("CaisCentral"))?;
@@ -582,6 +597,8 @@ impl Cais {
             visao: visao::Visao::nova(),
             sem_visao: false,
             expediente: expediente::Expediente::novo(),
+            luz: luz::Luz::default(),
+            app_do_claude: None,
             ouvido: Ouvido { visao: false, painel: false, inicio: false, conversa: false, marcada: (None, None), janela: HWND::default(), maximizada: false, minimizada: false, desde: Instant::now() },
         })
     }
@@ -754,6 +771,77 @@ impl Cais {
                 teclado::VISAO.store(false, Ordering::Relaxed);
                 janela::teclas(&[VK_LWIN, VK_TAB]);
             }
+        }
+    }
+
+    /// O Claude começou, mudou de assunto ou terminou?
+    fn conferir_claude(&mut self) {
+        let agora = self.expediente.conferir();
+        let est = &mut self.est;
+        match (&mut est.claude, agora) {
+            (None, None) => return,
+            (None, Some(texto)) => {
+                est.claude = Some(expediente::Obra { texto, fim: None });
+                self.achar_claude();
+            }
+            (Some(o), Some(texto)) => {
+                if o.fim.is_none() && o.texto == texto {
+                    return;
+                }
+                (o.texto, o.fim) = (texto, None);
+            }
+            (Some(o), None) => match o.fim {
+                None => {
+                    o.fim = Some(Instant::now());
+                    sons::tocar(Quando::Claude);
+                }
+                Some(f) if f.elapsed() > Duration::from_secs(6) => {
+                    est.claude = None;
+                    self.ilha.sujo = true;
+                    return;
+                }
+                Some(_) => return,
+            },
+        }
+        self.ilha.contar_do_claude(&self.est);
+        self.rever_luz();
+    }
+
+    /// A luz em volta da tela, só enquanto ele trabalha e nada ocupa a tela inteira.
+    fn rever_luz(&mut self) {
+        let quieta = self.dock.cheia || self.dormindo();
+        let quer = self.est.cfg.claude_luz && !quieta && self.est.claude.as_ref().is_some_and(|o| o.fim.is_none());
+        if quieta {
+            self.luz.largar();
+        } else if quer != self.luz.acesa() && self.luz.acender(quer, &self.mon) {
+            // ela passa por baixo da ilha e da dock
+            self.ilha.cam.para_cima();
+            self.dock.cam.para_cima();
+        }
+    }
+
+    /// O ícone do app do Claude: o que a dock já tem ou, se ele não estiver lá, o do programa aberto.
+    fn achar_claude(&mut self) {
+        if self.est.claude_icone.is_some() {
+            return;
+        }
+        self.est.claude_icone = self.claude_na_dock().and_then(|i| i.icone.clone());
+        if self.est.claude_icone.is_none() {
+            if let Some(quem) = expediente::Expediente::app().map(apps::processo) {
+                let _ = self.serv.casca.send(Pedido::Detalhe { chave: expediente::CHAVE, abrir: String::new(), quem, janela: 0 });
+            }
+        }
+    }
+
+    fn claude_na_dock(&self) -> Option<&dock::Item> {
+        self.dock.itens.iter().find(|i| apps::arquivo_de(&i.quem.exe).eq_ignore_ascii_case("claude.exe"))
+    }
+
+    fn abrir_claude(&mut self) {
+        match self.claude_na_dock().map(|i| (i.janelas.first().copied(), i.abrir.clone())) {
+            Some((Some(h), _)) => escolheu_janela(h),
+            Some((None, o)) => sistema::abrir(&o, ""),
+            None => self.app_do_claude.iter().for_each(|o| sistema::abrir(o, "")),
         }
     }
 
@@ -1164,6 +1252,13 @@ impl Cais {
             if let Some(tranca) = self.est.pede_mare.take() {
                 self.bloquear(tranca);
             }
+            if std::mem::take(&mut self.est.abre_claude) {
+                self.abrir_claude();
+            }
+            if std::mem::take(&mut self.est.ver_claude) {
+                self.expediente.mostrar();
+                self.conferir_claude();
+            }
             // com a tela de bloqueio na frente, tudo fica como estava antes dela
             if self.mare.is_none() && std::mem::take(&mut self.conferir) {
                 self.conferir_telas();
@@ -1248,6 +1343,9 @@ impl Cais {
 
             m_botoes = est.cfg.botoes && self.botoes.quadro(&est.cfg, tipos, dt);
             m_troca = (m_troca || self.troca.sujo) && self.troca.quadro(est.acento, est.escuro, tipos, mon, dt);
+            let m_luz = self.luz.quadro(dt);
+            let gira = est.cfg.claude_ilha && est.claude.as_ref().is_some_and(|o| o.fim.is_none()) && !self.dock.cheia;
+            self.luz.rodar(gira.then(|| self.ilha.meio_do_claude(mon)).flatten(), self.ilha.escala(), self.ilha.cam.h);
             let havia = self.visao.na_tela();
             let m_visao = havia && self.visao.quadro(dt);
             // as janelas voltaram: a dock e a ilha olham de novo se há algo em cima delas
@@ -1262,7 +1360,7 @@ impl Cais {
             } else {
                 m_faro = false;
             }
-            if m_ilha || m_dock || m_menu || m_inicio || m_botoes || m_troca || m_visao || m_widget || m_faro {
+            if m_ilha || m_dock || m_menu || m_inicio || m_botoes || m_troca || m_visao || m_luz || m_widget || m_faro {
                 unsafe {
                     let _ = DwmFlush();
                 }
@@ -1311,6 +1409,7 @@ impl Cais {
         self.rever_widgets();
         self.rever_faro();
         self.rever_foto(false);
+        self.rever_luz();
         self.botoes.redesenhar();
         self.rever_cursor();
         let sem_barra = self.est.cfg.dock && self.est.cfg.sem_barra;
@@ -1394,6 +1493,7 @@ impl Cais {
         if self.dock.cheia != cheia {
             (self.dock.cheia, self.dock.sujo) = (cheia, true);
         }
+        self.rever_luz();
         let c = !cheia && !espalhadas && self.est.cfg.recolher && janelas_abertas::cobrem(self.ilha.lugar(&self.mon));
         if c != self.ilha.coberta {
             (self.ilha.coberta, self.ilha.sujo) = (c, true);
@@ -1499,6 +1599,7 @@ impl Cais {
             self.mon = novo;
             self.est.monitor = novo.h.0 as isize;
             self.visao.largar();
+            self.luz.largar();
         }
         self.rever_area();
         (self.ilha.sujo, self.dock.sujo, self.conferir) = (true, true, true);
@@ -1704,6 +1805,7 @@ impl Cais {
 
             Ev::Relogio(PULSO) => {
                 self.pulso();
+                self.conferir_claude();
                 if self.segundos % 2 == 0 && !self.dormindo() {
                     self.expediente.medir();
                 }
@@ -1970,6 +2072,10 @@ impl Cais {
                 Nova::Conexao { rede, erro } => {
                     self.ilha.redes.terminou(rede, erro);
                     let _ = self.serv.trabalho.send(Tarefa::Redes(false));
+                }
+                Nova::Detalhe { chave: expediente::CHAVE, ficha } => {
+                    self.app_do_claude = ficha.abrir;
+                    est.claude_icone = ficha.icone.map(Arc::new);
                 }
                 Nova::Detalhe { chave, ficha } if chave & ilha::DA_ILHA != 0 && chave < u32::MAX - 1 => self.ilha.ficha_do_som(chave, ficha),
                 Nova::Detalhe { chave, ficha } => {

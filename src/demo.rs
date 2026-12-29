@@ -38,6 +38,13 @@ pub fn cenas(c: &mut Cais) {
     est.data = "seg 28 dez".into();
     est.data_longa = "segunda-feira, 28 de dezembro".into();
     assentar(ilha, est, "01_pilula", 400);
+    est.claude_icone = icone_falso(0xFF8A5C);
+    est.claude = Some(crate::expediente::Obra { texto: "Instalando o Cais 0.15.0".into(), fim: None });
+    assentar(ilha, est, "59_claude", 400);
+    est.claude.as_mut().unwrap().fim = Some(Instant::now());
+    assentar(ilha, est, "59_claude_pronto", 400);
+    est.claude = None;
+    assentar(ilha, est, "59_claude_saiu", 400);
     let mut capa = tiny_skia::Pixmap::new(128, 128).unwrap();
     for (i, p) in capa.data_mut().chunks_exact_mut(4).enumerate() {
         let (x, y) = ((i % 128) as f32 / 128.0, (i / 128) as f32 / 128.0);
