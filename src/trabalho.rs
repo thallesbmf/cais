@@ -1,5 +1,7 @@
 //! Tarefas que podem demorar (rede, Bluetooth, brilho do monitor) ficam fora do fio que desenha.
 use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::Arc;
+use tiny_skia::Pixmap;
 use windows::core::*;
 use windows::Devices::Radios::*;
 use windows::Networking::Connectivity::*;
@@ -8,6 +10,7 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::HMONITOR;
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
+use crate::imagens::Icone;
 use crate::janela::AVISO_NOVIDADE;
 use crate::midia::Midia;
 
@@ -32,6 +35,9 @@ pub enum Nova {
     Rede(Rede),
     Radios { wifi: Option<bool>, bluetooth: Option<bool> },
     Brilho(Option<f32>),
+    Detalhe { chave: u32, nome: Option<String>, icone: Option<Icone> },
+    Vidro(Option<Arc<Pixmap>>),
+    Lixeira(bool),
 }
 
 #[derive(Clone)]

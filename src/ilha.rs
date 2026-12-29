@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 
 use crate::anim::*;
 use crate::audio::Saida;
-use crate::config::Titulo;
+use crate::config::{Esconder, Titulo};
 use crate::grafico::*;
 use crate::icones::Ico;
 use crate::janela::{self, Camada, Monitor};
@@ -32,6 +32,7 @@ pub enum Painel {
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Ajuste {
+    Aba(bool),
     Recolher,
     Data,
     Segundos,
@@ -39,6 +40,13 @@ pub enum Ajuste {
     Inicio,
     Titulo(Titulo),
     Tamanho,
+    Dock,
+    SemBarra,
+    Vidro,
+    Lixeira,
+    DockModo(Esconder),
+    DockTam,
+    DockZoom,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -108,7 +116,9 @@ pub struct Ilha {
     titulo_ate: Option<Instant>,
     barras: [f32; 4],
     saidas: Vec<Saida>,
-    chaves: [Suave; 5],
+    chaves: [Suave; 9],
+    /// Aba aberta nos ajustes: `true` é a da dock.
+    pub aba_dock: bool,
     tempo_arrasto: Option<f32>,
     aberta_em: Instant,
     primeira: bool,
@@ -144,16 +154,6 @@ fn icone_volume(v: f32, mudo: bool) -> Ico {
     }
 }
 
-/// Preto ou branco, o que ler melhor em cima da cor.
-fn tinta_sobre(c: u32) -> u32 {
-    let l = 0.30 * ((c >> 16) & 255) as f32 + 0.59 * ((c >> 8) & 255) as f32 + 0.11 * (c & 255) as f32;
-    if l > 165.0 {
-        0x101012
-    } else {
-        0xFFFFFF
-    }
-}
-
 impl Ilha {
     pub fn nova(cam: Camada) -> Ilha {
         let t = sistema::agora();
@@ -181,7 +181,8 @@ impl Ilha {
             titulo_ate: None,
             barras: [0.16; 4],
             saidas: vec![],
-            chaves: [Suave::nova(0.0, 18.0); 5],
+            chaves: [Suave::nova(0.0, 18.0); 9],
+            aba_dock: false,
             tempo_arrasto: None,
             aberta_em: Instant::now(),
             primeira: true,
@@ -232,7 +233,7 @@ impl Ilha {
             Painel::Musica => (372.0, if est.midia.dur > 0.0 { 180.0 } else { 152.0 }),
             Painel::Controle => (340.0, if est.brilho.is_some() { 292.0 } else { 244.0 }),
             Painel::Som => (340.0, 102.0 + 40.0 * self.saidas.len().max(1) as f32),
-            Painel::Ajustes => (392.0, 470.0),
+            Painel::Ajustes => (392.0, if self.aba_dock { 486.0 } else { 508.0 }),
         }
     }
 
@@ -316,8 +317,9 @@ impl Ilha {
         self.sujo = true;
     }
 
-    fn valores_chaves(&self, est: &Estado) -> [bool; 5] {
-        [est.cfg.recolher, est.cfg.data, est.cfg.segundos, est.cfg.barrinhas, est.inicio]
+    fn valores_chaves(&self, est: &Estado) -> [bool; 9] {
+        let c = &est.cfg;
+        [c.recolher, c.data, c.segundos, c.barrinhas, est.inicio, c.dock, c.sem_barra, c.dock_vidro, c.lixeira]
     }
 
     // ------------------------------------------------------------ o que muda sozinho
@@ -421,7 +423,7 @@ impl Ilha {
                 est.midia.medido = Some(Instant::now());
                 let _ = serv.midia.send(midia::Cmd::Ir(t));
             }
-            if z.acao == A::Ajuste(Ajuste::Tamanho) {
+            if matches!(z.acao, A::Ajuste(_)) {
                 est.cfg.salvar();
             }
             return false;
@@ -472,8 +474,11 @@ impl Ilha {
             }
             A::Tempo => self.tempo_arrasto = Some(v),
             A::Ajuste(Ajuste::Tamanho) => est.cfg.tamanho = ((0.8 + v * 0.8) * 20.0).round() / 20.0,
+            A::Ajuste(Ajuste::DockTam) => est.cfg.dock_tam = (34.0 + v * 42.0).round(),
+            A::Ajuste(Ajuste::DockZoom) => est.cfg.dock_zoom = ((1.0 + v) * 20.0).round() / 20.0,
             _ => {}
         }
+        est.dock_mudou |= matches!(z.acao, A::Ajuste(Ajuste::DockTam | Ajuste::DockZoom));
     }
 
     /// Ações sem volta pedem um segundo clique.
@@ -566,6 +571,16 @@ impl Ilha {
             }
             A::Ajuste(j) => {
                 match j {
+                    Ajuste::Aba(d) => {
+                        self.aba_dock = d;
+                        return false;
+                    }
+                    Ajuste::Dock => est.cfg.dock ^= true,
+                    Ajuste::SemBarra => est.cfg.sem_barra ^= true,
+                    Ajuste::Vidro => est.cfg.dock_vidro ^= true,
+                    Ajuste::Lixeira => est.cfg.lixeira ^= true,
+                    Ajuste::DockModo(m) => est.cfg.dock_modo = m,
+                    Ajuste::DockTam | Ajuste::DockZoom => {}
                     Ajuste::Recolher => est.cfg.recolher ^= true,
                     Ajuste::Data => est.cfg.data ^= true,
                     Ajuste::Segundos => est.cfg.segundos ^= true,
@@ -577,7 +592,9 @@ impl Ilha {
                         sistema::definir_inicio(est.inicio);
                     }
                 }
+                est.hora.clear();
                 est.atualizar_relogio();
+                est.dock_mudou = true;
                 est.cfg.salvar();
             }
             A::Sair => return true,
@@ -923,7 +940,7 @@ impl Ilha {
         let r1 = Ret::novo(x1, 14.0, lt, 60.0);
         match est.rede.tipo {
             TipoRede::Cabo => {
-                self.quadradinho(ui, r1, Ico::Cabo, "Rede", "Conectada por cabo", true, A::WifiLista, A::WifiLista, ac)
+                self.quadradinho(ui, r1, Ico::Cabo, "Rede", "Por cabo", true, A::WifiLista, A::WifiLista, ac)
             }
             _ => {
                 let nome = if est.rede.tipo == TipoRede::Wifi { est.rede.nome.as_str() } else { sim_nao(est.wifi) };
@@ -1003,19 +1020,51 @@ impl Ilha {
         }
     }
 
-    fn ajustes(&self, ui: &mut Ui<A>, est: &Estado) {
+    /// Opções lado a lado, uma escolhida.
+    fn escolha(&self, ui: &mut Ui<A>, y: f32, op: &[(Ajuste, &str, bool)]) {
         let w = self.pw.alvo;
+        let lt = (w - 44.0 - 4.0) / op.len() as f32;
+        ui.caixa(Ret::novo(22.0, y, w - 44.0, 32.0), 16.0, branco(0.10));
+        for (n, (a, nome, sim)) in op.iter().enumerate() {
+            let r = Ret::novo(24.0 + lt * n as f32, y + 2.0, lt, 28.0);
+            let s = ui.zona(r, A::Ajuste(*a));
+            if *sim || s {
+                ui.caixa(r, 14.0, branco(if *sim { 0.26 } else { 0.08 }));
+            }
+            ui.texto_meio(nome, r.cx(), r.cy(), 12.5, if *sim { FORTE } else { NORMAL }, branco(0.95), lt);
+        }
+    }
+
+    fn deslizante(&self, ui: &mut Ui<A>, y: f32, nome: &str, v: f32, valor: &str, a: Ajuste) {
+        let w = self.pw.alvo;
+        ui.texto(nome, 22.0, y, 13.5, MEDIO, branco(0.96), 90.0);
+        ui.linha_tempo(Ret::novo(110.0, y - 3.0, w - 110.0 - 70.0, 6.0), v, Some(A::Ajuste(a)));
+        ui.texto_dir(valor, w - 22.0, y, 12.0, MEDIO, branco(0.7), 60.0);
+    }
+
+    fn ajustes(&self, ui: &mut Ui<A>, est: &Estado) {
+        let (w, c) = (self.pw.alvo, &est.cfg);
         ui.texto("Ajustes", 22.0, 32.0, 18.0, FORTE, branco(1.0), 200.0);
         ui.texto_dir(concat!("Cais ", env!("CARGO_PKG_VERSION")), w - 22.0, 33.0, 12.0, NORMAL, branco(0.38), 160.0);
-        let linhas = [
-            (Ajuste::Recolher, "Recolher sob janelas", "Vira uma linha; o mouse no alto da tela traz de volta"),
-            (Ajuste::Data, "Mostrar a data", ""),
-            (Ajuste::Segundos, "Mostrar os segundos", ""),
-            (Ajuste::Barrinhas, "Barrinhas da música", "Seguem o som que está saindo agora"),
-            (Ajuste::Inicio, "Abrir junto com o Windows", ""),
-        ];
-        let mut y = 56.0;
-        for (n, (a, nome, det)) in linhas.iter().enumerate() {
+        self.escolha(ui, 54.0, &[(Ajuste::Aba(false), "Ilha", !self.aba_dock), (Ajuste::Aba(true), "Dock", self.aba_dock)]);
+        let linhas: &[(usize, Ajuste, &str, &str)] = if self.aba_dock {
+            &[
+                (5, Ajuste::Dock, "Mostrar a dock", ""),
+                (6, Ajuste::SemBarra, "Esconder a barra do Windows", "Ela volta sozinha quando o Cais fecha"),
+                (7, Ajuste::Vidro, "Vidro fosco", ""),
+                (8, Ajuste::Lixeira, "Lixeira na dock", ""),
+            ]
+        } else {
+            &[
+                (0, Ajuste::Recolher, "Recolher sob janelas", "Vira uma linha; o mouse no alto da tela traz de volta"),
+                (1, Ajuste::Data, "Mostrar a data", ""),
+                (2, Ajuste::Segundos, "Mostrar os segundos", ""),
+                (3, Ajuste::Barrinhas, "Barrinhas da música", "Seguem o som que está saindo agora"),
+                (4, Ajuste::Inicio, "Abrir junto com o Windows", ""),
+            ]
+        };
+        let mut y = 96.0;
+        for (n, a, nome, det) in linhas {
             let h = if det.is_empty() { 42.0 } else { 54.0 };
             let r = Ret::novo(8.0, y, w - 16.0, h);
             if ui.zona(r, A::Ajuste(*a)) {
@@ -1026,29 +1075,24 @@ impl Ilha {
             if !det.is_empty() {
                 ui.texto(det, 22.0, cy + 17.0, 11.5, NORMAL, branco(0.48), w - 90.0);
             }
-            ui.chave(w - 20.0, r.cy(), self.chaves[n].v, est.acento);
+            ui.chave(w - 20.0, r.cy(), self.chaves[*n].v, est.acento);
             y += h;
         }
         y += 24.0;
-        ui.texto("Nome da música na ilha", 22.0, y, 13.5, MEDIO, branco(0.96), 200.0);
-        y += 18.0;
-        let op = [(Titulo::AoTrocar, "Ao trocar"), (Titulo::Sempre, "Sempre"), (Titulo::Nunca, "Nunca")];
-        let (lt, base) = ((w - 44.0 - 4.0) / 3.0, Ret::novo(22.0, y, w - 44.0, 32.0));
-        ui.caixa(base, 16.0, branco(0.10));
-        for (n, (t, nome)) in op.iter().enumerate() {
-            let r = Ret::novo(24.0 + lt * n as f32, y + 2.0, lt, 28.0);
-            let s = ui.zona(r, A::Ajuste(Ajuste::Titulo(*t)));
-            let sim = est.cfg.titulo == *t;
-            if sim || s {
-                ui.caixa(r, 14.0, branco(if sim { 0.26 } else { 0.08 }));
-            }
-            ui.texto_meio(nome, r.cx(), r.cy(), 12.5, if sim { FORTE } else { NORMAL }, branco(0.95), lt);
+        if self.aba_dock {
+            ui.texto("Esconder a dock", 22.0, y, 13.5, MEDIO, branco(0.96), 200.0);
+            let m = |e: Esconder| (Ajuste::DockModo(e), c.dock_modo == e);
+            let (a, b, d) = (m(Esconder::Nunca), m(Esconder::SobJanelas), m(Esconder::Sempre));
+            self.escolha(ui, y + 18.0, &[(a.0, "Nunca", a.1), (b.0, "Sob janelas", b.1), (d.0, "Sempre", d.1)]);
+            self.deslizante(ui, y + 76.0, "Tamanho", (c.dock_tam - 34.0) / 42.0, &format!("{:.0}", c.dock_tam), Ajuste::DockTam);
+            self.deslizante(ui, y + 110.0, "Zoom", c.dock_zoom - 1.0, &porcento(c.dock_zoom), Ajuste::DockZoom);
+        } else {
+            ui.texto("Nome da música na ilha", 22.0, y, 13.5, MEDIO, branco(0.96), 200.0);
+            let m = |t: Titulo| (Ajuste::Titulo(t), c.titulo == t);
+            let (a, b, d) = (m(Titulo::AoTrocar), m(Titulo::Sempre), m(Titulo::Nunca));
+            self.escolha(ui, y + 18.0, &[(a.0, "Ao trocar", a.1), (b.0, "Sempre", b.1), (d.0, "Nunca", d.1)]);
+            self.deslizante(ui, y + 76.0, "Tamanho", (c.tamanho - 0.8) / 0.8, &porcento(c.tamanho), Ajuste::Tamanho);
         }
-        y += 56.0;
-        ui.texto("Tamanho", 22.0, y, 13.5, MEDIO, branco(0.96), 90.0);
-        let v = (est.cfg.tamanho - 0.8) / 0.8;
-        ui.linha_tempo(Ret::novo(110.0, y - 3.0, w - 110.0 - 70.0, 6.0), v, Some(A::Ajuste(Ajuste::Tamanho)));
-        ui.texto_dir(&porcento(est.cfg.tamanho), w - 22.0, y, 12.0, MEDIO, branco(0.7), 60.0);
 
         let y = self.ph.alvo - 30.0;
         let r = Ret::novo(14.0, y - 15.0, 104.0, 30.0);

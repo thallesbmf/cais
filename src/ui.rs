@@ -157,6 +157,30 @@ impl<'a, A: Copy + PartialEq> Ui<'a, A> {
         self.p.fill_path(&f, &tinta, FillRule::Winding, Transform::identity(), self.recorte.as_ref());
     }
 
+    /// Preenche uma forma com uma imagem posicionada em pixels da janela (o vidro).
+    pub fn preencher(&mut self, r: Ret, raio: f32, img: &Pixmap, t: Transform) {
+        let Some(f) = arredondado(self.em_tela(r), raio * self.e) else { return };
+        let tinta = Paint {
+            shader: Pattern::new(img.as_ref(), SpreadMode::Pad, FilterQuality::Bilinear, self.alfa.clamp(0.0, 1.0), t),
+            anti_alias: true,
+            ..Default::default()
+        };
+        self.p.fill_path(&f, &tinta, FillRule::Winding, Transform::identity(), self.recorte.as_ref());
+    }
+
+    /// Caixa com a cor mudando de cima para baixo.
+    pub fn gradiente(&mut self, r: Ret, raio: f32, de: u32, ate: u32) {
+        let q = self.em_tela(r);
+        let Some(f) = arredondado(q, raio * self.e) else { return };
+        let a = self.alfa.clamp(0.0, 1.0);
+        let pontos = vec![GradientStop::new(0.0, cor(de, a)), GradientStop::new(1.0, cor(ate, a))];
+        let (p0, p1) = (Point::from_xy(q.x, q.y), Point::from_xy(q.x, q.y + q.h));
+        if let Some(shader) = LinearGradient::new(p0, p1, pontos, SpreadMode::Pad, Transform::identity()) {
+            let tinta = Paint { shader, anti_alias: true, ..Default::default() };
+            self.p.fill_path(&f, &tinta, FillRule::Winding, Transform::identity(), self.recorte.as_ref());
+        }
+    }
+
     pub fn sobre(&self, r: Ret) -> bool {
         self.clicavel && self.mouse.is_some_and(|m| r.tem((m.0 - self.dx, m.1 - self.dy)))
     }

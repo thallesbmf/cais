@@ -21,6 +21,16 @@ pub fn entre(a: u32, b: u32, t: f32) -> u32 {
     (m(16) << 16) | (m(8) << 8) | m(0)
 }
 
+/// Preto ou branco, o que ler melhor em cima da cor.
+pub fn tinta_sobre(c: u32) -> u32 {
+    let l = 0.30 * ((c >> 16) & 255) as f32 + 0.59 * ((c >> 8) & 255) as f32 + 0.11 * (c & 255) as f32;
+    if l > 165.0 {
+        0x101012
+    } else {
+        0xFFFFFF
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub struct Ret {
     pub x: f32,
