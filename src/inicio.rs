@@ -28,7 +28,7 @@ const X: f32 = 28.0;
 const CORPO: f32 = 84.0;
 const PE: f32 = 62.0;
 const COLUNAS: usize = 7;
-const CELA: f32 = 98.0;
+const CELA: f32 = 106.0;
 const MINI: f32 = 34.0;
 
 /// O que dá para clicar ou escolher com as setas.
@@ -104,6 +104,7 @@ pub struct Inicio {
     e: f32,
     alt: f32,
     pedidos: Sender<Pedido>,
+    pedido_em: Option<Instant>,
     avisa: Avisa,
     pub sujo: bool,
     refazer: bool,
@@ -139,15 +140,17 @@ impl Inicio {
             e: 1.0,
             alt: A,
             pedidos: vitrine::iniciar(avisa.clone()),
+            pedido_em: None,
             avisa,
             sujo: false,
             refazer: true,
         }
     }
 
-    /// Deixa a lista de nomes pronta antes da primeira abertura.
-    pub fn preparar(&self) {
-        let _ = self.pedidos.send(Pedido::Nomes);
+    /// Deixa tudo pronto antes da primeira abertura.
+    pub fn preparar(&mut self, mon: &Monitor) {
+        self.pedido_em = Some(Instant::now());
+        let _ = self.pedidos.send(Pedido { lado: (LADO * mon.escala).round() as u32 });
     }
 
     pub fn abrir(&mut self, mon: &Monitor) {
@@ -160,7 +163,10 @@ impl Inicio {
         (self.rola, self.alvo_rola) = (0.0, 0.0);
         self.mouse = None;
         self.digitou = Instant::now();
-        let _ = self.pedidos.send(Pedido::Tudo { lado: (LADO * mon.escala).round() as u32 });
+        // abrir e fechar várias vezes seguidas não precisa perguntar tudo de novo
+        if self.pedido_em.is_none_or(|t| t.elapsed().as_secs() > 20) || self.apps.is_empty() {
+            self.preparar(mon);
+        }
         self.mudou();
     }
 
@@ -568,7 +574,9 @@ impl Inicio {
         let s = ui.zona(r, i);
         self.realce(ui, r, i, s, 16.0);
         self.figura(ui, &a.id, &a.nome, Ret::novo(x + (w - LADO) / 2.0, y + 9.0, LADO, LADO));
-        ui.texto_meio(&a.nome, x + w / 2.0, y + 76.0, 11.5, NORMAL, branco(0.92), w - 14.0);
+        let (l1, l2) = em_duas_linhas(ui.tipos, &a.nome, 11.5, w - 12.0);
+        ui.texto_meio(&l1, x + w / 2.0, y + 75.0, 11.5, NORMAL, branco(0.92), w - 12.0);
+        ui.texto_meio(&l2, x + w / 2.0, y + 90.0, 11.5, NORMAL, branco(0.92), w - 12.0);
     }
 
     /// A tela sem busca. Devolve a altura do conteúdo.
@@ -696,6 +704,18 @@ impl Inicio {
         if let Some(d) = dica {
             ui.texto_dir(d, x - 30.0, cy, 12.0, NORMAL, branco(0.62), 220.0);
         }
+    }
+}
+
+/// Quebra um nome comprido em duas linhas, no espaço. A segunda ainda pode ganhar reticências.
+fn em_duas_linhas(tipos: &Tipos, s: &str, tam: f32, max: f32) -> (String, String) {
+    if tipos.larg(s, tam, NORMAL) <= max {
+        return (s.into(), String::new());
+    }
+    let cabe = s.char_indices().filter(|(i, c)| *c == ' ' && *i > 0).map(|(i, _)| i).take_while(|i| tipos.larg(&s[..*i], tam, NORMAL) <= max).last();
+    match cabe {
+        Some(i) => (s[..i].into(), s[i + 1..].into()),
+        None => (s.into(), String::new()),
     }
 }
 

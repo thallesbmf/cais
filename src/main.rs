@@ -150,6 +150,11 @@ fn main() {
             return barra_windows::vigiar(pid.parse().unwrap_or(0), estado.parse().unwrap_or(0));
         }
     }
+    if let [_, modo, lado] = &args[..] {
+        if modo == "--vitrine" || modo == "--procurar" {
+            return vitrine::ajudante(modo, lado.parse().unwrap_or(52));
+        }
+    }
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         // um Cais por vez
@@ -444,7 +449,7 @@ impl Cais {
         self.ilha.quadro(&self.est, &self.tipos, &self.mon, 0.016);
         self.ilha.cam.mostrar(true);
         if self.est.cfg.inicio {
-            self.inicio.preparar();
+            self.inicio.preparar(&self.mon);
         }
 
         let (mut batendo, mut ouvindo) = (false, false);
