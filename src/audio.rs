@@ -145,8 +145,10 @@ impl Audio {
                 let nome = d
                     .OpenPropertyStore(STGM_READ)
                     .and_then(|p| p.GetValue(&PKEY_Device_FriendlyName))
-                    .map(|v| v.to_string())
-                    .unwrap_or_else(|_| "Saída de som".into());
+                    .map(|v| crate::sistema::texto_da_propriedade(&v))
+                    .ok()
+                    .filter(|n| !n.is_empty())
+                    .unwrap_or_else(|| "Saída de som".into());
                 r.push(Saida { atual: Some(&id) == atual.as_ref(), id, nome });
             }
         }
