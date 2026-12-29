@@ -218,6 +218,73 @@ impl Sacudida {
     }
 }
 
+/// Percebe quando o mouse é girado em círculos, sempre para o mesmo lado.
+#[derive(Default)]
+struct Circulos {
+    /// Quanto já virou, em voltas; o sinal é o lado.
+    soma: f32,
+    de: (f32, f32),
+    ultimo: Option<f32>,
+}
+
+impl Circulos {
+    fn andar(&mut self, dx: f32, dy: f32, dt: f32) -> bool {
+        // o esquecimento faz só os giros seguidos contarem
+        self.soma *= (-dt * 0.55).exp();
+        (self.de.0, self.de.1) = (self.de.0 + dx, self.de.1 + dy);
+        if self.de.0.hypot(self.de.1) > 12.0 {
+            let a = self.de.1.atan2(self.de.0) / std::f32::consts::TAU;
+            if let Some(b) = self.ultimo {
+                let d = (a - b + 0.5).rem_euclid(1.0) - 0.5;
+                // uma virada seca é troca de direção, não círculo
+                self.soma = if d.abs() > 0.3 { 0.0 } else { self.soma + d };
+            }
+            (self.ultimo, self.de) = (Some(a), (0.0, 0.0));
+        }
+        if self.soma.abs() > 2.6 {
+            *self = Circulos::default();
+            return true;
+        }
+        false
+    }
+}
+
+/// Estrelinhas que acompanham o ponteiro de quem ficou tonto.
+struct Tontura {
+    cam: Camada,
+    desde: Instant,
+}
+
+impl Tontura {
+    const DURA: f32 = 2.3;
+
+    fn nova() -> Option<Tontura> {
+        janela::registrar_classe(CLASSE);
+        let cam = Camada::nova(CLASSE, windows::core::w!("Cais - tontura")).ok()?;
+        cam.deixar_passar();
+        Some(Tontura { cam, desde: Instant::now() })
+    }
+
+    /// Quanto da tontura ainda resta, de 0 a 1.
+    fn forca(&self) -> f32 {
+        let t = self.desde.elapsed().as_secs_f32();
+        (t * 6.0).min(1.0) * ((Self::DURA - t) * 3.0).clamp(0.0, 1.0)
+    }
+
+    fn quadro(&mut self, p: (i32, i32), a: &Ajustes) {
+        let e = a.escala * 1.15;
+        let (w, h) = ((56.0 * e) as i32, (32.0 * e) as i32);
+        let (cx, cy) = (w / 2, (22.0 * e) as i32);
+        let c = travessuras::tontura(self.desde.elapsed().as_secs_f32(), self.forca());
+        let base = Transform::from_scale(e, e).post_translate(cx as f32 - 3.0 * e, cy as f32);
+        self.cam.quadro(p.0 - cx + (3.0 * e) as i32, p.1 - cy, w, h, |mut pix| {
+            travessuras::pintar(&mut pix, &c.atras, base, 1.0);
+            travessuras::pintar(&mut pix, &c.frente, base, 1.0);
+        });
+        self.cam.mostrar(true);
+    }
+}
+
 // ------------------------------------------------------------------ brincadeiras
 
 pub const CLASSE: windows::core::PCWSTR = windows::core::w!("CaisMouse");
@@ -398,6 +465,10 @@ fn correr(c: &Controle) {
     let (mut antes, mut mexeu) = (Instant::now(), Instant::now());
     let mut baixo = false;
     let mut brinca: Option<Brincadeira> = None;
+    let (mut circulos, mut tonto): (Circulos, Option<Tontura>) = (Circulos::default(), None);
+    // três cliques seguidos no mesmo lugar: uma pirueta
+    let mut cliques: VecDeque<(Instant, (i32, i32))> = VecDeque::new();
+    let mut pirueta = Mola::nova(0.0, 58.0, 9.5);
     // já brincou bastante: só recomeça depois que o mouse for usado
     let mut cansado = false;
     // o que cada um dos dois está mostrando agora
@@ -452,10 +523,23 @@ fn correr(c: &Controle) {
             // o último bit lembra de um clique rápido demais para ser visto apertado
             let desceu = apertado & 0x8000 != 0;
             if a.clique {
-                if (desceu && !baixo) || (apertado & 1 != 0 && !desceu && !baixo) {
+                let clicou = (desceu && !baixo) || (apertado & 1 != 0 && !desceu && !baixo);
+                if clicou {
                     aperto.empurrar(-5.5);
                 }
                 aperto.ir(if desceu { 0.86 } else { 1.0 });
+                if clicou && a.brincar.is_some() {
+                    cliques.push_back((agora, p));
+                    cliques.retain(|(t, q)| agora.duration_since(*t) < Duration::from_millis(700) && (q.0 - p.0).abs() + (q.1 - p.1).abs() < 8);
+                    if cliques.len() >= 3 {
+                        cliques.clear();
+                        pirueta.saltar(-360.0);
+                        pirueta.ir(0.0);
+                    }
+                }
+            }
+            if a.brincar.is_some() && tonto.is_none() && circulos.andar(dx, dy, dt) {
+                tonto = Tontura::nova();
             }
             baixo = desceu;
         }
@@ -464,7 +548,7 @@ fn correr(c: &Controle) {
         if usou {
             (mexeu, cansado) = (agora, false);
         }
-        let mexe = giro.passo(dt) | aperto.passo(dt) | amassa[0].passo(dt) | amassa[1].passo(dt) | grande.passo(dt);
+        let mexe = pirueta.passo(dt) | giro.passo(dt) | aperto.passo(dt) | amassa[0].passo(dt) | amassa[1].passo(dt) | grande.passo(dt);
 
         // só troca a imagem do ponteiro que está na tela agora
         let mut i = CURSORINFO { cbSize: size_of::<CURSORINFO>() as u32, ..Default::default() };
@@ -473,7 +557,15 @@ fn correr(c: &Controle) {
         let g = (aperto.v * grande.v).clamp(0.3, 3.4);
         let (sx, sy) = (g * amassa[0].v.clamp(0.45, 1.5), g * amassa[1].v.clamp(0.45, 1.5));
         // meio grau e dois centésimos: menos que isso não se vê
-        let agora_mostra = ((giro.v * 1.5).round() as i32, (sx * 50.0).round() as i32 * 2, (sy * 50.0).round() as i32 * 2);
+        let zonzo = tonto.as_ref().map_or(0.0, |t| t.forca() * 15.0 * (t.desde.elapsed().as_secs_f32() * 9.5).sin());
+        let agora_mostra = (((giro.v + pirueta.v + zonzo) * 1.5).round() as i32, (sx * 50.0).round() as i32 * 2, (sy * 50.0).round() as i32 * 2);
+        if let Some(t) = &mut tonto {
+            if qual != Some(0) || pausa || t.desde.elapsed().as_secs_f32() > Tontura::DURA {
+                tonto = None;
+            } else {
+                t.quadro(p, &a);
+            }
+        }
         // sozinho há um tempo, com a seta na tela: vai brincar
         let pode = !pausa && qual == Some(0) && a.brincar.is_some();
         if let Some(b) = &mut brinca {
@@ -506,7 +598,7 @@ fn correr(c: &Controle) {
             }
         }
 
-        if let Some(b) = &brinca {
+        if brinca.is_some() || tonto.is_some() {
             // a janelinha tem recados do Windows para receber, e nenhum interessa
             let mut m = MSG::default();
             unsafe {
@@ -515,14 +607,14 @@ fn correr(c: &Controle) {
                 }
             }
             while janela::proximo().is_some() {}
-            if b.parada && b.volta.is_none() {
+            if brinca.as_ref().is_some_and(|b| b.parada && b.volta.is_none()) {
                 std::thread::sleep(Duration::from_millis(15));
                 continue;
             }
         }
         if pausa {
             std::thread::sleep(Duration::from_millis(400));
-        } else if brinca.is_some() || mexe || agora.duration_since(mexeu) < Duration::from_millis(120) || baixo {
+        } else if brinca.is_some() || tonto.is_some() || mexe || agora.duration_since(mexeu) < Duration::from_millis(120) || baixo {
             unsafe {
                 let _ = DwmFlush();
             }
@@ -594,6 +686,29 @@ mod testes {
         for f in [mao(), texto(), proibido()] {
             assert!(desenhar(&f, &A, 0.0, 1.0, 1.0).is_some());
         }
+    }
+
+    #[test]
+    fn girar_da_tontura_e_andar_nao() {
+        let voltas = |n: f32, raio: f32, por_volta: i32| {
+            let mut c = Circulos::default();
+            let ponto = |i: i32| {
+                let a = std::f32::consts::TAU * i as f32 / por_volta as f32;
+                (raio * a.cos(), raio * a.sin())
+            };
+            (0..(n * por_volta as f32) as i32).any(|i| {
+                let (a, b) = (ponto(i), ponto(i + 1));
+                c.andar(b.0 - a.0, b.1 - a.1, 0.008)
+            })
+        };
+        assert!(voltas(4.0, 60.0, 40), "quatro voltas seguidas");
+        assert!(!voltas(1.5, 60.0, 40), "uma volta e meia");
+        // de um lado para o outro
+        let mut c = Circulos::default();
+        assert!(!(0..600).any(|i| c.andar(if i / 20 % 2 == 0 { 9.0 } else { -9.0 }, 1.0, 0.008)));
+        // andar em zigue-zague suave
+        let mut c = Circulos::default();
+        assert!(!(0..600).any(|i| c.andar(6.0, 5.0 * (i as f32 * 0.1).sin(), 0.008)));
     }
 
     #[test]
