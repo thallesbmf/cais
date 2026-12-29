@@ -30,6 +30,7 @@ pub fn iniciar(avisa: Avisa) -> Sender<Pedido> {
         .stack_size(1024 * 1024)
         .spawn(move || {
             com_casca(|| {
+                let mut origem = None;
                 while let Ok(p) = rx.recv() {
                     match p {
                         Pedido::Detalhe { chave, abrir, quem, janela } => {
@@ -44,7 +45,11 @@ pub fn iniciar(avisa: Avisa) -> Sender<Pedido> {
                         Pedido::EsvaziarLixeira => {
                             std::thread::spawn(|| com_casca(apps::esvaziar_lixeira));
                         }
-                        Pedido::Vidro(tela) => avisa.mandar(Nova::Vidro(crate::vidro::preparar(tela))),
+                        Pedido::Vidro(tela) => {
+                            if let Some(v) = crate::vidro::atualizar(tela, &mut origem) {
+                                avisa.mandar(Nova::Vidro(v));
+                            }
+                        }
                     }
                 }
             })

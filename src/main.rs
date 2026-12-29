@@ -140,13 +140,27 @@ fn main() {
     }
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        // um Cais por vez: abrir de novo mostra os ajustes do que já está aberto
+        // um Cais por vez
         let unico = CreateMutexW(None, false, w!("Local\\CaisUnico"));
         if unico.is_err() || GetLastError() == ERROR_ALREADY_EXISTS {
-            if let Ok(h) = FindWindowW(w!("CaisCentral"), None) {
+            let Ok(h) = FindWindowW(w!("CaisCentral"), None) else { return };
+            let eu = std::env::current_exe().map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
+            if apps::programa_da(h).eq_ignore_ascii_case(&eu) {
+                // o mesmo arquivo de novo: mostra os ajustes do que já está aberto
                 let _ = PostMessageW(Some(h), AVISO_ABRIR_AJUSTES, WPARAM(0), LPARAM(0));
+                return;
             }
-            return;
+            // outro arquivo é uma versão nova: a antiga sai e esta entra no lugar
+            let mut pid = 0;
+            GetWindowThreadProcessId(h, Some(&mut pid));
+            let antigo = OpenProcess(PROCESS_SYNCHRONIZE, false, pid);
+            let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0));
+            if let Ok(p) = antigo {
+                if WaitForSingleObject(p, 6000) != WAIT_OBJECT_0 {
+                    return;
+                }
+                let _ = CloseHandle(p);
+            }
         }
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     }
