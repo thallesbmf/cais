@@ -294,22 +294,30 @@ impl Tipos {
     /// Reparte um texto em linhas que cabem em `larg`. O que passar de `max` linhas fica na última,
     /// que quem desenha corta com reticências.
     pub fn quebrar(&self, s: &str, tam: f32, peso: u16, larg: f32, max: usize) -> Vec<String> {
-        let vao = self.larg("a a", tam, peso) - self.larg("aa", tam, peso);
-        let mut v: Vec<String> = vec![];
-        for paragrafo in s.lines().map(str::trim).filter(|l| !l.is_empty()) {
-            let mut livre = 0.0;
-            for p in paragrafo.split_whitespace() {
-                let w = self.larg(p, tam, peso);
-                let nova = livre == 0.0 || (w + vao > livre && v.len() < max);
-                if nova && v.len() < max {
-                    v.push(p.to_string());
-                    livre = larg - w;
-                } else if let Some(u) = v.last_mut() {
-                    u.push(' ');
-                    u.push_str(p);
-                    livre = (livre - w - vao).max(0.01);
-                }
+        // linhas em branco só ocupariam espaço
+        let limpo = s.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n");
+        let u: Vec<u16> = limpo.encode_utf16().take(2000).collect();
+        let medir = || -> Result<Vec<usize>> {
+            unsafe {
+                let l = self.fab.CreateTextLayout(&u, &self.formato(tam, peso)?, larg, 100_000.0)?;
+                // quebra também uma palavra que sozinha não cabe
+                l.SetWordWrapping(DWRITE_WORD_WRAPPING_EMERGENCY_BREAK).or_else(|_| l.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP))?;
+                let mut n = 0;
+                let _ = l.GetLineMetrics(None, &mut n);
+                let mut m = vec![DWRITE_LINE_METRICS::default(); n as usize];
+                l.GetLineMetrics(Some(&mut m), &mut n)?;
+                Ok(m.iter().map(|m| m.length as usize).collect())
             }
+        };
+        let Ok(partes) = medir() else { return vec![limpo] };
+        let (mut v, mut ini) = (vec![], 0);
+        for (i, n) in partes.iter().enumerate().take(max) {
+            let fim = if i + 1 == max { u.len() } else { (ini + n).min(u.len()) };
+            let l = String::from_utf16_lossy(&u[ini..fim]).replace('\n', " ");
+            if !l.trim().is_empty() {
+                v.push(l.trim().to_string());
+            }
+            ini = fim;
         }
         v
     }

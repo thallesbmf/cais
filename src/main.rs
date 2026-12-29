@@ -594,7 +594,7 @@ impl Cais {
     fn rever_notas(&mut self) {
         let quer = self.est.cfg.notas && self.serv.ler_notas().is_some();
         self.canto.ligar(quer);
-        self.ilha.medir_notas(&self.est, &self.tipos);
+        self.ilha.medir_notas(&mut self.est, &self.tipos, true);
         if !quer {
             self.ilha.recolher_nota();
         }
@@ -606,7 +606,7 @@ impl Cais {
             n.lida = antigas;
             if n.urgente && !antigas {
                 // ligação, alarme, lembrete: os botões estão na janela do Windows
-                self.canto.devolver();
+                self.canto.deixar();
             } else if !antigas && !n.calado && self.ilha.pode_notificar(&self.est) && !notas::quieto() {
                 self.ilha.notificar(n.clone(), &self.est, &self.tipos);
                 self.canto.confirmar();
@@ -624,7 +624,7 @@ impl Cais {
         if self.ilha.painel == Some(Painel::Notas) {
             self.est.notas.iter_mut().for_each(|n| n.lida = true);
         }
-        self.ilha.medir_notas(&self.est, &self.tipos);
+        self.ilha.medir_notas(&mut self.est, &self.tipos, false);
     }
 
     /// Mostra o app de uma notificação que não sabe receber cliques.
@@ -1064,7 +1064,7 @@ impl Cais {
                 return self.segundos % 3 == 0 && trocar_versao();
             }
             Ev::Canto(h, e) => {
-                let quer = self.ilha.pode_notificar(est);
+                let quer = self.ilha.pode_notificar(est) && !notas::quieto();
                 self.canto.recado(h, e, quer);
             }
             Ev::Relogio(BATIDA) => {

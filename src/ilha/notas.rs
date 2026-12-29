@@ -22,8 +22,6 @@ pub struct Mural {
     pub(super) alt: Mola,
     /// O conteúdo entra aos poucos quando uma toma o lugar da outra.
     pub(super) troca: Suave,
-    /// O texto de cada uma da lista, já quebrado em linhas.
-    textos: Vec<Vec<String>>,
     rola: f32,
     alvo_rola: f32,
 }
@@ -39,7 +37,6 @@ impl Default for Mural {
             aberta: Mola::nova(0.0, 330.0, 26.0).fina(),
             alt: mola_forma(68.0),
             troca: Suave::nova(1.0, 14.0),
-            textos: vec![],
             rola: 0.0,
             alvo_rola: 0.0,
         }
@@ -101,20 +98,23 @@ impl Mural {
     pub(super) fn na_tela(&self) -> bool {
         self.ate.is_some()
     }
+}
 
-    fn altura_de(&self, i: usize) -> f32 {
-        let n = self.textos.get(i).map_or(0, |t| t.len());
-        if n == 0 { 48.0 } else { 40.0 + 15.5 * n as f32 }
-    }
-
-    fn conteudo(&self) -> f32 {
-        (0..self.textos.len()).map(|i| self.altura_de(i)).sum()
+/// A altura de uma notificação na lista, e a da lista inteira.
+fn altura_de(n: &Nota) -> f32 {
+    match n.linhas.as_ref().map_or(0, |l| l.len()) {
+        0 => 48.0,
+        l => 40.0 + 15.5 * l as f32,
     }
 }
 
+fn altura_de_todas(est: &Estado) -> f32 {
+    est.notas.iter().map(altura_de).sum()
+}
+
 impl Ilha {
-    pub(super) fn altura_notas(&self) -> f32 {
-        TOPO_LISTA + if self.mural.textos.is_empty() { VAZIA } else { self.mural.conteudo().min(MAX_LISTA) + 10.0 }
+    pub(super) fn altura_notas(&self, est: &Estado) -> f32 {
+        TOPO_LISTA + if est.notas.is_empty() { VAZIA } else { altura_de_todas(est).min(MAX_LISTA) + 10.0 }
     }
 
     /// A ilha pode mostrar uma notificação agora?
@@ -158,16 +158,18 @@ impl Ilha {
         self.sujo = true;
     }
 
-    /// A lista mudou: refaz as linhas de texto.
-    pub fn medir_notas(&mut self, est: &Estado, tipos: &Tipos) {
+    /// Reparte em linhas o texto das que chegaram na lista. `todas`: refaz também as que já estavam.
+    pub fn medir_notas(&mut self, est: &mut Estado, tipos: &Tipos, todas: bool) {
         let mostra = est.cfg.notas_texto;
-        self.mural.textos = est.notas.iter().map(|n| if mostra { tipos.quebrar(&n.texto, 12.0, NORMAL, LARG_LISTA - 60.0 - 24.0, 2) } else { vec!["Nova notificação".into()] }).collect();
-        self.rolar_notas(0.0);
+        for n in est.notas.iter_mut().filter(|n| todas || n.linhas.is_none()) {
+            n.linhas = Some(if mostra { tipos.quebrar(&n.texto, 12.0, NORMAL, LARG_LISTA - 60.0 - 24.0, 2) } else { vec!["Nova notificação".into()] });
+        }
+        self.rolar_notas(0.0, est);
         self.sujo = true;
     }
 
-    pub(super) fn rolar_notas(&mut self, passos: f32) {
-        let sobra = (self.mural.conteudo() - MAX_LISTA).max(0.0);
+    pub(super) fn rolar_notas(&mut self, passos: f32, est: &Estado) {
+        let sobra = (altura_de_todas(est) - MAX_LISTA).max(0.0);
         self.mural.alvo_rola = (self.mural.alvo_rola - passos * 70.0).clamp(0.0, sobra);
         self.sujo = true;
     }
@@ -209,14 +211,11 @@ impl Ilha {
                 let i = if let A::NotaTirar(i) = a { Some(i).filter(|i| *i < est.notas.len()) } else { da_tela() };
                 if let Some(i) = i {
                     serv.notas(Pedido::Tirar(Box::new(est.notas.remove(i))));
-                    if i < self.mural.textos.len() {
-                        self.mural.textos.remove(i);
-                    }
                 }
                 if a == A::NotaFechar {
                     self.recolher_nota();
                 }
-                self.rolar_notas(0.0);
+                self.rolar_notas(0.0, est);
             }
             A::NotaCodigo => {
                 if let Some(c) = &self.mural.codigo {
@@ -230,8 +229,7 @@ impl Ilha {
                 apps.sort();
                 apps.dedup();
                 serv.notas(Pedido::Limpar(apps));
-                self.mural.textos.clear();
-                self.rolar_notas(0.0);
+                self.rolar_notas(0.0, est);
             }
             A::NotasQuieto => {
                 est.quieto = !est.quieto;
@@ -300,7 +298,7 @@ impl Ilha {
             ui.circulo(w - 32.0, 29.0, 15.0, branco(0.10));
         }
         ui.icone(Ico::Lua, w - 32.0, 29.0, 15.0, if q { cor(tinta_sobre(est.acento), 1.0) } else { branco(0.92) });
-        if self.mural.textos.is_empty() {
+        if est.notas.is_empty() {
             let cy = TOPO_LISTA + 34.0;
             ui.icone(if q { Ico::SinoMudo } else { Ico::Sino }, w / 2.0, cy, 24.0, branco(0.36));
             let t = if q { "Não incomodar está ligado" } else { "Nenhuma notificação" };
@@ -311,7 +309,7 @@ impl Ilha {
         let s = ui.zona(r, A::NotasLimpar);
         ui.caixa(r, 13.0, branco(if s { 0.22 } else { 0.13 }));
         ui.texto_meio("Limpar", r.cx(), r.cy(), 12.0, MEDIO, branco(0.95), 66.0);
-        let conteudo = self.mural.conteudo();
+        let conteudo = altura_de_todas(est);
         if conteudo <= MAX_LISTA {
             return self.linhas_das_notas(ui, est, TOPO_LISTA);
         }
@@ -323,8 +321,9 @@ impl Ilha {
 
     fn linhas_das_notas(&self, ui: &mut Ui<A>, est: &Estado, mut y: f32) {
         let (w, agora, mostra) = (self.pw.alvo, notas::agora(), est.cfg.notas_texto);
-        for (i, (n, t)) in est.notas.iter().zip(&self.mural.textos).enumerate() {
-            let r = Ret::novo(8.0, y, w - 16.0, self.mural.altura_de(i));
+        for (i, n) in est.notas.iter().enumerate() {
+            let t = n.linhas.as_deref().unwrap_or_default();
+            let r = Ret::novo(8.0, y, w - 16.0, altura_de(n));
             y += r.h;
             if r.y + r.h < TOPO_LISTA || r.y > TOPO_LISTA + MAX_LISTA {
                 continue;

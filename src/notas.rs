@@ -48,6 +48,8 @@ pub struct Nota {
     pub calado: bool,
     /// Já foi vista na lista, ou o app dela já veio para a frente.
     pub lida: bool,
+    /// O texto já repartido para a lista. Vazio até alguém medir.
+    pub linhas: Option<Vec<String>>,
     abrir: String,
     por_link: bool,
     etiqueta: String,
@@ -504,6 +506,7 @@ impl Leitor {
             quando: c.quando,
             urgente: d.urgente,
             lida: false,
+            linhas: None,
             abrir: d.abrir,
             por_link: d.por_link,
             etiqueta: c.etiqueta,

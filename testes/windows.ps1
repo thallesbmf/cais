@@ -160,6 +160,24 @@ Start-Sleep 2; [System.Windows.Forms.Application]::DoEvents()
 Clique ($r.r - 64) $cy; Mover ($cx - 115) ($r.t + 78); Foto "a-bandeja"
 Clique 60 200; $ni.Visible = $false; $ni.Dispose()
 
+Add-Type @"
+using System; using System.Collections.Generic; using System.Runtime.InteropServices; using System.Text;
+public static class Q {
+  delegate bool C(IntPtr h, IntPtr l);
+  [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr p, C c, IntPtr l);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+  [StructLayout(LayoutKind.Sequential)] struct T { public int l, t, r, b; }
+  [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out T r);
+  [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr h, out T r);
+  [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int n);
+  public static string Titulo(IntPtr h) { var s = new StringBuilder(200); GetWindowText(h, s, 200); return s.ToString(); }
+  public static string Filhas(IntPtr p) {
+    var v = new List<string>(); EnumChildWindows(p, (h, l) => { var s = new StringBuilder(100); GetClassName(h, s, 100); T r, c; GetWindowRect(h, out r); GetClientRect(h, out c); if (IsWindowVisible(h)) v.Add(s + " " + r.l + "," + r.t + "-" + r.r + "," + r.b + " miolo " + c.r + "x" + c.b + " estilo " + GetWindowLong(h, -16).ToString("X") + "/" + GetWindowLong(h, -20).ToString("X")); return true; }, IntPtr.Zero); return string.Join(" > ", v);
+  }
+}
+"@
 # notificacoes de verdade, que saem da ilha
 Add-Type @"
 using System; using System.Collections.Generic; using System.Runtime.InteropServices; using System.Text;
@@ -187,20 +205,33 @@ function Aviso($xml, $etiqueta = "") { $x = "$env:TEMP\aviso.xml"; $xml | Set-Co
 function Copiado { Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.Clipboard]::GetText() }
 $rosto = "$env:TEMP\rosto.png"; $br = New-Object System.Drawing.Bitmap 96, 96; $gr = [System.Drawing.Graphics]::FromImage($br); $gr.Clear([System.Drawing.Color]::SteelBlue)
 $gr.FillEllipse([System.Drawing.Brushes]::Bisque, 30, 20, 36, 36); $gr.FillEllipse([System.Drawing.Brushes]::Bisque, 12, 62, 72, 72); $gr.Dispose(); $br.Save($rosto); $br.Dispose()
+function UmAviso($titulo, $texto, $mais = "", $etiqueta = "") { Aviso "<toast launch='a=1'><visual><binding template='ToastGeneric'><text>$titulo</text><text>$texto</text>$mais</binding></visual></toast>" $etiqueta }
 Mover 60 300
-Aviso "<toast launch='a=1'><visual><binding template='ToastGeneric'><text>Marina</text><text>Chegou! Ta na portaria, desce aqui &amp; traz a chave</text><image placement='appLogoOverride' hint-crop='circle' src='$rosto'/></binding></visual></toast>" "um"
-Start-Sleep -Milliseconds 1200; Foto "zc-aviso"; "janelas do Windows: $([N]::Janelas())"
-if ([N]::Janelas() -match "ShellExperienceHost [\d-]+,(-?\d+)-[\d-]+,[\d-]+ A VISTA" -and [int]$Matches[1] -lt $tela.Height) { $falhas += "o aviso do Windows ficou na tela" }
-Start-Sleep 3
-Aviso "<toast><visual><binding template='ToastGeneric'><text>Banco</text><text>Seu codigo de confirmacao: 482913. Nao passe para ninguem.</text></binding></visual></toast>"
-Start-Sleep -Milliseconds 1200; Foto "zd-aviso-codigo"
-Clique ($cx - 70) ($r.t + 6 + 45 + 33 + 20); "copiado: '$(Copiado)'"
+UmAviso "Primeira" "A central ainda esta acordando"; Start-Sleep 5; Foto "zc-primeira"
+# na maquina de teste o Nao incomodar vem ligado: desliga pela lua do painel
+[M]::GetWindowRect($ilha, [ref]$r) | Out-Null; $sino = $r.r - 91; Clique $sino $cy; Foto "zd-lista"
+Clique ($cx + 158) ($r.t + 35); Mover 60 300; Foto "ze-lua"; Clique 60 200; Start-Sleep 1
+UmAviso "Marina" "Chegou! Ta na portaria, desce aqui &amp; traz a chave" "<image placement='appLogoOverride' hint-crop='circle' src='$rosto'/>" "um"
+Start-Sleep -Milliseconds 1500; Foto "zf-nota"; $jw = [N]::Janelas(); "janelas do Windows: $jw"
+if ($jw -match "ShellExperienceHost [\d-]+,(-?\d+)-[\d-]+,[\d-]+ A VISTA" -and [int]$Matches[1] -lt $tela.Height) { $falhas += "o aviso do Windows ficou na tela" }
+Start-Sleep 7
+UmAviso "Banco" "Seu codigo de confirmacao: 482913. Nao passe para ninguem."
+Start-Sleep -Milliseconds 1500; Foto "zg-nota-codigo"; Clique ($cx - 62) ($r.t + 94); "copiado: '$(Copiado)'"
 if ((Copiado) -ne "482913") { $falhas += "o botao de copiar o codigo nao copiou" }
-Mover 60 300; Start-Sleep 8; Foto "ze-sino"
+Mover 60 300; Start-Sleep 7
+# clicar abre o que o app pediu
+Aviso "<toast activationType='protocol' launch='ms-settings:display'><visual><binding template='ToastGeneric'><text>Monitor</text><text>Clique para ver os ajustes da tela</text></binding></visual></toast>"
+Start-Sleep -Milliseconds 1500; Clique $cx ($r.t + 40); Start-Sleep 5; "clique na nota: na frente '$([Q]::Titulo([F]::GetForegroundWindow()))'"; Foto "zh-clique"
+Get-Process SystemSettings -ErrorAction SilentlyContinue | Stop-Process -Force; Mover 60 300; Start-Sleep 2
 Aviso "<toast scenario='reminder'><visual><binding template='ToastGeneric'><text>Lembrete</text><text>Este fica com o Windows</text></binding></visual><actions><action content='Ok' arguments='ok'/></actions></toast>"
-Start-Sleep 2; Foto "zf-lembrete"; "janelas com o lembrete: $([N]::Janelas())"
+Start-Sleep 3; Foto "zi-lembrete"; $jw = [N]::Janelas(); "janelas com o lembrete: $jw"
+if ($jw -match "ShellExperienceHost [\d-]+,(-?\d+)-[\d-]+,[\d-]+ A VISTA" -and [int]$Matches[1] -ge $tela.Height) { $falhas += "o lembrete sumiu da tela" }
+[M]::GetWindowRect($ilha, [ref]$r) | Out-Null; Clique $sino $cy; Foto "zj-lista-cheia"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File testes\aviso.ps1 -Contar
+Clique ($cx + 101) ($r.t + 35); Start-Sleep 2; Foto "zk-limpa"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File testes\aviso.ps1 -Contar; Clique 60 200
 "--- o que o Cais viu"; Get-Content "$(Split-Path (Resolve-Path $Exe))\diagnostico.txt" -Encoding utf8 | Select-String "apareceu |aviso do Windows" | Select-Object -Last 40 | ForEach-Object { $_.Line }
-Get-Content "$env:LOCALAPPDATA\Cais\cais.log" -Encoding utf8 | Select-String "notifica" | ForEach-Object { $_.Line }
+Get-Content "$env:LOCALAPPDATA\Cais\cais.log" -Encoding utf8 | Select-String "notifica|incomodar" | ForEach-Object { $_.Line }
 
 # menu Iniciar do Cais, pela tecla Windows
 function Tecla($k, $ms = 90) { [F]::keybd_event($k, 0, 0, 0); Start-Sleep -Milliseconds $ms; [F]::keybd_event($k, 0, 2, 0); Start-Sleep -Milliseconds 150 }
@@ -305,24 +336,6 @@ if (Test-Path $edge) {
 
 # janela de Arquivos, no modo escuro, por Windows+E
 Set-ItemProperty $tema AppsUseLightTheme 0 -Type DWord; Set-ItemProperty $tema SystemUsesLightTheme 0 -Type DWord
-Add-Type @"
-using System; using System.Collections.Generic; using System.Runtime.InteropServices; using System.Text;
-public static class Q {
-  delegate bool C(IntPtr h, IntPtr l);
-  [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr p, C c, IntPtr l);
-  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
-  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
-  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
-  [StructLayout(LayoutKind.Sequential)] struct T { public int l, t, r, b; }
-  [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out T r);
-  [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr h, out T r);
-  [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int n);
-  public static string Titulo(IntPtr h) { var s = new StringBuilder(200); GetWindowText(h, s, 200); return s.ToString(); }
-  public static string Filhas(IntPtr p) {
-    var v = new List<string>(); EnumChildWindows(p, (h, l) => { var s = new StringBuilder(100); GetClassName(h, s, 100); T r, c; GetWindowRect(h, out r); GetClientRect(h, out c); if (IsWindowVisible(h)) v.Add(s + " " + r.l + "," + r.t + "-" + r.r + "," + r.b + " miolo " + c.r + "x" + c.b + " estilo " + GetWindowLong(h, -16).ToString("X") + "/" + GetWindowLong(h, -20).ToString("X")); return true; }, IntPtr.Zero); return string.Join(" > ", v);
-  }
-}
-"@
 function Combina($a, $b, $c = 0) { [F]::keybd_event($a, 0, 0, 0); if ($c) { [F]::keybd_event($c, 0, 0, 0) }; Start-Sleep -Milliseconds 50; Tecla $b 50; if ($c) { [F]::keybd_event($c, 0, 2, 0) }; [F]::keybd_event($a, 0, 2, 0); Start-Sleep -Milliseconds 400 }
 SemAvisos; Combina 0x5B 0x45; Start-Sleep 6
 $arq = [M]::FindWindow("CaisArquivos", [NullString]::Value)

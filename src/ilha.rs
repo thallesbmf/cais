@@ -334,7 +334,7 @@ impl Ilha {
             Painel::Wifi => (340.0, self.redes.altura_wifi(est)),
             Painel::Bluetooth => (340.0, self.redes.altura_bluetooth(est)),
             Painel::Som => (340.0, self.altura_som()),
-            Painel::Notas => (380.0, self.altura_notas()),
+            Painel::Notas => (380.0, self.altura_notas(est)),
             Painel::Ajustes => (
                 392.0,
                 match self.aba {
@@ -662,7 +662,7 @@ impl Ilha {
             self.redes.rolar(passos, p == Painel::Wifi);
             self.sujo = true;
         } else if self.painel == Some(Painel::Notas) {
-            self.rolar_notas(passos);
+            self.rolar_notas(passos, est);
         } else if self.painel != Some(Painel::Som) || !self.roda_som(passos, serv) {
             self.mudar_volume(passos, est, serv);
         }

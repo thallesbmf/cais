@@ -151,7 +151,7 @@ pub fn cenas(c: &mut Cais) {
         n("Loja de jogos", "Um jogo da sua lista está com 70% de desconto.", rosa.clone(), None, 1700),
         n("Ana", "", verde, rosto(0x6B3A3A, 0xFFD9B8), 9000),
     ];
-    ilha.medir_notas(est, tipos);
+    ilha.medir_notas(est, tipos, false);
     assentar(ilha, est, "27_sino", 400);
     for (i, nome) in [(0, "28_nota"), (1, "29_nota_longa"), (2, "30_nota_codigo")] {
         let x = est.notas[i].clone();
@@ -165,7 +165,7 @@ pub fn cenas(c: &mut Cais) {
     ilha.abrir(Painel::Notas, est, serv);
     assentar(ilha, est, "32_notas", 400);
     est.notas.clear();
-    ilha.medir_notas(est, tipos);
+    ilha.medir_notas(est, tipos, false);
     assentar(ilha, est, "33_notas_vazia", 400);
     crate::cursor::cenas(&crate::registro::pasta());
     let t = Instant::now();
