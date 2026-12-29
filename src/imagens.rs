@@ -125,8 +125,13 @@ fn enquadrar(img: Pixmap) -> Option<Pixmap> {
         // com um risco fino em volta. Só o miolo interessa.
         let m = lado / 12;
         let d = area_do_desenho(&img, (x0 + m, y0 + m, x1 - m, y1 - m));
-        let risco = cheios - d.4;
-        if d.4 > 0 && (d.2 - d.0).max(d.3 - d.1) < lado * 2 / 5 && risco < lado * 12 {
+        // o quadro do Windows é bem apagado; a beirada de um ícone de verdade tem cor cheia
+        let fortes = (y0..y1)
+            .flat_map(|y| (x0..x1).map(move |x| (x, y)))
+            .filter(|(x, y)| *x < x0 + m || *x >= x1 - m || *y < y0 + m || *y >= y1 - m)
+            .filter(|(x, y)| img.data()[((y * w + x) * 4 + 3) as usize] > 170)
+            .count() as u32;
+        if d.4 > 0 && (d.2 - d.0).max(d.3 - d.1) < lado * 2 / 5 && fortes < lado / 2 {
             (x0, y0, x1, y1, cheios) = d;
         }
     }
@@ -259,8 +264,8 @@ mod testes {
         assert!(ocupa(&enquadrar(p).unwrap()) > 0.85);
         // a moldura nem sempre encosta na beirada da imagem
         let mut p = Pixmap::new(256, 256).unwrap();
-        for (a, b, c, d) in [(20, 20, 236, 21), (20, 235, 236, 236), (20, 20, 21, 236), (235, 20, 236, 236)] {
-            bloco(&mut p, a, b, c, d, 60);
+        for (a, b, c, d) in [(20, 20, 236, 30), (20, 226, 236, 236), (20, 20, 30, 236), (226, 20, 236, 236)] {
+            bloco(&mut p, a, b, c, d, 90);
         }
         bloco(&mut p, 112, 112, 144, 144, 255);
         assert!(ocupa(&enquadrar(p).unwrap()) > 0.85);
