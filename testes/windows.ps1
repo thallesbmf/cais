@@ -20,7 +20,15 @@ function Foto($n) {
   $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
   $i = New-Object System.Drawing.Bitmap $b.Width, $b.Height
   $g = [System.Drawing.Graphics]::FromImage($i); $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
-  $i.Save((Join-Path $Saida "$n.png")); $g.Dispose(); $i.Dispose()
+  $i.Save((Join-Path $Saida "$n.png"))
+  # a mesma foto, menor, no registro do teste
+  $m = New-Object System.IO.MemoryStream
+  $c = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object MimeType -eq "image/jpeg"
+  $q = New-Object System.Drawing.Imaging.EncoderParameters 1
+  $q.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter ([System.Drawing.Imaging.Encoder]::Quality), 88L
+  $i.Save($m, $c, $q); $b64 = [Convert]::ToBase64String($m.ToArray())
+  for ($k = 0; $k -lt $b64.Length; $k += 4000) { Write-Host "FOTO|$n|$($b64.Substring($k, [math]::Min(4000, $b64.Length - $k)))" }
+  $g.Dispose(); $i.Dispose()
 }
 function Clique($x, $y, $botao = "e") {
   [M]::SetCursorPos($x, $y) | Out-Null; Start-Sleep -Milliseconds 250
