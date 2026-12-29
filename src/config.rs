@@ -85,6 +85,10 @@ pub struct Config {
     pub cursor_sacudir: bool,
     /// A janela de Arquivos do Cais no lugar do Explorador.
     pub arquivos: bool,
+    /// O Alt+Tab do Cais no lugar do Windows.
+    pub troca: bool,
+    /// No Alt+Tab, só os ícones, sem as miniaturas.
+    pub troca_icones: bool,
     pub fixados: Vec<Fixado>,
     /// Os apps presos na barra do Windows já foram trazidos uma vez.
     pub importou: bool,
@@ -123,6 +127,8 @@ impl Default for Config {
             cursor_beirada: true,
             cursor_sacudir: true,
             arquivos: true,
+            troca: true,
+            troca_icones: false,
             fixados: vec![],
             importou: false,
         }
@@ -184,6 +190,8 @@ impl Config {
                 "cursor_beirada" => c.cursor_beirada = sim,
                 "cursor_sacudir" => c.cursor_sacudir = sim,
                 "arquivos" => c.arquivos = sim,
+                "troca" => c.troca = sim,
+                "troca_icones" => c.troca_icones = sim,
                 "importou" => c.importou = sim,
                 "fixado" => c.fixados.extend(Fixado::ler(v)),
                 _ => {}
@@ -245,6 +253,7 @@ impl Config {
             b(self.cursor_sacudir),
         );
         s += &format!("dock_volume = {}\ndock_avisos = {}\narquivos = {}\n", b(self.dock_volume), b(self.dock_avisos), b(self.arquivos));
+        s += &format!("troca = {}\ntroca_icones = {}\n", b(self.troca), b(self.troca_icones));
         for f in &self.fixados {
             s += &format!("fixado = {}\n", f.texto());
         }

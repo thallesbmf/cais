@@ -288,7 +288,35 @@ if ($arq -eq 0) { $falhas += "Windows+E nao abriu a janela de Arquivos" } else {
   [F]::PostMessage($arq, 0x10, 0, 0) | Out-Null; Start-Sleep 2
   "fechou: $(-not [J]::IsWindow($arq))"; Get-Content "$env:LOCALAPPDATA\Cais\arquivos.log" -Encoding utf8 -ErrorAction SilentlyContinue
 }
+
+# Alt+Tab do Cais, e o numero de mensagens na dock
 Set-ItemProperty $tema AppsUseLightTheme 1 -Type DWord; Start-Sleep 1
+function Segura($k) { [F]::keybd_event($k, 0, 0, 0); Start-Sleep -Milliseconds 40 }
+function Solta($k) { [F]::keybd_event($k, 0, 2, 0); Start-Sleep -Milliseconds 40 }
+function TituloDaFrente { [Q]::Titulo([F]::GetForegroundWindow()) }
+Start-Process notepad; Start-Sleep 4; $nb = Janela "*notepad*"; [J]::SetWindowPos($nb, 0, 60, 90, 560, 380, 0x14) | Out-Null
+Start-Process explorer "C:\Windows"; Start-Sleep 5; $ex = (New-Object -ComObject Shell.Application).Windows() | Select-Object -Last 1
+if ($ex) { [J]::SetWindowPos([IntPtr]$ex.HWND, 0, 300, 160, 700, 420, 0x14) | Out-Null }
+$fm = New-Object System.Windows.Forms.Form; $fm.Text = "(3) Conversa de teste"; $fm.StartPosition = "Manual"; $fm.BackColor = "DarkOrange"
+$fm.Bounds = New-Object System.Drawing.Rectangle 520, 260, 360, 300; $fm.Show(); $fm.Activate(); 1..30 | ForEach-Object { [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 100 }
+$troca = [M]::FindWindow("CaisTroca", "Cais - troca")
+Mover $cx ($base - 35); Foto "x-numero"; [M]::mouse_event(0x800, 0, 0, 120, 0); Start-Sleep 1; "roda na dock: Cais aberto $(-not $p.HasExited)"; Mover 60 300
+$t1 = TituloDaFrente
+Segura 0x12; Tecla 0x09 30; Solta 0x12; Start-Sleep 1; $t2 = TituloDaFrente
+Segura 0x12; Tecla 0x09 30; Solta 0x12; 1..10 | ForEach-Object { [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 100 }; $t3 = TituloDaFrente
+"Alt+Tab rapido: '$t1' > '$t2' > '$t3'"
+if ($t1 -eq $t2 -or $t3 -ne $t1) { $falhas += "o Alt+Tab rapido nao trocou de janela" }
+Segura 0x12; Tecla 0x09 40; Start-Sleep 1; Foto "y-troca"; "troca visivel: $([M]::IsWindowVisible($troca)), na frente: $(NaFrente)"
+if (-not [M]::IsWindowVisible($troca)) { $falhas += "o Alt+Tab do Cais nao apareceu" }
+Tecla 0x27 40; Start-Sleep -Milliseconds 600; Foto "z-troca-andou"; Solta 0x12; Start-Sleep 1
+"depois de andar mais uma: '$(TituloDaFrente)', troca visivel: $([M]::IsWindowVisible($troca))"
+$t4 = TituloDaFrente; Segura 0x12; Tecla 0x09 40; Start-Sleep -Milliseconds 500; Tecla 0x1B 40; Solta 0x12; Start-Sleep 1
+"desistir com Esc: '$(TituloDaFrente)', troca visivel: $([M]::IsWindowVisible($troca))"
+if ((TituloDaFrente) -ne $t4 -or [M]::IsWindowVisible($troca)) { $falhas += "Esc nao desistiu do Alt+Tab" }
+[F]::ShowWindow($nb, 6) | Out-Null; Start-Sleep 1; Segura 0x12; Tecla 0x09 40; Start-Sleep 1; Foto "za-troca-minimizada"; Tecla 0x1B 40; Solta 0x12; Start-Sleep 1
+$q = Get-Process -Id $p.Id; "memoria depois do Alt+Tab: $([math]::Round($q.PrivateMemorySize64 / 1MB, 1)) MB"
+if ($ex) { $ex.Quit() }; $fm.Close(); $fm.Dispose(); [System.Windows.Forms.Application]::DoEvents()
+Get-Process | Where-Object { $_.ProcessName -like "*notepad*" } | Stop-Process -Force; Start-Sleep 2
 
 # jogo em tela cheia
 $f = New-Object System.Windows.Forms.Form
@@ -296,6 +324,9 @@ $f.FormBorderStyle = "None"; $f.StartPosition = "Manual"; $f.Bounds = $tela; $f.
 $f.Show(); $f.Activate(); 1..30 | ForEach-Object { [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 100 }
 "em tela cheia (na frente: $(NaFrente)): ilha $([M]::IsWindowVisible($ilha)), dock $([M]::IsWindowVisible($dock))"
 Foto "c-tela-cheia"
+Segura 0x12; Tecla 0x09 40; Start-Sleep 1; "Alt+Tab no jogo: troca do Cais $([M]::IsWindowVisible($troca)), na frente $(NaFrente)"
+if ([M]::IsWindowVisible($troca)) { $falhas += "o Alt+Tab do Cais apareceu em cima do jogo" }
+Tecla 0x1B 40; Solta 0x12; Start-Sleep 1; $f.Activate(); [System.Windows.Forms.Application]::DoEvents()
 $f.Close(); $f.Dispose(); [System.Windows.Forms.Application]::DoEvents(); Start-Sleep 3
 "depois da tela cheia: ilha $([M]::IsWindowVisible($ilha)), dock $([M]::IsWindowVisible($dock))"
 if (-not [M]::IsWindowVisible($ilha)) { $falhas += "a ilha nao voltou da tela cheia" }

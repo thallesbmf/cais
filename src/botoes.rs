@@ -380,7 +380,7 @@ fn a_vista() -> Vec<Vista> {
             GetWindowThreadProcessId(h, Some(&mut p));
             let nossa = p == std::process::id();
             let c = classe(h);
-            if nossa && matches!(c.as_str(), "CaisBotoes" | "CaisBorda" | "CaisVidro") {
+            if nossa && matches!(c.as_str(), "CaisBotoes" | "CaisBorda" | "CaisVidro" | "CaisMiniatura") {
                 return true.into();
             }
             let r = moldura(h);

@@ -145,6 +145,22 @@ pub fn cenas(c: &mut Cais) {
         d.quadro(&c.est, &c.tipos, &c.mon, 0.016);
     }
     d.cam.salvar("22_dock_numeros.bgra");
+    let v = |n: usize| -> Vec<(&str, f32, Option<Arc<crate::imagens::Icone>>)> {
+        let cores = [0x5865F2, 0x25D366, 0x2AABEE, 0xE2557A, 0xFFB020, 0x9B59B6, 0x2BB673];
+        let nomes = ["Conversas | #geral", "Projeto novo — Editor", "Página inicial", "Downloads", "Música da semana", "Calculadora", "Reunião de quinta, ata completa.docx"];
+        let props = [1.6, 1.78, 1.5, 1.4, 1.78, 0.62, 1.3];
+        (0..n).map(|i| (nomes[i % 7], props[i % 7], icone_falso(cores[i % 7]))).collect()
+    };
+    for (n, so_icones, nome) in [(4, false, "23_troca"), (11, false, "24_troca_cheia"), (7, true, "25_troca_icones")] {
+        c.troca.fingir(v(n), so_icones, &c.mon);
+        c.troca.quadro(c.est.acento, true, &c.tipos, &c.mon, 0.016);
+        c.troca.cam.salvar(&format!("{nome}.bgra"));
+    }
+    let t = Instant::now();
+    for _ in 0..100 {
+        c.troca.quadro(c.est.acento, true, &c.tipos, &c.mon, 0.0);
+    }
+    log!("troca: {:.3} ms por quadro", t.elapsed().as_secs_f64() * 10.0);
     for (busca, nome) in [("", "16_inicio"), ("mu", "17_busca"), ("12,5% * 80", "18_conta")] {
         c.inicio.fingir(&c.mon, busca);
         for _ in 0..200 {
