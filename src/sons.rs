@@ -79,7 +79,7 @@ pub fn vizinho(s: Option<Som>, passo: i32) -> Option<Som> {
     (i < n - 1).then_some(Som(i as u8))
 }
 
-pub const QUANTOS: usize = 8;
+pub const QUANTOS: usize = 9;
 
 /// O que faz barulho no Cais.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -96,6 +96,8 @@ pub enum Quando {
     Passar,
     Escolher,
     Faro,
+    /// O Claude terminou o que estava fazendo no PC.
+    Claude,
 }
 
 /// Na ordem de `Quando`: o nome no arquivo de ajustes, o que aparece na tela e o som de fábrica.
@@ -108,6 +110,7 @@ pub const QUANDO: [(Quando, &str, &str, Som); QUANTOS] = [
     (Quando::Passar, "passar", "Passar as janelas no Alt+Tab", Som(3)),
     (Quando::Escolher, "escolher", "Soltar o Alt+Tab", Som(6)),
     (Quando::Faro, "faro", "Conversar com o Faro", Som(0)),
+    (Quando::Claude, "claude", "O Claude terminou", Som(0)),
 ];
 
 impl Quando {
@@ -122,6 +125,7 @@ impl Quando {
             Quando::Escolher => 6,
             Quando::App => 7,
             Quando::Chave => 8,
+            Quando::Claude => 9,
         }
     }
 }
@@ -136,7 +140,7 @@ struct Pedido {
 
 impl Pedido {
     fn peso(&self) -> u8 {
-        if self.previa { 9 } else { self.q.peso() }
+        if self.previa { 10 } else { self.q.peso() }
     }
 }
 

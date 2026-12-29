@@ -173,6 +173,9 @@ pub struct Config {
     pub troca_jeito: Jeito,
     /// O Windows+Tab do Cais, com todas as janelas espalhadas na tela.
     pub visao: bool,
+    /// Enquanto o Claude trabalha neste PC: a luz em volta da tela, e o ícone dele na ilha.
+    pub claude_luz: bool,
+    pub claude_ilha: bool,
     /// As notificações saem da ilha, no lugar do aviso do Windows.
     pub notas: bool,
     /// Mostra o texto delas, e não só o app.
@@ -261,6 +264,8 @@ impl Default for Config {
             troca: true,
             troca_jeito: Jeito::Miniaturas,
             visao: true,
+            claude_luz: true,
+            claude_ilha: true,
             notas: true,
             notas_texto: true,
             notas_tempo: 6.0,
@@ -354,6 +359,8 @@ impl Config {
                 "troca" => c.troca = sim,
                 "troca_jeito" => c.troca_jeito = Jeito::ler(v),
                 "visao" => c.visao = sim,
+                "claude_luz" => c.claude_luz = sim,
+                "claude_ilha" => c.claude_ilha = sim,
                 // como era até a 0.10
                 "troca_icones" if sim => c.troca_jeito = Jeito::Icones,
                 "notas" => c.notas = sim,
@@ -450,6 +457,7 @@ impl Config {
         s += &format!("dock_volume = {}\ndock_avisos = {}\narquivos = {}\n", b(self.dock_volume), b(self.dock_avisos), b(self.arquivos));
         s += &format!("cursor_brincar = {}\ncursor_espera = {:.0}\n", b(self.cursor_brincar), self.cursor_espera);
         s += &format!("troca = {}\ntroca_jeito = {}\nvisao = {}\n", b(self.troca), self.troca_jeito.nome(), b(self.visao));
+        s += &format!("claude_luz = {}\nclaude_ilha = {}\n", b(self.claude_luz), b(self.claude_ilha));
         s += &format!("notas = {}\nnotas_texto = {}\nnotas_tempo = {:.0}\n", b(self.notas), b(self.notas_texto), self.notas_tempo);
         for (n, l) in NOMES.iter().zip(self.widgets) {
             s += &format!("widget_{n} = {}\n", l.texto());

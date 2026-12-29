@@ -341,7 +341,7 @@ $f1 = DoFaro "Faro"; Arrasta $f1.x $f1.y -260 -70; do { $antes = (DoFaro "Faro")
 if ([math]::Abs($f2.l - $f1.l + 260) -gt 4 -or [math]::Abs($f2.b - $f1.b) -gt 3) { $falhas += "o Faro nao foi para onde foi levado, ou nao caiu no chao" }
 Clique $f2.x $f2.y "d"; Foto "zw-faro-menu"; Clique 60 200
 Remove-Item $cofre -ErrorAction SilentlyContinue
-[M]::GetWindowRect($ilha, [ref]$r) | Out-Null; Clique ($cx + 40) $cy "d"; Clique ($cx + 236) ($r.t + 70); Clique ($cx + 190) ($r.t + 177); Clique 60 200
+[M]::GetWindowRect($ilha, [ref]$r) | Out-Null; Clique ($cx + 40) $cy "d"; Clique ($cx + 236) ($r.t + 70); Clique ($cx + 190) ($r.t + 285); Clique 60 200
 "Faro desligado: $((DoFaro 'Faro').h -eq 0)"; if ((DoFaro "Faro").h -ne 0) { $falhas += "o Faro nao saiu da tela ao desligar" }
 
 # bolinhas no lugar dos botoes das janelas
@@ -530,6 +530,13 @@ WinTab; Start-Sleep 1; foreach ($c in "conversa".ToUpper().ToCharArray()) { Tecl
 "procurou e escolheu: '$(TituloDaFrente)', na tela $(Visao)"; if ((TituloDaFrente) -notlike "*Conversa de teste*" -or (Visao)) { $falhas += "a busca do Windows+Tab nao trouxe a janela" }
 WinTab; Start-Sleep 1; WinTab; Start-Sleep 2; "abriu e fechou no atalho: na tela $(Visao)"; if (Visao) { $falhas += "o segundo Windows+Tab nao fechou" }
 Get-Content $dia -Encoding utf8 | Where-Object { $_ -match "vis.o geral" } | Select-Object -Last 8
+# a luz em volta da tela enquanto o Claude trabalha: ele deixa um recado ao lado do Cais
+function Luz { $h = [M]::FindWindow("CaisLuz", "Cais - luz"); $h -ne 0 -and [M]::IsWindowVisible($h) }
+$recado = "$(Split-Path (Resolve-Path $Exe))\claude.txt"; [IO.File]::WriteAllText($recado, "Instalando o Cais"); Start-Sleep 5; "luz do Claude: $(Luz)"; Foto "go-luz"
+if (-not (Luz)) { $falhas += "a luz do Claude nao acendeu" }
+$q = Get-Process -Id $p.Id; $a = $q.TotalProcessorTime.TotalMilliseconds; Start-Sleep 10; $q.Refresh(); $v = [math]::Round($q.TotalProcessorTime.TotalMilliseconds - $a); "com a luz acesa: $v ms de processador em 10 s"
+if ($v -gt 500) { $falhas += "a luz do Claude gasta processador: $v ms em 10 s" }
+[IO.File]::WriteAllText($recado, ""); Start-Sleep 4; "ele terminou: luz $(Luz)"; Foto "gp-luz-pronto"; if (Luz) { $falhas += "a luz do Claude nao apagou" }; Remove-Item $recado; Start-Sleep 5
 $q = Get-Process -Id $p.Id; "memoria depois do Alt+Tab: $([math]::Round($q.PrivateMemorySize64 / 1MB, 1)) MB"
 if ($ex) { $ex.Quit() }; $fm.Close(); $fm.Dispose(); [System.Windows.Forms.Application]::DoEvents()
 Get-Process | Where-Object { $_.ProcessName -like "*notepad*" } | Stop-Process -Force; Start-Sleep 2
@@ -555,7 +562,7 @@ if (-not [M]::IsWindowVisible($ilha)) { $falhas += "a ilha nao voltou da tela ch
 
 # cada coisa que faz barulho ja aconteceu ao menos uma vez
 "todos os sons: $((Sons | Group-Object | ForEach-Object { "$($_.Count)x $($_.Name)" }) -join ", ")"
-foreach ($q in "Abrir", "Janela", "Chave", "Botao", "App", "Passar", "Escolher", "Faro") { if (-not (Sons | Where-Object { $_ -like "*($q)" })) { $falhas += "nenhum som de $q" } }
+foreach ($q in "Abrir", "Janela", "Chave", "Botao", "App", "Passar", "Escolher", "Faro", "Claude") { if (-not (Sons | Where-Object { $_ -like "*($q)" })) { $falhas += "nenhum som de $q" } }
 
 # a tela de bloqueio
 SemAvisos

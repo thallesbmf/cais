@@ -21,6 +21,7 @@ Uma ilha no alto da tela e uma dock embaixo ou em um dos lados, para o Windows 1
 - **Notificações** saindo da própria ilha, com foto, texto e botão para copiar códigos. Um sininho guarda as que chegaram, com o *Não incomodar* do Windows junto.
 - **Widgets** na área de trabalho: bateria (notebook, fones, mouse, controles e até o iPhone), relógio, calendário e música.
 - **Faro**, um assistente com o Claude Haiku: responde perguntas, abre apps, acha arquivos, vê o que está enchendo o disco, muda o volume, marca lembretes e olha a tela quando você deixa. Fica na ilha ou, se você quiser, na tela, como um farolzinho. Usa a sua própria chave da API da Anthropic.
+- **Claude trabalhando**: enquanto o Claude mexe no seu PC, uma luz corre pela beirada da tela, e a ilha mostra o ícone do app dele e o que ele está fazendo. Quando termina, a luz volta para a ilha com um som de pronto.
 - **Tela de bloqueio** própria, desligada de fábrica: a maré cobre a tela e deixa um relógio de vidro em cima da água, que reflete o papel de parede. Para voltar, quem pede o PIN é o Windows.
 - **Número de mensagens** em cima dos ícones da dock (Discord, WhatsApp, Telegram...).
 - **Wi-Fi e Bluetooth** com listas próprias, e o aviso de volume na ilha.
@@ -39,6 +40,12 @@ Os ajustes e o diário ficam em `%LOCALAPPDATA%\Cais`. O app só usa a internet 
 As notificações são lidas do próprio Windows, e o que elas dizem não é gravado em lugar nenhum. Do teclado, ele só repara se a tecla Windows foi apertada sozinha, no Windows+E, no Windows+Tab, no Alt+Tab e nas teclas de volume; as outras não são guardadas nem olhadas.
 
 A tela de bloqueio do Cais é um enfeite por cima de um computador ainda ligado na sua conta, e por isso ela é desconfiada: se outra janela entrar na frente, se alguém apertar Ctrl+Alt+Del ou se o Cais for encerrado, o Windows se tranca na hora. O PIN é pedido e conferido pelo Windows, e o Cais recebe só o sim ou o não. Para sair do computador por muito tempo, o Windows+L continua sendo a tranca mais forte.
+
+## Quando o Claude trabalha no seu PC
+
+Para o Cais saber, basta o Claude escrever uma linha no arquivo `claude.txt`, na mesma pasta do `Cais.exe`: esse texto aparece na ilha, e a luz acende. O arquivo vazio quer dizer que ele terminou. Um recado sem novidade vale por 3 minutos, para a luz não ficar acesa à toa.
+
+Claude é uma marca da Anthropic, que não faz nem apoia o Cais. O ícone que aparece na ilha é o do app instalado no seu computador, o mesmo da barra de tarefas; ele não vai junto com o Cais.
 
 ## Como compilar
 

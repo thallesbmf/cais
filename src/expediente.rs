@@ -1,7 +1,11 @@
-//! Percebe quando o app do Claude está trabalhando neste PC. Só olha o que o Gerenciador de Tarefas
-//! também mostra dele: quanto leu, escreveu e ocupou do processador. O que ele lê ou escreve, não.
+//! Percebe quando o Claude está trabalhando neste PC, e o que ele está fazendo.
+//!
+//! Quem conta é o próprio Claude, em um recado de uma linha: o arquivo `claude.txt`, ao lado do Cais.
+//! Ele também dá sinal pelo app: daqui só se olha o que o Gerenciador de Tarefas mostra, quanto ele
+//! leu, escreveu e ocupou do processador. O que ele lê ou escreve, não.
 use core::ffi::c_void;
-use std::time::{Duration, Instant};
+use std::path::PathBuf;
+use std::time::{Duration, Instant, SystemTime};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Diagnostics::ToolHelp::*;
 use windows::Win32::System::Threading::*;
@@ -11,6 +15,26 @@ use crate::registro;
 #[link(name = "ntdll")]
 unsafe extern "system" {
     fn NtQueryInformationProcess(h: HANDLE, o_que: i32, dados: *mut c_void, tam: u32, volta: *mut u32) -> i32;
+}
+
+/// O Claude trabalhando: o que ele está fazendo e desde quando.
+pub struct Obra {
+    pub texto: String,
+    /// Terminou. A ilha ainda mostra por uns segundos.
+    pub fim: Option<Instant>,
+}
+
+/// Um recado esquecido não pode deixar a luz acesa para sempre.
+const VALE: Duration = Duration::from_secs(180);
+/// Com que chave chegam o nome e o ícone do app do Claude.
+pub const CHAVE: u32 = u32::MAX - 2;
+
+/// A primeira linha do recado, no tamanho que cabe na ilha. Vazia, não há recado.
+fn limpo(t: &str) -> Option<String> {
+    let l = t.trim_start_matches('\u{feff}').lines().next()?;
+    let l: String = l.chars().filter(|c| !c.is_control()).take(80).collect();
+    let l = l.trim();
+    (!l.is_empty()).then(|| l.to_string())
 }
 
 /// Que parte do app é este processo, pela linha de comando com que ele foi aberto.
@@ -122,11 +146,48 @@ fn com_nome(nome: &str) -> Vec<u32> {
 pub struct Expediente {
     processos: Vec<Processo>,
     revisto: Option<Instant>,
+    /// Onde fica o recado, de quando é o último que foi lido, e o que ele diz.
+    arquivo: PathBuf,
+    lido: Option<SystemTime>,
+    recado: Option<String>,
+    /// Até quando fingir que ele trabalha, para a pessoa ver como é.
+    previa: Option<Instant>,
 }
 
 impl Expediente {
     pub fn novo() -> Expediente {
-        Expediente { processos: vec![], revisto: None }
+        let arquivo = std::env::current_exe().unwrap_or_default().with_file_name("claude.txt");
+        Expediente { processos: vec![], revisto: None, arquivo, lido: None, recado: None, previa: None }
+    }
+
+    /// Mostra por uns segundos como fica.
+    pub fn mostrar(&mut self) {
+        self.previa = Some(Instant::now() + Duration::from_secs(7));
+    }
+
+    /// Uma vez por segundo: o que o Claude está fazendo neste PC, se estiver.
+    pub fn conferir(&mut self) -> Option<String> {
+        if self.previa.is_some_and(|t| t > Instant::now()) {
+            return Some("É assim que ele avisa".into());
+        }
+        self.previa = None;
+        let m = std::fs::metadata(&self.arquivo).ok()?;
+        let quando = m.modified().ok()?;
+        if quando.elapsed().unwrap_or_default() > VALE || m.len() > 4096 {
+            return None;
+        }
+        if self.lido != Some(quando) {
+            // pode ainda estar sendo escrito: aí fica o de antes, e na próxima vez dá certo
+            if let Ok(t) = std::fs::read_to_string(&self.arquivo) {
+                (self.lido, self.recado) = (Some(quando), limpo(&t));
+            }
+        }
+        self.recado.clone()
+    }
+
+    /// Um processo do app do Claude, para achar o ícone dele.
+    pub fn app() -> Option<u32> {
+        com_nome("claude.exe").into_iter().min()
     }
 
     /// Uma vez a cada dois segundos. Por enquanto só anota no diário detalhado, em números.
@@ -171,6 +232,14 @@ mod testes {
         assert_eq!(papel(&format!("{exe} --type=renderer --user-data-dir=\"C:\\x\"")), "renderer");
         assert_eq!(papel(&format!("{exe} --type=utility --utility-sub-type=network.mojom.NetworkService --lang=pt-BR")), "NetworkService");
         assert_eq!(papel(&format!("{exe} --type=utility --utility-sub-type=node.mojom.NodeService")), "NodeService");
+    }
+
+    #[test]
+    fn recado_de_uma_linha() {
+        assert_eq!(limpo("\u{feff}Instalando o Cais 0.15.0\r\noutra linha"), Some("Instalando o Cais 0.15.0".into()));
+        assert_eq!(limpo("  \t \nnada"), None);
+        assert_eq!(limpo(""), None);
+        assert_eq!(limpo(&"a".repeat(300)).unwrap().len(), 80);
     }
 
     #[test]

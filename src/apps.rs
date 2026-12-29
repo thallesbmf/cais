@@ -86,7 +86,7 @@ fn id_do_processo(p: HANDLE) -> Option<String> {
     (r == ERROR_SUCCESS && n > 1).then(|| String::from_utf16_lossy(&b[..n as usize - 1]))
 }
 
-fn processo(pid: u32) -> Quem {
+pub fn processo(pid: u32) -> Quem {
     let mut q = Quem::default();
     unsafe {
         let Ok(p) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return q };

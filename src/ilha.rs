@@ -13,6 +13,7 @@ use self::redes::Redes;
 use crate::anim::*;
 use crate::audio::Saida;
 use crate::config::{CorCursor, Esconder, Jeito, Lado, Titulo};
+use crate::expediente::Obra;
 use crate::grafico::*;
 use crate::icones::Ico;
 use crate::janela::{self, Camada, Monitor};
@@ -32,8 +33,11 @@ const VAO: f32 = 6.0;
 const CINZA: f32 = 0.56;
 const VERMELHO: u32 = 0xFF453A;
 const MARGEM: f32 = 44.0;
+/// O que o Claude está fazendo cabe até aqui, e o meio do ícone dele fica neste ponto.
+const LARG_OBRA: f32 = 230.0;
+const MEIO_CLAUDE: f32 = 18.0;
 /// Chaves de ligar e desligar nos ajustes.
-const CHAVES: usize = 40;
+const CHAVES: usize = 42;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Painel {
@@ -109,6 +113,8 @@ pub enum Ajuste {
     Troca,
     TrocaJeito(Jeito),
     Visao,
+    ClaudeLuz,
+    ClaudeIlha,
     Notas,
     NotasTexto,
     NotasTempo,
@@ -195,11 +201,14 @@ pub enum A {
     IaChaveCriar,
     IaChaveApagar,
     Ajuste(Ajuste),
+    /// Abre o app do Claude.
+    Claude,
     Sair,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Item {
+    Claude,
     Controle,
     Rede,
     Volume,
@@ -211,9 +220,9 @@ enum Item {
     Bandeja,
 }
 
-const ITENS: usize = 9;
+const ITENS: usize = 10;
 const ORDEM: [Item; ITENS] =
-    [Item::Controle, Item::Rede, Item::Volume, Item::Relogio, Item::Ia, Item::Sino, Item::Bateria, Item::Musica, Item::Bandeja];
+    [Item::Claude, Item::Controle, Item::Rede, Item::Volume, Item::Relogio, Item::Ia, Item::Sino, Item::Bateria, Item::Musica, Item::Bandeja];
 /// Cabem as nove abas, uma ao lado da outra.
 const LARG_AJUSTES: f32 = 580.0;
 /// Altura de cada linha na lista de sons.
@@ -249,6 +258,8 @@ pub struct Ilha {
     mes: (i32, u32),
     confirma: Option<(A, Instant)>,
     titulo_ate: Option<Instant>,
+    /// O Claude começou ou terminou: até quando a ilha aparece mesmo com uma janela em cima.
+    espia_ate: Option<Instant>,
     /// 1 = encostada no alto da tela.
     grude: Suave,
     topo: f32,
@@ -278,6 +289,11 @@ pub struct Ilha {
 
 fn mola_forma(v: f32) -> Mola {
     Mola::nova(v, 420.0, 30.0)
+}
+
+/// O que o Claude está fazendo, ou que ele terminou.
+fn texto_da_obra(o: &Obra) -> &str {
+    if o.fim.is_some() { "Pronto" } else { &o.texto }
 }
 
 fn porcento(v: f32) -> String {
@@ -328,6 +344,7 @@ impl Ilha {
             mes: (t.wYear as i32, t.wMonth as u32),
             confirma: None,
             titulo_ate: None,
+            espia_ate: None,
             grude: Suave::nova(0.0, 14.0),
             topo: VAO,
             barras: [0.16; 4],
@@ -355,6 +372,10 @@ impl Ilha {
 
     fn larg_item(&self, i: Item, est: &Estado, tipos: &Tipos) -> f32 {
         match i {
+            Item::Claude => match &est.claude {
+                Some(o) if est.cfg.claude_ilha => 34.0 + tipos.linha(texto_da_obra(o), LETRA, MEDIO, LARG_OBRA).larg + 10.0,
+                _ => 0.0,
+            },
             Item::Controle | Item::Rede | Item::Volume => 30.0,
             Item::Relogio => {
                 let h = tipos.larg(&est.hora, LETRA, FORTE);
@@ -422,11 +443,34 @@ impl Ilha {
                     Aba::Sons if est.cfg.sons => 264.0 + LINHA_SOM * sons::QUANTOS as f32,
                     Aba::Sons => 210.0,
                     Aba::Bloqueio => 622.0,
-                    Aba::Ia if est.cfg.faro => 561.0,
-                    Aba::Ia => 437.0,
+                    Aba::Ia if est.cfg.faro => 669.0,
+                    Aba::Ia => 545.0,
                 },
             ),
         }
+    }
+
+    /// O Claude começou, mudou de assunto ou terminou: a ilha sai de baixo das janelas para contar.
+    pub fn contar_do_claude(&mut self, est: &Estado) {
+        if est.cfg.claude_ilha {
+            self.espia_ate = Some(Instant::now() + Duration::from_millis(4500));
+        }
+        self.sujo = true;
+    }
+
+    /// Quantos pixels tem um ponto da ilha.
+    pub fn escala(&self) -> f32 {
+        self.e
+    }
+
+    /// O ponto da tela em que está o ícone do Claude, com a pílula inteira à vista.
+    pub fn meio_do_claude(&self, mon: &Monitor) -> Option<(i32, i32)> {
+        let livre = self.painel.is_none() && [self.linha.v, self.aberto.v, self.aviso.v, self.mural.aberta.v].iter().all(|v| *v < 0.02);
+        if !livre || !self.cam.visivel() || self.larguras[0].v < 30.0 {
+            return None;
+        }
+        let x = -self.larguras.iter().map(|m| m.v.max(0.0)).sum::<f32>() / 2.0 + MEIO_CLAUDE;
+        Some((mon.cx() + (x * self.e).round() as i32, mon.livre.top + ((self.topo + ALT / 2.0) * self.e).round() as i32))
     }
 
     /// O pedaço da tela que a pílula ocupa quando está aberta.
@@ -577,6 +621,8 @@ impl Ilha {
             c.mare_foto,
             c.sons,
             c.visao,
+            c.claude_luz,
+            c.claude_ilha,
         ]
     }
 
@@ -589,6 +635,7 @@ impl Ilha {
                 || self.confirma.is_some()
                 || (self.painel == Some(Painel::Musica) && est.midia.tocando)
                 || self.titulo_ate.is_some()
+                || self.espia_ate.is_some()
                 || self.redes.esperando()
                 || self.quer_teclado()
                 || (self.painel == Some(Painel::Assistente) && self.ia.viva())
@@ -598,7 +645,7 @@ impl Ilha {
     /// Chamada umas 20 vezes por segundo, só enquanto há motivo (música, painel aberto).
     pub fn batida(&mut self, est: &Estado, serv: &Servicos) {
         let agora = Instant::now();
-        for t in [&mut self.aviso_ate, &mut self.titulo_ate] {
+        for t in [&mut self.aviso_ate, &mut self.titulo_ate, &mut self.espia_ate] {
             if t.is_some_and(|t| t <= agora) {
                 *t = None;
                 self.sujo = true;
@@ -993,6 +1040,14 @@ impl Ilha {
                     Ajuste::DockAvisos => est.cfg.dock_avisos ^= true,
                     Ajuste::Troca => est.cfg.troca ^= true,
                     Ajuste::Visao => est.cfg.visao ^= true,
+                    Ajuste::ClaudeLuz => {
+                        est.cfg.claude_luz ^= true;
+                        est.ver_claude |= est.cfg.claude_luz;
+                    }
+                    Ajuste::ClaudeIlha => {
+                        est.cfg.claude_ilha ^= true;
+                        est.ver_claude |= est.cfg.claude_ilha;
+                    }
                     Ajuste::TrocaJeito(j) => est.cfg.troca_jeito = j,
                     Ajuste::Notas => est.cfg.notas ^= true,
                     Ajuste::NotasTexto => est.cfg.notas_texto ^= true,
@@ -1042,6 +1097,7 @@ impl Ilha {
                 est.dock_mudou = true;
                 est.cfg.salvar();
             }
+            A::Claude => est.abre_claude = true,
             A::Sair => return true,
             A::Volume | A::Brilho | A::Tempo | A::Programa(_) | A::VolumeDe(_) => {}
         }
@@ -1081,7 +1137,7 @@ impl Ilha {
         let topo = self.topo;
         self.primeira = false;
         let quer_linha =
-            self.coberta && est.cfg.recolher && self.mouse.is_none() && self.painel.is_none() && self.aviso_ate.is_none() && !self.mural.na_tela();
+            self.coberta && est.cfg.recolher && self.mouse.is_none() && self.painel.is_none() && self.aviso_ate.is_none() && self.espia_ate.is_none() && !self.mural.na_tela();
         self.linha.ir(if quer_linha { 1.0 } else { 0.0 });
         self.aviso.ir(if self.aviso_ate.is_some() { 1.0 } else { 0.0 });
         self.ia.medir(tipos);
@@ -1261,6 +1317,22 @@ impl Ilha {
             let r = Ret::novo(x, 0.0, w, self.topo + ALT);
             let cx = x + w / 2.0;
             match it {
+                Item::Claude => {
+                    ui.zona(r, A::Claude);
+                    let (ix, l) = (x + MEIO_CLAUDE, 18.0);
+                    match &est.claude_icone {
+                        Some(i) => ui.imagem(i.para(l * ui.e), Ret::novo(ix - l / 2.0, cy - l / 2.0, l, l), 0.0),
+                        None => ui.icone(Ico::Janela, ix, cy, 15.0, branco(0.92)),
+                    }
+                    if let Some(o) = &est.claude {
+                        if o.fim.is_some() {
+                            ui.circulo(ix + 7.5, cy + 6.5, 6.6, cor(0x000000, 1.0));
+                            ui.circulo(ix + 7.5, cy + 6.5, 5.4, cor(0x30D158, 1.0));
+                            ui.icone(Ico::Certo, ix + 7.5, cy + 6.5, 8.5, cor(0x06260F, 1.0));
+                        }
+                        ui.texto(texto_da_obra(o), x + 36.0, cy, LETRA, MEDIO, branco(0.95), LARG_OBRA);
+                    }
+                }
                 Item::Controle => {
                     ui.zona(r, A::Abrir(Painel::Controle));
                     ui.icone(Ico::Controle, cx, cy, 17.0, branco(0.92));
@@ -1570,12 +1642,16 @@ impl Ilha {
         self.escolha(ui, 54.0, &[(Aba::Ilha, "Ilha"), (Aba::Dock, "Dock"), (Aba::Janelas, "Janelas"), (Aba::Mouse, "Mouse"), (Aba::Notas, "Avisos"), (Aba::Widgets, "Widgets"), (Aba::Sons, "Sons"), (Aba::Bloqueio, "Bloqueio"), (Aba::Ia, "IA")].map(|(a, n)| (Ajuste::Aba(a), n, self.aba == a)));
         let linhas: &[(usize, Ajuste, &str, &str)] = match self.aba {
             Aba::Ia if c.faro => &[
+                (40, Ajuste::ClaudeLuz, "Luz quando o Claude trabalha", "Corre pela beirada da tela enquanto ele mexe neste PC"),
+                (41, Ajuste::ClaudeIlha, "Claude na ilha", "O ícone do app, e o que ele está fazendo"),
                 (30, Ajuste::Ia, "Assistente", "Ctrl+Shift+Espaço abre de qualquer lugar"),
                 (31, Ajuste::Faro, "Faro na tela", "Clique nele para conversar; arraste para onde quiser"),
                 (32, Ajuste::FaroGracas, "Fazer graça de vez em quando", ""),
                 (33, Ajuste::FaroAbaixa, "Só espiar quando uma janela cobre ele", ""),
             ],
             Aba::Ia => &[
+                (40, Ajuste::ClaudeLuz, "Luz quando o Claude trabalha", "Corre pela beirada da tela enquanto ele mexe neste PC"),
+                (41, Ajuste::ClaudeIlha, "Claude na ilha", "O ícone do app, e o que ele está fazendo"),
                 (30, Ajuste::Ia, "Assistente", "Ctrl+Shift+Espaço abre de qualquer lugar"),
                 (31, Ajuste::Faro, "Faro na tela", "Um farolzinho que conversa e ajuda"),
             ],
