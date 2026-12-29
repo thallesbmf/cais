@@ -474,8 +474,8 @@ impl Janela {
             let (w, h) = (l.right - l.left, l.bottom - l.top);
             unsafe {
                 let _ = SetWindowPos(self.caixa, None, l.left, l.top, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
-                let _ = self.lista.SetRect(None, RECT { left: -2, top: -2, right: w + 2, bottom: h + 2 });
             }
+            encaixar(self.caixa, &self.lista);
         }
     }
 
@@ -954,7 +954,7 @@ fn buscar(onde: &IShellItem, o_que: &str) -> Result<IShellItem> {
 }
 
 fn fazer(d: Depois) {
-    let Some((h, lista, atual, aqui)) = com(|j| (j.h, j.lista.clone(), j.atual.clone(), j.chave.clone())) else { return };
+    let Some((h, caixa, lista, atual, aqui)) = com(|j| (j.h, j.caixa, j.lista.clone(), j.atual.clone(), j.chave.clone())) else { return };
     let pasta = atual.as_ref().map(|i| nome_de(i, SIGDN_FILESYSPATH)).filter(|p| !p.is_empty());
     let vista = || unsafe { lista.GetCurrentView::<IFolderView2>() }.ok();
     unsafe {
@@ -976,6 +976,7 @@ fn fazer(d: Depois) {
                     let _ = v.SetViewModeAndIconSize(m.do_windows(), if m == Modo::Icones { t } else { 16 });
                 }
                 escurecer_lista(h);
+                encaixar(caixa, &lista);
             }
             Depois::Buscar(s) => {
                 let s = s.trim().to_string();
@@ -1132,6 +1133,42 @@ fn escurecer_lista(h: HWND) {
     }
     unsafe {
         let _ = EnumChildWindows(Some(h), Some(cada), LPARAM(0));
+    }
+}
+
+/// A lista do Windows vem com uma moldura clara: ela sai, e o miolo cobre a caixa inteira.
+fn encaixar(caixa: HWND, lista: &IExplorerBrowser) {
+    let filha = |de: HWND, c: PCWSTR| unsafe { FindWindowExW(Some(de), None, c, None) }.ok();
+    unsafe {
+        let mut c = RECT::default();
+        let _ = GetClientRect(caixa, &mut c);
+        let _ = lista.SetRect(None, c);
+        let Some(fora) = filha(caixa, w!("ExplorerBrowserControl")) else { return };
+        let Some(vista) = filha(fora, w!("SHELLDLL_DefView")) else { return };
+        let Some(miolo) = filha(vista, w!("DirectUIHWND")) else { return };
+        for h in [fora, vista, miolo] {
+            let (e, x) = (GetWindowLongPtrW(h, GWL_STYLE), GetWindowLongPtrW(h, GWL_EXSTYLE));
+            let (e2, x2) = (e & !(WS_BORDER.0 as isize), x & !((WS_EX_CLIENTEDGE | WS_EX_STATICEDGE).0 as isize));
+            if (e, x) != (e2, x2) {
+                SetWindowLongPtrW(h, GWL_STYLE, e2);
+                SetWindowLongPtrW(h, GWL_EXSTYLE, x2);
+                let _ = SetWindowPos(h, None, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+            }
+        }
+        // o que ainda sobrar de folga em algum lado vai para fora da caixa
+        let mut r = c;
+        for _ in 0..3 {
+            let mut m = RECT::default();
+            let _ = GetClientRect(miolo, &mut m);
+            let mut p = [POINT { x: m.left, y: m.top }, POINT { x: m.right, y: m.bottom }];
+            MapWindowPoints(Some(miolo), Some(caixa), &mut p);
+            let falta = [c.left - p[0].x, c.top - p[0].y, c.right - p[1].x, c.bottom - p[1].y];
+            if falta.iter().all(|f| *f == 0) || falta.iter().any(|f| f.abs() > 40) {
+                break;
+            }
+            r = RECT { left: r.left + falta[0], top: r.top + falta[1], right: r.right + falta[2], bottom: r.bottom + falta[3] };
+            let _ = lista.SetRect(None, r);
+        }
     }
 }
 

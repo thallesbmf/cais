@@ -253,9 +253,13 @@ public static class Q {
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
   [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+  [StructLayout(LayoutKind.Sequential)] struct T { public int l, t, r, b; }
+  [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out T r);
+  [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr h, out T r);
+  [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int n);
   public static string Titulo(IntPtr h) { var s = new StringBuilder(200); GetWindowText(h, s, 200); return s.ToString(); }
   public static string Filhas(IntPtr p) {
-    var v = new List<string>(); EnumChildWindows(p, (h, l) => { var s = new StringBuilder(100); GetClassName(h, s, 100); if (IsWindowVisible(h)) v.Add(s.ToString()); return true; }, IntPtr.Zero); return string.Join(" > ", v);
+    var v = new List<string>(); EnumChildWindows(p, (h, l) => { var s = new StringBuilder(100); GetClassName(h, s, 100); T r, c; GetWindowRect(h, out r); GetClientRect(h, out c); if (IsWindowVisible(h)) v.Add(s + " " + r.l + "," + r.t + "-" + r.r + "," + r.b + " miolo " + c.r + "x" + c.b + " estilo " + GetWindowLong(h, -16).ToString("X") + "/" + GetWindowLong(h, -20).ToString("X")); return true; }, IntPtr.Zero); return string.Join(" > ", v);
   }
 }
 "@
