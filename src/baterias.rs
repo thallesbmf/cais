@@ -401,8 +401,31 @@ struct Vigia {
     /// A última resposta do mouse, e quando perguntar de novo.
     mouse: Option<Carga>,
     mouse_em: Instant,
+    subidas: Subidas,
     /// Os aparelhos já foram anotados no diário detalhado.
     anotou: bool,
+}
+
+/// Quem não conta se está carregando se entrega pela carga subindo.
+#[derive(Default)]
+struct Subidas(Vec<(String, f32, Option<Instant>)>);
+
+impl Subidas {
+    /// Sem subir por esse tempo, já saiu da tomada.
+    const DURA: Duration = Duration::from_secs(12 * 60);
+
+    fn ver(&mut self, c: &mut Carga, agora: Instant) {
+        let Some(x) = self.0.iter_mut().find(|x| x.0 == c.nome) else {
+            return self.0.push((c.nome.clone(), c.nivel, None));
+        };
+        if c.nivel > x.1 + 0.004 {
+            x.2 = Some(agora);
+        } else if c.nivel < x.1 - 0.004 {
+            x.2 = None;
+        }
+        x.1 = c.nivel;
+        c.carregando |= x.2.is_some_and(|t| agora.duration_since(t) < Self::DURA);
+    }
 }
 
 /// Fica a leitura mais nova de cada celular; o resto é tudo de agora.
@@ -424,7 +447,9 @@ impl Vigia {
             self.mouse = None;
             return None;
         };
-        if Instant::now() >= self.mouse_em && !tela_cheia() {
+        // parado, na base, dá para perguntar mais: é quando ele começa e termina de carregar
+        let parado = sem_mexer() > Duration::from_secs(40) && Instant::now() + VOLTA * 4 >= self.mouse_em;
+        if (Instant::now() >= self.mouse_em || parado) && !tela_cheia() {
             for _ in 0..12 {
                 if sem_mexer() > Duration::from_millis(600) {
                     break;
@@ -500,7 +525,13 @@ impl Vigia {
             v.retain(|y| !y.celular());
             c.push(x);
         }
-        juntar(v, c)
+        let mut v = juntar(v, c);
+        let agora = Instant::now();
+        // o notebook, o mouse e os controles contam eles mesmos
+        for c in v.iter_mut().filter(|c| matches!(c.de, De::Bluetooth(t) if !matches!(t, Tipo::Mouse | Tipo::Joystick))) {
+            self.subidas.ver(c, agora);
+        }
+        v
     }
 }
 
@@ -514,7 +545,7 @@ pub fn iniciar(avisa: Avisa) -> Sender<()> {
             unsafe {
                 let _ = windows::Win32::System::WinRT::RoInitialize(windows::Win32::System::WinRT::RO_INIT_MULTITHREADED);
             }
-            let mut w = Vigia { celular: None, perguntar_em: Instant::now(), mouse: None, mouse_em: Instant::now(), anotou: false };
+            let mut w = Vigia { celular: None, perguntar_em: Instant::now(), mouse: None, mouse_em: Instant::now(), subidas: Subidas::default(), anotou: false };
             loop {
                 avisa.mandar(Nova::Baterias(w.olhar()));
                 if rx.recv_timeout(VOLTA) == Err(RecvTimeoutError::Disconnected) {
@@ -571,6 +602,19 @@ mod testes {
         let a = |e: &str| bluetooth::Aparelho { grupo: GUID::from_u128(7), endereco: e.into(), ..Default::default() };
         assert!(n.e_de(&a("41420A0B0C0D")));
         assert!(!n.e_de(&a("41420A0B0C0E")) && !n.e_de(&a("")));
+    }
+
+    #[test]
+    fn carregando_pela_subida() {
+        let (mut s, t) = (Subidas::default(), Instant::now());
+        let mut ve = |nivel: f32, min: u64| {
+            let mut c = Carga { nome: "iPhone".into(), de: De::Bluetooth(Tipo::Celular), nivel, carregando: false, lida: None };
+            s.ver(&mut c, t + Duration::from_secs(min * 60));
+            c.carregando
+        };
+        assert_eq!([ve(0.80, 0), ve(0.80, 1), ve(0.81, 2), ve(0.81, 5), ve(0.82, 8)], [false, false, true, true, true]);
+        // parou de subir, e depois caiu
+        assert_eq!([ve(0.82, 19), ve(0.82, 21), ve(0.83, 22), ve(0.82, 23), ve(0.82, 24)], [true, false, true, false, false]);
     }
 
     #[test]
