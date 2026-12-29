@@ -17,6 +17,8 @@ fn do_windows(h: HWND) -> bool {
     matches!(
         classe(h).as_str(),
         "#32769" | "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "Windows.UI.Core.CoreWindow" | "SHELLDLL_DefView"
+            // o Alt+Tab e a Visão de Tarefas
+            | "XamlExplorerHostIslandWindow" | "MultitaskingViewFrame" | "ForegroundStaging"
     )
 }
 

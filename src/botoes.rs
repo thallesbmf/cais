@@ -501,9 +501,16 @@ impl Botoes {
 
     /// Confere quais janelas estão na tela, onde estão e o que cobre cada uma.
     pub fn conferir(&mut self, cfg: &Config, serv: &Servicos) {
-        let vistas = a_vista();
+        let mut vistas = a_vista();
         let agora = Instant::now();
         let frente = unsafe { GetForegroundWindow() };
+        // a Visão de Tarefas e a troca de área de trabalho cobrem tudo, mas ficam fora da lista
+        if !frente.is_invalid() && vistas.iter().all(|v| v.h != frente) && !matches!(classe(frente).as_str(), "Progman" | "WorkerW") {
+            let r = moldura(frente);
+            if do_tamanho_da_tela(frente, &r) && unsafe { !IsIconic(frente).as_bool() } {
+                vistas.insert(0, Vista { h: frente, r, alvo: false });
+            }
+        }
         let trocou = frente != self.frente;
         let arrasto = self.arrasto.or(self.puxada.map(|p| p.dona));
         self.fichas.retain(|k, _| unsafe { IsWindow(Some(HWND(*k as *mut _))) }.as_bool());
