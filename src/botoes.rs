@@ -765,6 +765,10 @@ impl Botoes {
             if b != B::Minimizar {
                 let _ = SetForegroundWindow(u.dona);
             }
+            if b == B::Fechar {
+                // as outras duas mudam a janela, e é ela que faz o barulho
+                crate::sons::tocar(crate::sons::Quando::Botao);
+            }
             let _ = PostMessageW(Some(u.dona), WM_SYSCOMMAND, WPARAM(c as usize), LPARAM(0));
         }
         if b != B::Fechar {

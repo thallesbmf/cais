@@ -129,6 +129,9 @@ pub fn cenas(c: &mut Cais) {
     assentar(ilha, est, "21_ajustes_mouse", 400);
     ilha.aba = crate::ilha::Aba::Bloqueio;
     assentar(ilha, est, "54_ajustes_bloqueio", 400);
+    ilha.aba = crate::ilha::Aba::Sons;
+    est.cfg.som[3] = None;
+    assentar(ilha, est, "58_ajustes_sons", 400);
     ilha.aba = crate::ilha::Aba::Notas;
     assentar(ilha, est, "26_ajustes_avisos", 400);
     ilha.aba = crate::ilha::Aba::Widgets;

@@ -18,6 +18,7 @@ use crate::icones::Ico;
 use crate::janela::{self, Camada, Monitor};
 use crate::midia;
 use crate::sistema;
+use crate::sons::{self, Quando};
 use crate::texto::*;
 use crate::trabalho::{Tarefa, TipoRede};
 use crate::ui::*;
@@ -32,7 +33,7 @@ const CINZA: f32 = 0.56;
 const VERMELHO: u32 = 0xFF453A;
 const MARGEM: f32 = 44.0;
 /// Chaves de ligar e desligar nos ajustes.
-const CHAVES: usize = 38;
+const CHAVES: usize = 39;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Painel {
@@ -57,6 +58,7 @@ pub enum Aba {
     Mouse,
     Notas,
     Widgets,
+    Sons,
     Bloqueio,
     Ia,
 }
@@ -123,6 +125,18 @@ pub enum Ajuste {
     MareVao,
     MareOndas,
     MareVer,
+    Sons,
+    SonsVolume,
+    /// Troca o som pelo vizinho na lista; com 0, só toca.
+    Som(Quando, i32),
+}
+
+impl Ajuste {
+    /// Uma opção entre outras, ou um botão. O resto liga e desliga.
+    fn opcao(self) -> bool {
+        use Ajuste::*;
+        matches!(self, Aba(_) | Titulo(_) | DockLado(_) | DockModo(_) | BotoesOrdem(_) | BotoesCinza(_) | CursorCor(_) | TrocaJeito(_) | BateriaMedio(_) | MareEspera(_) | MareVer)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -199,8 +213,10 @@ enum Item {
 const ITENS: usize = 9;
 const ORDEM: [Item; ITENS] =
     [Item::Controle, Item::Rede, Item::Volume, Item::Relogio, Item::Ia, Item::Sino, Item::Bateria, Item::Musica, Item::Bandeja];
-/// Cabem as oito abas, uma ao lado da outra.
-const LARG_AJUSTES: f32 = 520.0;
+/// Cabem as nove abas, uma ao lado da outra.
+const LARG_AJUSTES: f32 = 580.0;
+/// Altura de cada linha na lista de sons.
+const LINHA_SOM: f32 = 36.0;
 /// Ícones por linha no painel da bandeja.
 const COLUNAS: usize = 6;
 /// Segundos que o ponteiro pode esperar antes de começar a brincar.
@@ -402,6 +418,8 @@ impl Ilha {
                     Aba::Mouse => 588.0,
                     Aba::Notas => 384.0,
                     Aba::Widgets => 502.0,
+                    Aba::Sons if est.cfg.sons => 264.0 + LINHA_SOM * sons::QUANTOS as f32,
+                    Aba::Sons => 210.0,
                     Aba::Bloqueio => 622.0,
                     Aba::Ia if est.cfg.faro => 561.0,
                     Aba::Ia => 437.0,
@@ -556,6 +574,7 @@ impl Ilha {
             c.mare_pin,
             c.mare_musica,
             c.mare_foto,
+            c.sons,
         ]
     }
 
@@ -709,10 +728,16 @@ impl Ilha {
             if matches!(z.acao, A::Ajuste(_)) {
                 est.cfg.salvar();
             }
+            if z.acao == A::Ajuste(Ajuste::SonsVolume) {
+                sons::ouvir(Quando::Botao);
+            }
             return false;
         }
         match self.zona_em(p) {
-            Some(q) if q.acao == z.acao => self.agir(z.acao, est, serv),
+            Some(q) if q.acao == z.acao => {
+                som_da(z.acao).into_iter().for_each(sons::tocar);
+                self.agir(z.acao, est, serv)
+            }
             _ => false,
         }
     }
@@ -812,6 +837,7 @@ impl Ilha {
             A::Ajuste(Ajuste::MareTraco) => est.cfg.mare_traco = ((0.6 + v * 0.9) * 20.0).round() / 20.0,
             A::Ajuste(Ajuste::MareVao) => est.cfg.mare_vao = (10.0 + v * 110.0).round(),
             A::Ajuste(Ajuste::MareOndas) => est.cfg.mare_ondas = (v * 1.8 * 20.0).round() / 20.0,
+            A::Ajuste(Ajuste::SonsVolume) => est.cfg.sons_volume = (v * 20.0).round() / 20.0,
             _ => {}
         }
         est.dock_mudou |= matches!(z.acao, A::Ajuste(Ajuste::DockTam | Ajuste::DockZoom | Ajuste::BotoesTam | Ajuste::CursorTam | Ajuste::CursorBalanco | Ajuste::CursorEspera | Ajuste::WidgetsTam | Ajuste::FaroTam));
@@ -990,6 +1016,13 @@ impl Ilha {
                     Ajuste::MareVer => {
                         est.pede_mare = Some(false);
                         return false;
+                    }
+                    Ajuste::Sons => est.cfg.sons ^= true,
+                    Ajuste::SonsVolume => {}
+                    Ajuste::Som(q, passo) => {
+                        let s = &mut est.cfg.som[q as usize];
+                        *s = sons::vizinho(*s, passo);
+                        sons::ouvir(q);
                     }
                     Ajuste::Data => est.cfg.data ^= true,
                     Ajuste::Segundos => est.cfg.segundos ^= true,
@@ -1531,7 +1564,7 @@ impl Ilha {
         let (w, c) = (self.pw.alvo, &est.cfg);
         ui.texto("Ajustes", 22.0, 32.0, 18.0, FORTE, branco(1.0), 200.0);
         ui.texto_dir(concat!("Cais ", env!("CARGO_PKG_VERSION")), w - 22.0, 33.0, 12.0, NORMAL, branco(0.38), 160.0);
-        self.escolha(ui, 54.0, &[(Aba::Ilha, "Ilha"), (Aba::Dock, "Dock"), (Aba::Janelas, "Janelas"), (Aba::Mouse, "Mouse"), (Aba::Notas, "Avisos"), (Aba::Widgets, "Widgets"), (Aba::Bloqueio, "Bloqueio"), (Aba::Ia, "IA")].map(|(a, n)| (Ajuste::Aba(a), n, self.aba == a)));
+        self.escolha(ui, 54.0, &[(Aba::Ilha, "Ilha"), (Aba::Dock, "Dock"), (Aba::Janelas, "Janelas"), (Aba::Mouse, "Mouse"), (Aba::Notas, "Avisos"), (Aba::Widgets, "Widgets"), (Aba::Sons, "Sons"), (Aba::Bloqueio, "Bloqueio"), (Aba::Ia, "IA")].map(|(a, n)| (Ajuste::Aba(a), n, self.aba == a)));
         let linhas: &[(usize, Ajuste, &str, &str)] = match self.aba {
             Aba::Ia if c.faro => &[
                 (30, Ajuste::Ia, "Assistente", "Ctrl+Shift+Espaço abre de qualquer lugar"),
@@ -1554,6 +1587,7 @@ impl Ilha {
                     if est.foto_recusada { "O Windows não deixou trocar a imagem dele" } else { "O seu papel de parede com a água, no Windows+L e ao ligar o PC" },
                 ),
             ],
+            Aba::Sons => &[(38, Ajuste::Sons, "Sons do Cais", "Em jogo ou vídeo de tela cheia eles ficam quietos")],
             Aba::Widgets => &[
                 (25, Ajuste::Widget(Qual::Bateria), "Bateria", "Notebook, fones, mouse, controle, iPhone..."),
                 (26, Ajuste::Widget(Qual::Relogio), "Relógio", ""),
@@ -1649,6 +1683,13 @@ impl Ilha {
             };
             ui.texto(&t, 22.0, y + 110.0, 12.0, NORMAL, branco(0.48), w - 44.0);
             ui.texto("Arraste cada um para onde quiser; um encaixa no outro", 22.0, y + 128.0, 12.0, NORMAL, branco(0.48), w - 44.0);
+        } else if self.aba == Aba::Sons {
+            if c.sons {
+                self.deslizante(ui, y, "Volume", c.sons_volume, &porcento(c.sons_volume), Ajuste::SonsVolume);
+                for (i, (q, _, nome, _)) in sons::QUANDO.iter().enumerate() {
+                    self.linha_som(ui, y + 30.0 + LINHA_SOM * (i as f32 + 0.5), *q, nome, c.som[i]);
+                }
+            }
         } else if self.aba == Aba::Bloqueio {
             ui.texto("Bloquear sozinha, com o PC parado", 22.0, y, 13.5, MEDIO, branco(0.96), 300.0);
             let o = [(0, "Nunca"), (5, "5 min"), (10, "10 min"), (20, "20 min"), (60, "1 hora")];
@@ -1708,6 +1749,21 @@ impl Ilha {
 }
 
 impl Ilha {
+    /// O que faz barulho e qual é o som: as setas trocam, e o nome no meio toca de novo.
+    fn linha_som(&self, ui: &mut Ui<A>, cy: f32, q: Quando, nome: &str, s: Option<sons::Som>) {
+        let w = self.pw.alvo;
+        ui.texto(nome, 22.0, cy, 13.5, MEDIO, branco(0.96), w - 240.0);
+        let r = Ret::novo(w - 22.0 - 176.0, cy - 14.0, 176.0, 28.0);
+        ui.caixa(r, 14.0, branco(0.10));
+        let meio = Ret::novo(r.x + 30.0, r.y, r.w - 60.0, r.h);
+        if ui.zona(meio, A::Ajuste(Ajuste::Som(q, 0))) && s.is_some() {
+            ui.caixa(meio, 14.0, branco(0.12));
+        }
+        ui.texto_meio(s.map_or("Nenhum", sons::Som::rotulo), r.cx(), cy, 12.5, if s.is_some() { MEDIO } else { NORMAL }, branco(if s.is_some() { 0.96 } else { 0.5 }), meio.w);
+        ui.botao(Ico::SetaEsq, r.x + 15.0, cy, 13.0, 12.0, A::Ajuste(Ajuste::Som(q, -1)));
+        ui.botao(Ico::SetaDir, r.x + r.w - 15.0, cy, 13.0, 12.0, A::Ajuste(Ajuste::Som(q, 1)));
+    }
+
     /// Como as bolinhas vão ficar, com os ajustes de agora.
     fn amostra_botoes(&self, ui: &mut Ui<A>, c: &crate::config::Config, dir: f32, y: f32) {
         let mut cores = [0xFF5F57, 0xFEBC2E, 0x28C840];
@@ -1719,6 +1775,18 @@ impl Ilha {
             ui.circulo(x, y, c.botoes_tam / 2.0, if c.botoes_cinza || !c.botoes { branco(0.24) } else { cor(*h, 1.0) });
         }
     }
+}
+
+/// O som de um clique na ilha. Abrir e fechar os painéis tem o próprio.
+fn som_da(a: A) -> Option<Quando> {
+    Some(match a {
+        A::Campo | A::Sair | A::Volume | A::Brilho | A::Tempo | A::Programa(_) | A::VolumeDe(_) => return None,
+        A::Ajuste(Ajuste::Som(..)) => return None,
+        A::Ajuste(j) if !j.opcao() => Quando::Chave,
+        A::Wifi | A::Bluetooth | A::Escuro | A::Mudo | A::MudoDe(_) | A::NotasQuieto | A::Bloquear => Quando::Chave,
+        A::Icone(_) | A::NotaAbrir | A::NotaDaLista(_) => Quando::App,
+        _ => Quando::Botao,
+    })
 }
 
 fn icone_bateria(b: sistema::Bateria) -> Ico {

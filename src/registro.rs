@@ -39,15 +39,22 @@ macro_rules! log {
 }
 
 /// Diário detalhado, só quando existe um arquivo `diagnostico.txt` ao lado do programa. Não leva
-/// títulos de janelas nem nada do que a pessoa escreve.
-static DETALHES: std::sync::OnceLock<Option<std::sync::Mutex<std::fs::File>>> = std::sync::OnceLock::new();
+/// títulos de janelas nem nada do que a pessoa escreve. Ninguém precisa lembrar dele: cheio, ele
+/// para de crescer, e na vez seguinte em que o Cais abre, é apagado.
+static DETALHES: std::sync::OnceLock<Option<Mutex<(std::fs::File, u64)>>> = std::sync::OnceLock::new();
+const CHEIO: u64 = 4_000_000;
 
-fn detalhes() -> Option<&'static std::sync::Mutex<std::fs::File>> {
+fn detalhes() -> Option<&'static Mutex<(std::fs::File, u64)>> {
     DETALHES
         .get_or_init(|| {
             let p = std::env::current_exe().ok()?.with_file_name("diagnostico.txt");
+            let tam = std::fs::metadata(&p).ok()?.len();
+            if tam >= CHEIO {
+                let _ = std::fs::remove_file(&p);
+                return None;
+            }
             let f = std::fs::OpenOptions::new().append(true).open(p).ok()?;
-            Some(std::sync::Mutex::new(f))
+            Some(Mutex::new((f, tam)))
         })
         .as_ref()
 }
@@ -57,11 +64,11 @@ pub fn detalhado() -> bool {
 }
 
 pub fn detalhar(texto: impl FnOnce() -> String) {
-    use std::io::Write;
-    if let Some(f) = detalhes() {
+    let Some(Ok(mut d)) = detalhes().map(|d| d.lock()) else { return };
+    if d.1 < CHEIO {
         let t = crate::sistema::agora();
-        if let Ok(mut f) = f.lock() {
-            let _ = writeln!(f, "{:02}:{:02}:{:02}.{:03} {}", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds, texto());
-        }
+        let l = format!("{:02}:{:02}:{:02}.{:03} {}\n", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds, texto());
+        d.1 += l.len() as u64;
+        let _ = d.0.write_all(l.as_bytes());
     }
 }

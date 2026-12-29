@@ -15,6 +15,7 @@ use crate::icones::Ico;
 use crate::imagens::Icone;
 use crate::janela::{self, Camada, Monitor};
 use crate::menu::Para;
+use crate::sons::{self, Quando};
 use crate::texto::*;
 use crate::ui::*;
 use crate::vidro;
@@ -630,6 +631,9 @@ impl Dock {
 
     fn clicar(&mut self, c: u32, serv: &Servicos) {
         let Some(k) = self.por_chave(c) else { return };
+        if matches!(self.itens[k].tipo, Tipo::App | Tipo::Lixeira) {
+            sons::tocar(Quando::App);
+        }
         match self.itens[k].tipo {
             Tipo::Lixeira => {
                 let _ = serv.casca.send(Pedido::Abrir(self.itens[k].abrir.clone()));
@@ -665,6 +669,7 @@ impl Dock {
     pub fn meio(&mut self, x: i32, y: i32, serv: &Servicos) {
         if let Some(c) = self.zona_em(self.em_pontos(x, y)) {
             if self.item(c).is_some_and(|i| i.tipo == Tipo::App) {
+                sons::tocar(Quando::App);
                 self.lancar(c, serv);
             }
         }

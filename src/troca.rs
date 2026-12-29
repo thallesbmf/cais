@@ -304,6 +304,11 @@ impl Troca {
         h
     }
 
+    /// Qual está marcada agora, pela ordem.
+    pub fn marcada(&self) -> Option<usize> {
+        self.aberta.then_some(self.escolhido)
+    }
+
     pub fn escolhida(&self) -> Option<HWND> {
         self.cartoes.get(self.escolhido).filter(|_| self.aberta).map(|c| c.h)
     }

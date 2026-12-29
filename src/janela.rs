@@ -539,6 +539,18 @@ pub fn mouse() -> (i32, i32) {
     (p.x, p.y)
 }
 
+/// A janela embaixo do mouse, se o botão da esquerda está apertado.
+pub fn apertando() -> Option<HWND> {
+    let (x, y) = mouse();
+    unsafe { (GetAsyncKeyState(VK_LBUTTON.0 as i32) < 0).then(|| WindowFromPoint(POINT { x, y })) }
+}
+
+pub fn e_nossa(h: HWND) -> bool {
+    let mut p = 0;
+    unsafe { GetWindowThreadProcessId(h, Some(&mut p)) };
+    p == std::process::id()
+}
+
 /// Tira janelas nossas das fotos da tela, ou devolve. Elas continuam à vista para a pessoa.
 pub fn fora_das_fotos(v: &[isize], sim: bool) {
     for h in v {
