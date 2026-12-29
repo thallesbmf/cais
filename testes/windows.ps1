@@ -339,8 +339,9 @@ if (-not (Test-Path $cofre)) { $falhas += "a chave colada nao foi guardada" } el
 $b = Balao; Clique ($b.l + 150) ($b.b - 32); Escreve "OI FARO"; Foto "zt-faro-escrevendo"; Tecla 0x0D; Start-Sleep 1; Foto "zu-faro-pensando"; Start-Sleep 7; Foto "zv-faro-chave-recusada"
 "--- resposta da Anthropic a chave de mentira"; Get-Content "$(Split-Path (Resolve-Path $Exe))\diagnostico.txt" -Encoding utf8 | Select-String "claude:" | ForEach-Object { $_.Line }
 Clique 60 200; "conversa fechada por um clique fora: $(-not (Balao).v)"; if ((Balao).v) { $falhas += "clicar fora nao fechou a conversa" }
-$f1 = DoFaro "Faro"; Arrasta $f1.x $f1.y -260 -70; do { $antes = (DoFaro "Faro").b; Start-Sleep 1; $f2 = DoFaro "Faro" } while ($f2.b -ne $antes); "Faro arrastado e solto no ar: andou $($f2.l - $f1.l), $($f2.b - $f1.b)"
-if ([math]::Abs($f2.l - $f1.l + 260) -gt 4 -or [math]::Abs($f2.b - $f1.b) -gt 3) { $falhas += "o Faro nao foi para onde foi levado, ou nao caiu no chao" }
+$f1 = DoFaro "Faro"; Arrasta $f1.x $f1.y -260 -70; do { $antes = (DoFaro "Faro").b; Start-Sleep 1; $f2 = DoFaro "Faro" } while ($f2.b -ne $antes); "Faro arrastado e solto no ar: andou $($f2.x - $f1.x), $($f2.b - $f1.b)"
+# pelo meio: a janela dele alarga para os dois lados quando ele brinca
+if ([math]::Abs($f2.x - $f1.x + 260) -gt 4 -or [math]::Abs($f2.b - $f1.b) -gt 3) { $falhas += "o Faro nao foi para onde foi levado, ou nao caiu no chao" }
 Clique $f2.x $f2.y "d"; Foto "zw-faro-menu"; Clique 60 200
 Remove-Item $cofre -ErrorAction SilentlyContinue
 [M]::GetWindowRect($ilha, [ref]$r) | Out-Null; Clique ($cx + 40) $cy "d"; Clique ($cx + 236) ($r.t + 70); Clique ($cx + 190) ($r.t + 339); Clique 60 200
