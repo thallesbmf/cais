@@ -214,7 +214,9 @@ Clique ($cx + 158) ($r.t + 35); Mover 60 300; Foto "ze-lua"; Clique 60 200; Star
 UmAviso "Marina" "Chegou! Ta na portaria, desce aqui &amp; traz a chave" "<image placement='appLogoOverride' hint-crop='circle' src='$rosto'/>" "um"
 Start-Sleep -Milliseconds 1500; Foto "zf-nota"; $jw = [N]::Janelas(); "janelas do Windows: $jw"
 if ($jw -match "ShellExperienceHost [\d-]+,(-?\d+)-[\d-]+,[\d-]+ A VISTA" -and [int]$Matches[1] -lt $tela.Height) { $falhas += "o aviso do Windows ficou na tela" }
-Start-Sleep 7
+Start-Sleep -Milliseconds 2800; $jw = [N]::Janelas()
+if ($jw -match "ShellExperienceHost [\d-]+,(-?\d+)-[\d-]+,[\d-]+ A VISTA" -and [int]$Matches[1] -lt $tela.Height) { $falhas += "o aviso do Windows voltou para a tela"; "voltou: $jw" }
+Start-Sleep 5
 UmAviso "Banco" "Seu codigo de confirmacao: 482913. Nao passe para ninguem."
 Start-Sleep -Milliseconds 1500; Foto "zg-nota-codigo"; Clique ($cx - 62) ($r.t + 94); "copiado: '$(Copiado)'"
 if ((Copiado) -ne "482913") { $falhas += "o botao de copiar o codigo nao copiou" }
