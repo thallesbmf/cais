@@ -24,6 +24,14 @@ pub const AVISO_ABRIR_AJUSTES: u32 = WM_APP + 4;
 pub const AVISO_INICIO: u32 = WM_APP + 5;
 /// Windows+E.
 pub const AVISO_ARQUIVOS: u32 = WM_APP + 6;
+/// Alt+Tab, e as teclas que valem enquanto o Alt está apertado.
+pub const AVISO_TROCA: u32 = WM_APP + 30;
+pub const AVISO_TROCA_VOLTA: u32 = WM_APP + 31;
+pub const AVISO_TROCA_ACIMA: u32 = WM_APP + 32;
+pub const AVISO_TROCA_ABAIXO: u32 = WM_APP + 33;
+pub const AVISO_TROCA_FIM: u32 = WM_APP + 34;
+pub const AVISO_TROCA_DESISTE: u32 = WM_APP + 35;
+pub const AVISO_TROCA_FECHA: u32 = WM_APP + 36;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Ev {
@@ -322,9 +330,7 @@ impl Camada {
             if sim {
                 self.antes = Some(na_frente);
                 SetWindowLongW(self.h, GWL_EXSTYLE, (ex & !WS_EX_NOACTIVATE.0) as i32);
-                // um movimento de mouse de zero pixels: sem ele o Windows recusa a troca quando
-                // quem chamou foi o teclado
-                SendInput(&[INPUT { r#type: INPUT_MOUSE, ..Default::default() }], size_of::<INPUT>() as i32);
+                pedir_a_vez();
                 if !SetForegroundWindow(self.h).as_bool() {
                     SwitchToThisWindow(self.h, true);
                 }
@@ -473,6 +479,14 @@ impl Monitor {
     }
     pub fn cx(&self) -> i32 {
         (self.tudo.left + self.tudo.right) / 2
+    }
+}
+
+/// Um movimento de mouse de zero pixels: sem ele o Windows recusa que outra janela venha para a
+/// frente quando quem pediu foi o teclado.
+pub fn pedir_a_vez() {
+    unsafe {
+        SendInput(&[INPUT { r#type: INPUT_MOUSE, ..Default::default() }], size_of::<INPUT>() as i32);
     }
 }
 

@@ -32,6 +32,7 @@ mod sistema;
 mod teclado;
 mod texto;
 mod trabalho;
+mod troca;
 mod ui;
 mod vidro;
 mod vitrine;
@@ -265,6 +266,9 @@ struct Cais {
     dock: Dock,
     menu: Menu,
     inicio: inicio::Inicio,
+    troca: troca::Troca,
+    /// Há quantas batidas o Alt está solto com a troca aberta.
+    sem_alt: u32,
     /// Fio que cuida da tecla Windows, quando ligado.
     tecla_inicio: Option<u32>,
     botoes: botoes::Botoes,
@@ -294,7 +298,7 @@ struct Cais {
 
 impl Cais {
     fn novo() -> Result<Cais> {
-        for c in [w!("CaisCentral"), w!("CaisIlha"), w!("CaisDock"), w!("CaisBorda"), w!("CaisMenu"), w!("CaisInicio"), cristal::CLASSE, botoes::CLASSE] {
+        for c in [w!("CaisCentral"), w!("CaisIlha"), w!("CaisDock"), w!("CaisBorda"), w!("CaisMenu"), w!("CaisInicio"), w!("CaisTroca"), cristal::CLASSE, botoes::CLASSE] {
             janela::registrar_classe(c);
         }
         let central = janela::criar_central(w!("CaisCentral"))?;
@@ -338,6 +342,8 @@ impl Cais {
             ),
             menu: Menu::novo(Camada::nova(w!("CaisMenu"), w!("Cais - menu"))?),
             inicio: inicio::Inicio::novo(Camada::nova(w!("CaisInicio"), w!("Cais - iniciar"))?, avisa.clone()),
+            troca: troca::Troca::nova(Camada::nova(w!("CaisTroca"), w!("Cais - troca"))?),
+            sem_alt: 0,
             tecla_inicio: None,
             botoes: Default::default(),
             cursor: None,
@@ -423,6 +429,50 @@ impl Cais {
         self.inicio.cam.mostrar(true);
         self.inicio.cam.para_cima();
         self.inicio.cam.focar(true);
+    }
+
+    /// Alt+Tab e as teclas que valem com o Alt apertado.
+    fn trocar(&mut self, m: u32) {
+        use troca::Passo;
+        if !self.troca.aberta {
+            if !matches!(m, janela::AVISO_TROCA | janela::AVISO_TROCA_VOLTA) {
+                return;
+            }
+            self.fechar_inicio();
+            self.ilha.fechar();
+            self.menu.fechar();
+            let frente = unsafe { GetForegroundWindow() };
+            let v = self.janelas.por_uso(frente);
+            self.dock.atualizar_se_mudou(v.clone(), &self.serv);
+            let v = v.into_iter().map(|(h, q)| {
+                let i = self.dock.itens.iter().find(|i| i.janelas.contains(&h));
+                troca::Janela { h, nome: i.map_or_else(|| apps::arquivo_de(&q.exe).into(), |i| i.nome.clone()), icone: i.and_then(|i| i.icone.clone()) }
+            });
+            self.sem_alt = 0;
+            return self.troca.abrir(v.collect(), frente, m == janela::AVISO_TROCA_VOLTA, self.est.cfg.troca_icones, &self.mon);
+        }
+        match m {
+            janela::AVISO_TROCA => self.troca.andar(Passo::Proxima),
+            janela::AVISO_TROCA_VOLTA => self.troca.andar(Passo::Anterior),
+            janela::AVISO_TROCA_ACIMA => self.troca.andar(Passo::Acima),
+            janela::AVISO_TROCA_ABAIXO => self.troca.andar(Passo::Abaixo),
+            janela::AVISO_TROCA_FECHA => self.troca.escolhida().into_iter().for_each(apps::fechar),
+            janela::AVISO_TROCA_FIM => self.troca.escolher().into_iter().for_each(apps::trazer),
+            _ => self.troca.fechar(),
+        }
+    }
+
+    fn batida_da_troca(&mut self) {
+        let antes = self.troca.na_tela();
+        self.troca.batida(&self.mon);
+        if !antes && self.troca.na_tela() && self.est.cfg.dock_vidro && sistema::transparencia() {
+            self.troca.cristal = self.novo_vidro(w!("Cais - vidro da troca"));
+        }
+        // o Alt pode ser solto onde ninguém vê: na tela de senha, por exemplo
+        self.sem_alt = if unsafe { GetAsyncKeyState(VK_MENU.0 as i32) } < 0 { 0 } else { self.sem_alt + 1 };
+        if self.sem_alt > 4 {
+            self.troca.fechar();
+        }
     }
 
     fn fechar_inicio(&mut self) {
@@ -519,7 +569,8 @@ impl Cais {
         teclado::MENU.store(c.inicio, Ordering::Relaxed);
         teclado::ARQUIVOS.store(c.arquivos, Ordering::Relaxed);
         arquivos::LIGADA.store(c.arquivos, Ordering::Relaxed);
-        match (c.inicio || c.arquivos, self.tecla_inicio) {
+        teclado::TROCA.store(c.troca, Ordering::Relaxed);
+        match (c.inicio || c.arquivos || c.troca, self.tecla_inicio) {
             (true, None) => self.tecla_inicio = teclado::iniciar(self.central),
             (false, Some(f)) => {
                 teclado::parar(f);
@@ -572,9 +623,10 @@ impl Cais {
         }
 
         let (mut batendo, mut ouvindo) = (false, false);
-        let (mut m_ilha, mut m_dock, mut m_menu, mut m_inicio, mut m_botoes) = (false, false, false, false, false);
+        let (mut m_ilha, mut m_dock, mut m_menu, mut m_inicio, mut m_botoes, mut m_troca) = (false, false, false, false, false, false);
         let mut antes = Instant::now();
         loop {
+            teclado::estou_vivo();
             let mut m = MSG::default();
             unsafe {
                 while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
@@ -610,7 +662,7 @@ impl Cais {
                 ouvindo = quer;
                 janela::ouvir_cliques(self.central, quer);
             }
-            let quer = self.ilha.precisa_batida(&self.est) || self.inicio.aberto || self.botoes.ocupado() || self.dock.precisa_batida();
+            let quer = self.ilha.precisa_batida(&self.est) || self.inicio.aberto || self.botoes.ocupado() || self.dock.precisa_batida() || self.troca.aberta;
             if quer != batendo {
                 batendo = quer;
                 unsafe {
@@ -622,7 +674,7 @@ impl Cais {
             }
 
             let agora = Instant::now();
-            let andando = m_ilha || m_dock || m_menu || m_inicio || m_botoes;
+            let andando = m_ilha || m_dock || m_menu || m_inicio || m_botoes || m_troca;
             let dt = if andando { agora.duration_since(antes).as_secs_f32().min(0.05) } else { 0.016 };
             antes = agora;
             let (est, tipos, mon) = (&self.est, &self.tipos, &self.mon);
@@ -660,7 +712,8 @@ impl Cais {
             }
 
             m_botoes = est.cfg.botoes && self.botoes.quadro(&est.cfg, tipos, dt);
-            if m_ilha || m_dock || m_menu || m_inicio || m_botoes {
+            m_troca = (m_troca || self.troca.sujo) && self.troca.quadro(est.acento, est.escuro, tipos, mon, dt);
+            if m_ilha || m_dock || m_menu || m_inicio || m_botoes || m_troca {
                 unsafe {
                     let _ = DwmFlush();
                 }
@@ -777,6 +830,7 @@ impl Cais {
         if let Some(c) = &self.cursor {
             c.pausar(cheia);
         }
+        teclado::TROCA.store(self.est.cfg.troca && !cheia, Ordering::Relaxed);
         if self.dock.cheia != cheia {
             (self.dock.cheia, self.dock.sujo) = (cheia, true);
         }
@@ -900,6 +954,12 @@ impl Cais {
                 let s = self.inicio.direito(x, y);
                 self.saida_inicio(s);
             }
+            Ev::Move(h, x, y) if h == self.troca.cam.h => self.troca.moveu(x, y),
+            Ev::Baixo(h, x, y) if h == self.troca.cam.h => self.troca.baixo(x, y),
+            Ev::Cima(h, x, y) if h == self.troca.cam.h => self.troca.cima(x, y).into_iter().for_each(apps::trazer),
+            Ev::Meio(h, x, y) if h == self.troca.cam.h => self.troca.meio(x, y).into_iter().for_each(apps::fechar),
+            Ev::Aviso(m @ janela::AVISO_TROCA..=janela::AVISO_TROCA_FECHA) => self.trocar(m),
+
             Ev::SemFoco(h) if h == ini => self.fechar_inicio(),
             Ev::Aviso(AVISO_INICIO) => self.alternar_inicio(),
             Ev::Aviso(AVISO_ARQUIVOS) => {
@@ -933,6 +993,9 @@ impl Cais {
                 if self.inicio.aberto {
                     self.inicio.batida();
                 }
+                if self.troca.aberta {
+                    self.batida_da_troca();
+                }
             }
             Ev::Relogio(LISTA) => {
                 unsafe {
@@ -949,6 +1012,7 @@ impl Cais {
                 _ => {
                     if codigo & 0x7FFF == 4 {
                         self.dock.veio_para_frente(h);
+                        self.janelas.usou(h);
                     }
                     unsafe {
                         SetTimer(Some(self.central), LISTA, 70, None);

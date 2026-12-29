@@ -190,6 +190,8 @@ pub struct Janelas {
     donos: HashMap<isize, Quem>,
     /// O mesmo, para janelas com número no título que não estão na dock.
     com_aviso: HashMap<isize, Quem>,
+    /// Janelas que já vieram para a frente, da mais recente para a mais antiga.
+    recentes: Vec<isize>,
 }
 
 impl Janelas {
@@ -263,6 +265,26 @@ unsafe extern "system" fn junta_avisos(h: HWND, l: LPARAM) -> BOOL {
 }
 
 impl Janelas {
+    pub fn usou(&mut self, h: HWND) {
+        let k = h.0 as isize;
+        self.recentes.retain(|r| *r != k);
+        self.recentes.insert(0, k);
+        self.recentes.truncate(64);
+    }
+
+    /// Janelas abertas na ordem em que foram usadas, a da frente primeiro.
+    pub fn por_uso(&mut self, frente: HWND) -> Vec<(HWND, Quem)> {
+        let mut v = self.abertas();
+        let ordem = |h: &HWND| match self.recentes.iter().position(|r| *r == h.0 as isize) {
+            _ if *h == frente => 0,
+            Some(n) => n + 1,
+            None => usize::MAX,
+        };
+        // a ordem entre as nunca usadas continua a da tela
+        v.sort_by_key(|(h, _)| ordem(h));
+        v
+    }
+
     /// Quem tem mensagens não lidas agora, e quantas.
     pub fn avisos(&mut self) -> Vec<(Quem, Aviso)> {
         let mut v: Vec<(HWND, Aviso)> = vec![];
@@ -293,6 +315,7 @@ pub fn trazer(h: HWND) {
         }
         let alvo = GetLastActivePopup(h);
         let alvo = if IsWindowVisible(alvo).as_bool() { alvo } else { h };
+        crate::janela::pedir_a_vez();
         if !SetForegroundWindow(alvo).as_bool() {
             SwitchToThisWindow(alvo, true);
         }

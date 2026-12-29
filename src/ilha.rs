@@ -83,6 +83,8 @@ pub enum Ajuste {
     CursorBeirada,
     CursorSacudir,
     Arquivos,
+    Troca,
+    TrocaIcones(bool),
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -173,7 +175,7 @@ pub struct Ilha {
     saidas: Vec<Saida>,
     mesa: som::Mesa,
     pub redes: Redes,
-    chaves: [Suave; 20],
+    chaves: [Suave; 21],
     /// Aba aberta nos ajustes.
     pub aba: Aba,
     tempo_arrasto: Option<f32>,
@@ -245,7 +247,7 @@ impl Ilha {
             saidas: vec![],
             mesa: Default::default(),
             redes: Redes::default(),
-            chaves: [Suave::nova(0.0, 18.0); 20],
+            chaves: [Suave::nova(0.0, 18.0); 21],
             aba: Aba::Ilha,
             tempo_arrasto: None,
             aberta_em: Instant::now(),
@@ -312,7 +314,7 @@ impl Ilha {
                 match self.aba {
                     Aba::Ilha => 604.0,
                     Aba::Dock => 660.0,
-                    Aba::Janelas => 462.0,
+                    Aba::Janelas => 594.0,
                     Aba::Mouse => 500.0,
                 },
             ),
@@ -421,7 +423,7 @@ impl Ilha {
         self.saidas = v;
     }
 
-    fn valores_chaves(&self, est: &Estado) -> [bool; 20] {
+    fn valores_chaves(&self, est: &Estado) -> [bool; 21] {
         let c = &est.cfg;
         [
             c.recolher,
@@ -444,6 +446,7 @@ impl Ilha {
             c.arquivos,
             c.dock_volume,
             c.dock_avisos,
+            c.troca,
         ]
     }
 
@@ -804,6 +807,8 @@ impl Ilha {
                     Ajuste::Lixeira => est.cfg.lixeira ^= true,
                     Ajuste::DockVolume => est.cfg.dock_volume ^= true,
                     Ajuste::DockAvisos => est.cfg.dock_avisos ^= true,
+                    Ajuste::Troca => est.cfg.troca ^= true,
+                    Ajuste::TrocaIcones(s) => est.cfg.troca_icones = s,
                     Ajuste::MenuInicio => est.cfg.inicio ^= true,
                     Ajuste::DockModo(m) => est.cfg.dock_modo = m,
                     Ajuste::DockTam | Ajuste::DockZoom => {}
@@ -1310,6 +1315,7 @@ impl Ilha {
             ],
             Aba::Janelas => &[
                 (17, Ajuste::Arquivos, "Janela de Arquivos do Cais", "Na dock e em Windows+E, no lugar do Explorador"),
+                (20, Ajuste::Troca, "Alt+Tab do Cais", "Em jogo de tela cheia continua o do Windows"),
                 (12, Ajuste::Botoes, "Bolinhas nas janelas", "No lugar de minimizar, maximizar e fechar"),
             ],
             Aba::Dock => &[
@@ -1348,11 +1354,15 @@ impl Ilha {
         }
         y += 24.0;
         if self.aba == Aba::Janelas {
-            ui.texto("Ordem", 22.0, y, 13.5, MEDIO, branco(0.96), 200.0);
+            ui.texto("Alt+Tab mostra", 22.0, y, 13.5, MEDIO, branco(0.96), 200.0);
+            let o = [(Ajuste::TrocaIcones(false), "Miniaturas", !c.troca_icones), (Ajuste::TrocaIcones(true), "Só ícones", c.troca_icones)];
+            self.escolha(ui, y + 18.0, &o);
+            y += 78.0;
+            ui.texto("Ordem das bolinhas", 22.0, y, 13.5, MEDIO, branco(0.96), 200.0);
             let o = [(Ajuste::BotoesOrdem(true), "Como no Mac", c.botoes_mac), (Ajuste::BotoesOrdem(false), "Como no Windows", !c.botoes_mac)];
             self.escolha(ui, y + 18.0, &o);
             self.amostra_botoes(ui, c, w - 22.0, y);
-            ui.texto("Cor", 22.0, y + 78.0, 13.5, MEDIO, branco(0.96), 200.0);
+            ui.texto("Cor das bolinhas", 22.0, y + 78.0, 13.5, MEDIO, branco(0.96), 200.0);
             let o = [(Ajuste::BotoesCinza(false), "Sempre coloridas", !c.botoes_cinza), (Ajuste::BotoesCinza(true), "Só com o mouse", c.botoes_cinza)];
             self.escolha(ui, y + 96.0, &o);
             self.deslizante(ui, y + 154.0, "Tamanho", (c.botoes_tam - 9.0) / 11.0, &format!("{:.0}", c.botoes_tam), Ajuste::BotoesTam);
