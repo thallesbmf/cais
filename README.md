@@ -16,6 +16,7 @@ Uma ilha no alto da tela e uma dock embaixo ou em um dos lados, para o Windows 1
 - **Arquivos**: uma janela própria, com favoritos, discos, busca e as mesmas bolinhas. Mostra o que ocupa espaço no disco, da maior pasta para a menor. Abre pela dock e por Windows+E.
 - **Ponteiro do mouse** próprio, que balança no movimento, encolhe no clique e cresce quando você sacode. Parado, ele brinca: dança, pesca, solta pipa, dorme... são 32 números.
 - **Alt+Tab** próprio, com a miniatura viva de cada janela, só os ícones, ou em 3D: as janelas saem voando do lugar e ficam em pé, viradas para a escolhida.
+- **Windows+Tab** próprio: todas as janelas se espalham na tela, vivas, sem uma cobrir a outra. Clique em uma, ou digite parte do nome. As áreas de trabalho ficam no alto, e as minimizadas, embaixo.
 - **Volume de cada programa**: no painel de som, ou girando a roda do mouse em cima do ícone na dock.
 - **Notificações** saindo da própria ilha, com foto, texto e botão para copiar códigos. Um sininho guarda as que chegaram, com o *Não incomodar* do Windows junto.
 - **Widgets** na área de trabalho: bateria (notebook, fones, mouse, controles e até o iPhone), relógio, calendário e música.
@@ -35,7 +36,7 @@ Baixe o `Cais.exe` em [Releases](../../releases) e abra. O app ainda não tem as
 
 Os ajustes e o diário ficam em `%LOCALAPPDATA%\Cais`. O app só usa a internet quando você pergunta algo ao Faro. Nessa hora vão para a API da Anthropic, com a sua chave: a conversa, a hora, o volume, a música que está tocando, as baterias e o que ele precisou olhar (nomes de janelas, de arquivos encontrados ou das maiores pastas). Uma foto da tela só vai quando você permite, uma de cada vez. A chave fica no seu computador, cifrada com a sua conta do Windows. Fechar janelas, abrir programas baixados e desligar o computador também pedem um sim antes.
 
-As notificações são lidas do próprio Windows, e o que elas dizem não é gravado em lugar nenhum. Do teclado, ele só repara se a tecla Windows foi apertada sozinha, no Windows+E, no Alt+Tab e nas teclas de volume; as outras não são guardadas nem olhadas.
+As notificações são lidas do próprio Windows, e o que elas dizem não é gravado em lugar nenhum. Do teclado, ele só repara se a tecla Windows foi apertada sozinha, no Windows+E, no Windows+Tab, no Alt+Tab e nas teclas de volume; as outras não são guardadas nem olhadas.
 
 A tela de bloqueio do Cais é um enfeite por cima de um computador ainda ligado na sua conta, e por isso ela é desconfiada: se outra janela entrar na frente, se alguém apertar Ctrl+Alt+Del ou se o Cais for encerrado, o Windows se tranca na hora. O PIN é pedido e conferido pelo Windows, e o Cais recebe só o sim ou o não. Para sair do computador por muito tempo, o Windows+L continua sendo a tranca mais forte.
 

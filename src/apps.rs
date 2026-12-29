@@ -158,6 +158,11 @@ pub fn titulo(h: HWND) -> String {
 
 /// As mesmas regras da barra de tarefas para saber o que merece um botão.
 pub fn merece_botao(h: HWND) -> bool {
+    parece_de_app(h) && !escondida_pelo_sistema(h)
+}
+
+/// O mesmo, sem olhar se ela está à vista: as de outra área de trabalho também servem.
+pub fn parece_de_app(h: HWND) -> bool {
     unsafe {
         if !IsWindowVisible(h).as_bool() || GetWindowTextLengthW(h) == 0 {
             return false;
@@ -169,9 +174,6 @@ pub fn merece_botao(h: HWND) -> bool {
             if dono || ex & (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0) != 0 {
                 return false;
             }
-        }
-        if escondida_pelo_sistema(h) {
-            return false;
         }
         !matches!(classe(h).as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Windows.UI.Core.CoreWindow")
     }

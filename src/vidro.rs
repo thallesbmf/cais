@@ -44,7 +44,7 @@ pub fn arquivo(tela: RECT) -> Option<String> {
 }
 
 /// Média de cada pixel com os vizinhos, em uma direção. Três passadas parecem um desfoque de verdade.
-fn borrar(o: &[f32], d: &mut [f32], n: usize, linhas: usize, passo: usize, salto: usize, raio: usize) {
+pub fn borrar(o: &[f32], d: &mut [f32], n: usize, linhas: usize, passo: usize, salto: usize, raio: usize) {
     let peso = 1.0 / (2 * raio + 1) as f32;
     for l in 0..linhas {
         let base = l * salto;
