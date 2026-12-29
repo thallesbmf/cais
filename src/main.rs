@@ -16,6 +16,7 @@ mod config;
 mod cristal;
 mod cursor;
 mod dock;
+mod formas;
 mod grafico;
 mod icones;
 mod icones_dados;
@@ -32,6 +33,7 @@ mod sistema;
 mod teclado;
 mod texto;
 mod trabalho;
+mod travessuras;
 mod troca;
 mod ui;
 mod vidro;
@@ -553,6 +555,7 @@ impl Cais {
             clique: c.cursor_clique,
             beirada: c.cursor_beirada,
             sacudir: c.cursor_sacudir,
+            brincar: c.cursor_brincar.then_some(c.cursor_espera),
         };
         match &self.cursor {
             Some(x) => x.ajustar(a),

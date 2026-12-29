@@ -2,7 +2,8 @@
 //! amassa na beirada da tela e cresce quando é sacudido.
 //!
 //! Não é uma janela correndo atrás do mouse: o próprio ponteiro do Windows troca de imagem, e por
-//! isso ele não atrasa nada.
+//! isso ele não atrasa nada. Só quando fica sozinho ele vira desenho em uma janelinha, para sair
+//! do lugar e brincar; basta mexer no mouse para voltar.
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -16,7 +17,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, 
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::anim::Mola;
-use crate::grafico::cor;
+use crate::formas::{self, *};
+use crate::janela::{self, Camada};
+use crate::travessuras::{self, Cena, Pose, Sorteio, MEIO, NUMEROS, PALCO};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Ajustes {
@@ -29,97 +32,8 @@ pub struct Ajustes {
     pub clique: bool,
     pub beirada: bool,
     pub sacudir: bool,
-}
-
-// ------------------------------------------------------------------ formas
-
-/// Uma imagem de ponteiro, em pontos. O ponteiro comum tem uns 19 de altura.
-struct Forma {
-    partes: Vec<Path>,
-    /// Riscos por dentro, na cor da borda.
-    riscos: Vec<Path>,
-    /// O ponto que clica.
-    ponta: (f32, f32),
-    grossura: f32,
-}
-
-const BORDA: f32 = 1.15;
-
-fn poligono(v: &[(f32, f32)]) -> Option<Path> {
-    let mut b = PathBuilder::new();
-    b.move_to(v[0].0, v[0].1);
-    v[1..].iter().for_each(|p| b.line_to(p.0, p.1));
-    b.close();
-    b.finish()
-}
-
-fn linha(a: (f32, f32), b: (f32, f32)) -> Option<Path> {
-    let mut p = PathBuilder::new();
-    p.move_to(a.0, a.1);
-    p.line_to(b.0, b.1);
-    p.finish()
-}
-
-/// Um traço grosso de pontas redondas, como um dedo.
-fn dedo(a: (f32, f32), b: (f32, f32), raio: f32) -> Option<Path> {
-    let s = Stroke { width: raio * 2.0, line_cap: LineCap::Round, ..Default::default() };
-    linha(a, b)?.stroke(&s, 4.0)
-}
-
-fn inteira(partes: Vec<Option<Path>>, ponta: (f32, f32), grossura: f32) -> Forma {
-    Forma { partes: partes.into_iter().flatten().collect(), riscos: vec![], ponta, grossura }
-}
-
-fn seta() -> Forma {
-    inteira(
-        vec![poligono(&[(0.0, 0.0), (0.0, 16.4), (3.75, 12.9), (6.2, 18.7), (8.85, 17.55), (6.4, 11.85), (11.6, 11.6)])],
-        (0.0, 0.0),
-        0.5,
-    )
-}
-
-fn mao() -> Forma {
-    let mut f = inteira(
-        vec![
-            dedo((6.4, 2.2), (6.4, 13.0), 1.75),
-            dedo((9.9, 9.0), (9.9, 14.0), 1.75),
-            dedo((13.3, 9.7), (13.3, 14.5), 1.7),
-            dedo((16.4, 11.0), (16.4, 15.0), 1.6),
-            dedo((1.9, 11.9), (6.0, 16.6), 1.7),
-            crate::grafico::arredondado(crate::grafico::Ret::novo(4.65, 11.4, 13.35, 10.2), 4.6),
-        ],
-        (6.4, 0.6),
-        0.0,
-    );
-    f.riscos = [linha((8.15, 11.4), (8.15, 14.6)), linha((11.6, 11.8), (11.6, 14.8)), linha((14.9, 12.4), (14.9, 15.2))].into_iter().flatten().collect();
-    f
-}
-
-fn texto() -> Forma {
-    let mut b = PathBuilder::new();
-    for (y, s) in [(0.0, 1.0f32), (17.0, -1.0)] {
-        b.move_to(0.2, y);
-        b.quad_to(3.6, y + 0.2 * s, 3.9, y + 2.6 * s);
-        b.quad_to(4.2, y + 0.2 * s, 7.6, y);
-    }
-    b.move_to(3.9, 2.0);
-    b.line_to(3.9, 15.0);
-    let s = Stroke { width: 1.35, line_cap: LineCap::Round, ..Default::default() };
-    inteira(vec![b.finish().and_then(|p| p.stroke(&s, 4.0))], (3.9, 8.5), 0.0)
-}
-
-/// Seta de duas pontas. `c` e `l` são o comprimento e a meia largura de cada ponta.
-fn esticar(graus: f32, c: f32, l: f32) -> Option<Path> {
-    let (p, g) = (9.6, 1.2);
-    let b = p - c;
-    let v = [(-p, 0.0), (-b, -l), (-b, -g), (b, -g), (b, -l), (p, 0.0), (b, l), (b, g), (-b, g), (-b, l)];
-    poligono(&v)?.transform(Transform::from_rotate(graus))
-}
-
-fn proibido() -> Forma {
-    let s = Stroke { width: 2.5, ..Default::default() };
-    let aro = PathBuilder::from_circle(0.0, 0.0, 7.2).and_then(|p| p.stroke(&s, 4.0));
-    inteira(vec![aro, linha((-4.9, -4.9), (4.9, 4.9)).and_then(|p| p.stroke(&s, 4.0))], (0.0, 0.0), 0.0)
+    /// Segundos parado até começar a brincar; `None` não brinca.
+    pub brincar: Option<f32>,
 }
 
 /// Desenha a forma girada e achatada em volta da ponta. Devolve a imagem e onde a ponta caiu.
@@ -136,31 +50,7 @@ fn desenhar(f: &Forma, a: &Ajustes, graus: f32, sx: f32, sy: f32) -> Option<(Pix
     let (w, h) = ((x1 + folga + ox).ceil() as u32, (y1 + folga + oy).ceil() as u32);
     let mut pix = Pixmap::new(w.clamp(1, 256), h.clamp(1, 256))?;
     let t = m.post_translate(ox, oy);
-    let tinta = |c: u32, alfa: f32| {
-        let mut p = Paint::default();
-        p.set_color(cor(c, alfa));
-        p
-    };
-    let traco = |g: f32| Stroke { width: g, line_join: LineJoin::Round, line_cap: LineCap::Round, ..Default::default() };
-    // sombra leve, borda, miolo e os riscos de dentro
-    let desce = t.post_translate(0.0, 0.9 * e);
-    for (g, alfa) in [(4.2, 0.07), (2.9, 0.12)] {
-        f.partes.iter().for_each(|p| pix.stroke_path(p, &tinta(0x000000, alfa), &traco(g), desce, None));
-    }
-    for p in &f.partes {
-        pix.stroke_path(p, &tinta(a.borda, 1.0), &traco(2.0 * BORDA + f.grossura), t, None);
-        pix.fill_path(p, &tinta(a.borda, 1.0), FillRule::Winding, t, None);
-    }
-    for p in &f.partes {
-        pix.fill_path(p, &tinta(a.miolo, 1.0), FillRule::Winding, t, None);
-        if f.grossura > 0.0 {
-            // cantos um pouco redondos
-            pix.stroke_path(p, &tinta(a.miolo, 1.0), &traco(f.grossura), t, None);
-        }
-    }
-    for p in &f.riscos {
-        pix.stroke_path(p, &tinta(a.borda, 0.9), &traco(0.75), t, None);
-    }
+    formas::pintar(&mut pix.as_mut(), f, a.miolo, a.borda, t, e, 1.0);
     Some((pix, ox as i32, oy as i32))
 }
 
@@ -328,6 +218,164 @@ impl Sacudida {
     }
 }
 
+// ------------------------------------------------------------------ brincadeiras
+
+pub const CLASSE: windows::core::PCWSTR = windows::core::w!("CaisMouse");
+/// No palco a seta fica um pouco maior.
+const CRESCE: f32 = 0.35;
+/// Depois disso ele sossega, até o mouse ser usado de novo.
+const LIMITE: Duration = Duration::from_secs(150);
+
+/// Um ponteiro que não aparece.
+fn apagar_seta() {
+    let (e, x) = ([0xFFu8; 128], [0u8; 128]);
+    unsafe {
+        if let Ok(c) = CreateCursor(None, 0, 0, 32, 32, e.as_ptr() as *const _, x.as_ptr() as *const _) {
+            let _ = SetSystemCursor(c, OCR_NORMAL);
+        }
+    }
+}
+
+struct Brincadeira {
+    cam: Camada,
+    sorte: Sorteio,
+    desde: Instant,
+    /// Número em cena, desde quando e para que lado.
+    numero: Option<(usize, Instant, f32)>,
+    /// Descansando até aqui.
+    ate: Instant,
+    /// 0 fora do palco, 1 dentro.
+    entrou: f32,
+    /// Perto da beirada da tela a brincadeira vai um pouco para dentro.
+    desvio: (f32, f32),
+    pose: Pose,
+    /// Mexeram no mouse: de onde a seta saiu, na tela, e quando.
+    volta: Option<(Instant, f32, f32, Pose)>,
+    parada: bool,
+}
+
+impl Brincadeira {
+    fn nova(p: (i32, i32), a: &Ajustes) -> Option<Brincadeira> {
+        janela::registrar_classe(CLASSE);
+        let cam = Camada::nova(CLASSE, windows::core::w!("Cais - mouse")).ok()?;
+        cam.deixar_passar();
+        let agora = Instant::now();
+        let semente = p.0 as u32 ^ (p.1 as u32) << 11 ^ unsafe { windows::Win32::System::SystemInformation::GetTickCount() };
+        let mut b = Brincadeira {
+            cam,
+            sorte: Sorteio::novo(semente),
+            desde: agora,
+            numero: None,
+            ate: agora,
+            entrou: 0.0,
+            desvio: (0.0, 0.0),
+            pose: Pose::default(),
+            volta: None,
+            parada: false,
+        };
+        b.ajeitar(p, a);
+        Some(b)
+    }
+
+    /// Quanto a brincadeira precisa se afastar para caber no monitor.
+    fn ajeitar(&mut self, p: (i32, i32), a: &Ajustes) {
+        let mut i = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        unsafe {
+            let _ = GetMonitorInfoW(MonitorFromPoint(POINT { x: p.0, y: p.1 }, MONITOR_DEFAULTTONEAREST), &mut i);
+        }
+        let (r, e) = (i.rcMonitor, a.escala * (1.0 + CRESCE));
+        let cabe = |v: i32, ini: i32, fim: i32, antes: f32, depois: f32| {
+            let (v, ini, fim) = (v as f32, ini as f32, fim as f32);
+            v.max(ini + antes * e).min(fim - depois * e) - v
+        };
+        self.desvio = (cabe(p.0, r.left, r.right, 86.0, 96.0), cabe(p.1, r.top, r.bottom, 92.0, 44.0));
+    }
+
+    /// Mais um quadro. `p` é onde o mouse está. Devolve `false` quando a seta já voltou para ele.
+    fn quadro(&mut self, p: (i32, i32), a: &Ajustes, f: &Forma, dt: f32) -> bool {
+        let agora = Instant::now();
+        let mut cena = Cena::default();
+        let acabou = agora.duration_since(self.desde) > LIMITE;
+        let quer = if self.volta.is_some() || (acabou && self.numero.is_none()) { 0.0 } else { 1.0 };
+        self.entrou += (quer - self.entrou) * (1.0 - (-dt * 9.0).exp());
+        if (quer - self.entrou).abs() < 0.004 {
+            self.entrou = quer;
+        }
+        if let Some((t0, x0, y0, de)) = self.volta {
+            // volta correndo para onde o mouse está agora
+            let u = (agora.duration_since(t0).as_secs_f32() / 0.13).min(1.0);
+            let k = 1.0 - (1.0 - u).powi(3);
+            self.pose = de.ate(&Pose::default(), k);
+            let e = a.escala;
+            (self.pose.x, self.pose.y) = ((x0 - p.0 as f32) / e * (1.0 - k), (y0 - p.1 as f32) / e * (1.0 - k));
+            self.entrou = 0.0;
+            if u >= 1.0 {
+                return false;
+            }
+        } else {
+            if let Some((n, t0, lado)) = self.numero {
+                let t = agora.duration_since(t0).as_secs_f32();
+                if t >= NUMEROS[n].dura {
+                    self.numero = None;
+                    self.ate = agora + Duration::from_secs_f32(self.sorte.descanso());
+                } else {
+                    cena = travessuras::cena(n, t, lado);
+                }
+            } else if acabou {
+                if self.entrou == 0.0 {
+                    return false;
+                }
+            } else if agora >= self.ate {
+                let (n, lado) = self.sorte.proximo();
+                self.numero = Some((n, agora, lado));
+                crate::registro::detalhar(|| format!("ponteiro: {}", NUMEROS[n].nome));
+            }
+            let parada = self.numero.is_none() && self.entrou == quer;
+            if parada && self.parada {
+                return true;
+            }
+            self.parada = parada;
+            self.pose = cena.pose;
+        }
+        cena.pose = self.pose;
+        self.desenhar(p, a, f, &cena);
+        true
+    }
+
+    fn desenhar(&mut self, p: (i32, i32), a: &Ajustes, f: &Forma, c: &Cena) {
+        // a casa fica um pouco abaixo do meio: quase tudo acontece no alto
+        let (lado, cx, cy) = {
+            let e = a.escala * (1.0 + CRESCE);
+            ((2.0 * PALCO * e).ceil() as i32, (PALCO * e).round() as i32, ((PALCO + 14.0) * e).round() as i32)
+        };
+        let e = a.escala * (1.0 + CRESCE * self.entrou);
+        let (dx, dy) = ((self.desvio.0 * self.entrou).round() as i32, (self.desvio.1 * self.entrou).round() as i32);
+        let base = Transform::from_scale(e, e).post_translate(cx as f32, cy as f32);
+        let o = c.pose;
+        let seta = Transform::from_translate(-MEIO.0, -MEIO.1)
+            .post_scale(o.sx, o.sy)
+            .post_rotate(o.giro)
+            .post_translate(o.x + MEIO.0, o.y + MEIO.1)
+            .post_concat(base);
+        self.cam.quadro(p.0 - cx + dx, p.1 - cy + dy, lado, lado, |mut pix| {
+            travessuras::pintar(&mut pix, &c.atras, base, 1.0);
+            formas::pintar(&mut pix, f, a.miolo, a.borda, seta, a.escala, 1.0);
+            travessuras::pintar(&mut pix, &c.frente, base, 1.0);
+        });
+    }
+
+    /// Mexeram no mouse. `p` é onde ele estava.
+    fn voltar(&mut self, p: (i32, i32), a: &Ajustes) {
+        if self.volta.is_none() {
+            let e = a.escala * (1.0 + CRESCE * self.entrou);
+            let (x, y) = (p.0 as f32 + self.desvio.0 * self.entrou + self.pose.x * e, p.1 as f32 + self.desvio.1 * self.entrou + self.pose.y * e);
+            let k = 1.0 + CRESCE * self.entrou;
+            let de = Pose { sx: self.pose.sx * k, sy: self.pose.sy * k, ..self.pose };
+            self.volta = Some((Instant::now(), x, y, de));
+        }
+    }
+}
+
 /// Fora de todos os monitores?
 fn fora(x: i32, y: i32) -> bool {
     unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONULL).is_invalid() }
@@ -349,6 +397,9 @@ fn correr(c: &Controle) {
     let (mut sacudida, mut grande_ate) = (Sacudida::default(), Instant::now());
     let (mut antes, mut mexeu) = (Instant::now(), Instant::now());
     let mut baixo = false;
+    let mut brinca: Option<Brincadeira> = None;
+    // já brincou bastante: só recomeça depois que o mouse for usado
+    let mut cansado = false;
     // o que cada um dos dois está mostrando agora
     const QUIETO: (i32, i32, i32) = (0, 100, 100);
     let mut mostra = [(i32::MIN, 0, 0); 2];
@@ -359,6 +410,9 @@ fn correr(c: &Controle) {
             a = *c.ajustes.lock().unwrap_or_else(|e| e.into_inner());
             vestir_parados(&a);
             mostra = [(i32::MIN, 0, 0); 2];
+            if brinca.is_some() {
+                apagar_seta();
+            }
         }
         let pausa = c.pausa.load(Ordering::SeqCst);
         let agora = Instant::now();
@@ -367,6 +421,7 @@ fn correr(c: &Controle) {
 
         let p = crate::janela::mouse();
         let (dx, dy) = ((p.0 - pos.0) as f32, (p.1 - pos.1) as f32);
+        let (de_onde, estava_baixo) = (pos, baixo);
         if pausa {
             giro.saltar(0.0);
             amassa.iter_mut().chain([&mut aperto, &mut grande]).for_each(|m| m.saltar(1.0));
@@ -405,6 +460,10 @@ fn correr(c: &Controle) {
             baixo = desceu;
         }
         pos = p;
+        let usou = dx != 0.0 || dy != 0.0 || baixo || estava_baixo;
+        if usou {
+            (mexeu, cansado) = (agora, false);
+        }
         let mexe = giro.passo(dt) | aperto.passo(dt) | amassa[0].passo(dt) | amassa[1].passo(dt) | grande.passo(dt);
 
         // só troca a imagem do ponteiro que está na tela agora
@@ -415,7 +474,31 @@ fn correr(c: &Controle) {
         let (sx, sy) = (g * amassa[0].v.clamp(0.45, 1.5), g * amassa[1].v.clamp(0.45, 1.5));
         // meio grau e dois centésimos: menos que isso não se vê
         let agora_mostra = ((giro.v * 1.5).round() as i32, (sx * 50.0).round() as i32 * 2, (sy * 50.0).round() as i32 * 2);
+        // sozinho há um tempo, com a seta na tela: vai brincar
+        let pode = !pausa && qual == Some(0) && a.brincar.is_some();
+        if let Some(b) = &mut brinca {
+            if usou {
+                b.voltar(de_onde, &a);
+            }
+            if !pode || !b.quadro(p, &a, &formas[0].1, dt) {
+                cansado = pode && !usou && b.volta.is_none();
+                vestir(OCR_NORMAL, desenhar(&formas[0].1, &a, 0.0, 1.0, 1.0));
+                mostra[0] = QUIETO;
+                brinca = None;
+            }
+        } else if pode && !cansado && !mexe && a.brincar.is_some_and(|s| agora.duration_since(mexeu).as_secs_f32() >= s) {
+            brinca = Brincadeira::nova(p, &a);
+            if let Some(b) = &mut brinca {
+                // primeiro o desenho, no mesmo lugar; só depois a seta de verdade some
+                b.quadro(p, &a, &formas[0].1, 0.0);
+                b.cam.mostrar(true);
+                apagar_seta();
+            }
+        }
         for (n, (id, f)) in formas.iter().enumerate() {
+            if n == 0 && brinca.is_some() {
+                continue;
+            }
             let quer = if qual == Some(n) { agora_mostra } else { QUIETO };
             if mostra[n] != quer {
                 mostra[n] = quer;
@@ -423,9 +506,23 @@ fn correr(c: &Controle) {
             }
         }
 
+        if let Some(b) = &brinca {
+            // a janelinha tem recados do Windows para receber, e nenhum interessa
+            let mut m = MSG::default();
+            unsafe {
+                while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                    DispatchMessageW(&m);
+                }
+            }
+            while janela::proximo().is_some() {}
+            if b.parada && b.volta.is_none() {
+                std::thread::sleep(Duration::from_millis(15));
+                continue;
+            }
+        }
         if pausa {
             std::thread::sleep(Duration::from_millis(400));
-        } else if mexe || agora.duration_since(mexeu) < Duration::from_millis(120) || baixo {
+        } else if brinca.is_some() || mexe || agora.duration_since(mexeu) < Duration::from_millis(120) || baixo {
             unsafe {
                 let _ = DwmFlush();
             }
@@ -443,7 +540,7 @@ fn correr(c: &Controle) {
 
 #[cfg(feature = "demo")]
 pub fn cenas(pasta: &std::path::Path) {
-    let a = Ajustes { miolo: 0x000000, borda: 0xFFFFFF, escala: 6.0, balanco: 1.0, clique: true, beirada: true, sacudir: true };
+    let a = Ajustes { miolo: 0x000000, borda: 0xFFFFFF, escala: 6.0, balanco: 1.0, clique: true, beirada: true, sacudir: true, brincar: None };
     let b = Ajustes { miolo: 0xFFFFFF, borda: 0x111111, escala: 1.0, ..a };
     let salvar = |n: &str, d: Option<(Pixmap, i32, i32)>| {
         if let Some((p, x, y)) = d {
@@ -479,7 +576,7 @@ pub fn cenas(pasta: &std::path::Path) {
 mod testes {
     use super::*;
 
-    const A: Ajustes = Ajustes { miolo: 0, borda: 0xFFFFFF, escala: 1.0, balanco: 1.0, clique: true, beirada: true, sacudir: true };
+    const A: Ajustes = Ajustes { miolo: 0, borda: 0xFFFFFF, escala: 1.0, balanco: 1.0, clique: true, beirada: true, sacudir: true, brincar: None };
 
     #[test]
     fn a_ponta_fica_no_lugar() {

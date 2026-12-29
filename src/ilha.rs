@@ -82,6 +82,8 @@ pub enum Ajuste {
     CursorClique,
     CursorBeirada,
     CursorSacudir,
+    CursorBrincar,
+    CursorEspera,
     Arquivos,
     Troca,
     TrocaIcones(bool),
@@ -144,6 +146,8 @@ const ORDEM: [Item; ITENS] =
     [Item::Controle, Item::Rede, Item::Volume, Item::Relogio, Item::Bateria, Item::Musica, Item::Bandeja];
 /// Ícones por linha no painel da bandeja.
 const COLUNAS: usize = 6;
+/// Segundos que o ponteiro pode esperar antes de começar a brincar.
+const ESPERAS: [f32; 11] = [2.0, 3.0, 4.0, 6.0, 8.0, 10.0, 15.0, 20.0, 30.0, 60.0, 120.0];
 
 pub struct Ilha {
     pub cam: Camada,
@@ -175,7 +179,7 @@ pub struct Ilha {
     saidas: Vec<Saida>,
     mesa: som::Mesa,
     pub redes: Redes,
-    chaves: [Suave; 21],
+    chaves: [Suave; 22],
     /// Aba aberta nos ajustes.
     pub aba: Aba,
     tempo_arrasto: Option<f32>,
@@ -247,7 +251,7 @@ impl Ilha {
             saidas: vec![],
             mesa: Default::default(),
             redes: Redes::default(),
-            chaves: [Suave::nova(0.0, 18.0); 21],
+            chaves: [Suave::nova(0.0, 18.0); 22],
             aba: Aba::Ilha,
             tempo_arrasto: None,
             aberta_em: Instant::now(),
@@ -315,7 +319,7 @@ impl Ilha {
                     Aba::Ilha => 604.0,
                     Aba::Dock => 660.0,
                     Aba::Janelas => 594.0,
-                    Aba::Mouse => 500.0,
+                    Aba::Mouse => 588.0,
                 },
             ),
         }
@@ -423,7 +427,7 @@ impl Ilha {
         self.saidas = v;
     }
 
-    fn valores_chaves(&self, est: &Estado) -> [bool; 21] {
+    fn valores_chaves(&self, est: &Estado) -> [bool; 22] {
         let c = &est.cfg;
         [
             c.recolher,
@@ -447,6 +451,7 @@ impl Ilha {
             c.dock_volume,
             c.dock_avisos,
             c.troca,
+            c.cursor_brincar,
         ]
     }
 
@@ -667,10 +672,11 @@ impl Ilha {
             A::Ajuste(Ajuste::BotoesTam) => est.cfg.botoes_tam = (9.0 + v * 11.0).round(),
             A::Ajuste(Ajuste::CursorTam) => est.cfg.cursor_tam = ((0.8 + v * 1.6) * 20.0).round() / 20.0,
             A::Ajuste(Ajuste::CursorBalanco) => est.cfg.cursor_balanco = (v * 1.6 * 20.0).round() / 20.0,
+            A::Ajuste(Ajuste::CursorEspera) => est.cfg.cursor_espera = ESPERAS[(v * (ESPERAS.len() - 1) as f32).round() as usize],
             A::Ajuste(Ajuste::DockZoom) => est.cfg.dock_zoom = ((1.0 + v) * 20.0).round() / 20.0,
             _ => {}
         }
-        est.dock_mudou |= matches!(z.acao, A::Ajuste(Ajuste::DockTam | Ajuste::DockZoom | Ajuste::BotoesTam | Ajuste::CursorTam | Ajuste::CursorBalanco));
+        est.dock_mudou |= matches!(z.acao, A::Ajuste(Ajuste::DockTam | Ajuste::DockZoom | Ajuste::BotoesTam | Ajuste::CursorTam | Ajuste::CursorBalanco | Ajuste::CursorEspera));
     }
 
     /// Ações sem volta pedem um segundo clique.
@@ -798,7 +804,8 @@ impl Ilha {
                     Ajuste::CursorClique => est.cfg.cursor_clique ^= true,
                     Ajuste::CursorBeirada => est.cfg.cursor_beirada ^= true,
                     Ajuste::CursorSacudir => est.cfg.cursor_sacudir ^= true,
-                    Ajuste::BotoesTam | Ajuste::CursorTam | Ajuste::CursorBalanco => {}
+                    Ajuste::CursorBrincar => est.cfg.cursor_brincar ^= true,
+                    Ajuste::BotoesTam | Ajuste::CursorTam | Ajuste::CursorBalanco | Ajuste::CursorEspera => {}
                     Ajuste::Dock => est.cfg.dock ^= true,
                     Ajuste::SemBarra => est.cfg.sem_barra ^= true,
                     Ajuste::Vidro => est.cfg.dock_vidro ^= true,
@@ -1309,6 +1316,7 @@ impl Ilha {
         let linhas: &[(usize, Ajuste, &str, &str)] = match self.aba {
             Aba::Mouse => &[
                 (13, Ajuste::Cursor, "Cursor do Cais", "Balança com o movimento, sem atrasar"),
+                (21, Ajuste::CursorBrincar, "Brincar quando fica parado", "Dança, pesca, dorme... até você mexer nele"),
                 (14, Ajuste::CursorClique, "Encolher no clique", ""),
                 (15, Ajuste::CursorBeirada, "Amassar na beirada da tela", ""),
                 (16, Ajuste::CursorSacudir, "Crescer ao sacudir", "Para achar o cursor na tela"),
@@ -1373,6 +1381,8 @@ impl Ilha {
             self.escolha(ui, y + 18.0, &[(a.0, "Preto", a.1), (b.0, "Branco", b.1), (d.0, "Destaque", d.1)]);
             self.deslizante(ui, y + 76.0, "Tamanho", (c.cursor_tam - 0.8) / 1.6, &porcento(c.cursor_tam), Ajuste::CursorTam);
             self.deslizante(ui, y + 110.0, "Balanço", c.cursor_balanco / 1.6, &porcento(c.cursor_balanco), Ajuste::CursorBalanco);
+            let k = ESPERAS.iter().position(|e| *e >= c.cursor_espera).unwrap_or(ESPERAS.len() - 1);
+            self.deslizante(ui, y + 144.0, "Brinca após", k as f32 / (ESPERAS.len() - 1) as f32, &format!("{:.0} s", c.cursor_espera), Ajuste::CursorEspera);
         } else if self.aba == Aba::Dock {
             ui.texto("Esconder a dock", 22.0, y, 13.5, MEDIO, branco(0.96), 200.0);
             let m = |e: Esconder| (Ajuste::DockModo(e), c.dock_modo == e);
