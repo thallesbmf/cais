@@ -368,6 +368,24 @@ struct Mare {
     /// Já cobriu a tela.
     cobriu: bool,
     saindo: bool,
+    /// Quantas conferidas seguidas ela não respondeu.
+    travada: u32,
+}
+
+impl Mare {
+    /// Desiste dela, e o Windows assume. Ninguém pode ficar preso atrás de uma tela que travou.
+    fn encerrar(&mut self) {
+        self.cobriu = true;
+        if self.tranca {
+            sistema::bloquear();
+        }
+        unsafe {
+            if let Ok(p) = OpenProcess(PROCESS_TERMINATE, false, self.pid) {
+                let _ = TerminateProcess(p, 0);
+                let _ = CloseHandle(p);
+            }
+        }
+    }
 }
 
 struct Cais {
@@ -775,7 +793,7 @@ impl Cais {
                 return;
             }
         };
-        self.mare = Some(Mare { pid: filho.id(), desde: Instant::now(), tranca, cobriu: false, saindo: false });
+        self.mare = Some(Mare { pid: filho.id(), desde: Instant::now(), tranca, cobriu: false, saindo: false, travada: 0 });
         janela::TRANCADO.store(true, Ordering::Relaxed);
         if let Some(c) = &self.cursor {
             c.pausar(true);
@@ -813,21 +831,21 @@ impl Cais {
 
     fn pulso_da_mare(&mut self) {
         let c = &self.est.cfg;
-        if let Some(m) = self.mare.as_mut().filter(|m| !m.cobriu && m.desde.elapsed() > Duration::from_secs(8)) {
-            log!("a tela de bloqueio não apareceu");
-            m.cobriu = true;
-            if m.tranca {
-                sistema::bloquear();
-            }
-            unsafe {
-                if let Ok(p) = OpenProcess(PROCESS_TERMINATE, false, m.pid) {
-                    let _ = TerminateProcess(p, 0);
-                    let _ = CloseHandle(p);
+        if let Some(m) = &mut self.mare {
+            if !m.cobriu && m.desde.elapsed() > Duration::from_secs(8) {
+                log!("a tela de bloqueio não apareceu");
+                m.encerrar();
+            } else if m.cobriu {
+                // o Windows diz que uma janela travou quando ela passa 5 segundos sem responder
+                let parou = unsafe { FindWindowW(bloqueio::CLASSE, None).is_ok_and(|h| IsHungAppWindow(h).as_bool()) };
+                m.travada = if parou { m.travada + 1 } else { 0 };
+                if m.travada == 10 {
+                    log!("a tela de bloqueio travou");
+                    m.encerrar();
                 }
             }
         } else if c.mare
             && c.mare_espera > 0
-            && self.mare.is_none()
             && self.segundos % 5 == 0
             && sistema::sem_mexer() >= Duration::from_secs(c.mare_espera as u64 * 60)
             && !self.dock.cheia

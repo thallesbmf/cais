@@ -34,7 +34,7 @@ use crate::sistema;
 use crate::trabalho::{Avisa, Nova};
 use cena::{Cena, Toque};
 
-const CLASSE: PCWSTR = w!("CaisMare");
+pub const CLASSE: PCWSTR = w!("CaisMare");
 /// Uma tecla apertada, que o fio do teclado segurou. Vem com o código dela.
 const AVISO_TECLA: u32 = WM_APP + 41;
 /// Tempo da tela até o relógio e a água pararem no lugar.

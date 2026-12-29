@@ -515,6 +515,10 @@ $h = [M]::FindWindow("CaisMare", [NullString]::Value); [F]::PostMessage($h, 0x2B
 "destrancado, ela saiu: $(Espera 8 { -not (Mare) })"; if (Mare) { $falhas += "a tela de bloqueio ficou depois de o Windows destrancar" }
 # encerrada a forca, o Windows se tranca
 Bloquear; $t = Diario "cais" "seria trancado"; Mare | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }; $v = Espera 5 { (Diario "cais" "seria trancado") -gt $t }; "encerrada a forca, o Windows se tranca: $v"; if (-not $v) { $falhas += "encerrar a tela de bloqueio deixou o PC aberto" }
+# travada, o Cais desiste dela e o Windows assume
+Add-Type -Namespace S -Name N -MemberDefinition '[DllImport("ntdll.dll")] public static extern int NtSuspendProcess(IntPtr h);'
+Bloquear; $t = Diario "cais" "seria trancado"; $m = Get-Process -Id (Mare).ProcessId; [S.N]::NtSuspendProcess($m.Handle) | Out-Null; $v = Espera 40 { -not (Mare) }; "travada, o Cais desistiu dela: $v"
+if (-not $v -or (Diario "cais" "seria trancado") -le $t) { $falhas += "uma tela de bloqueio travada prendeu a pessoa" }
 # sem pedir o PIN, e a foto na tela do Windows
 AbaBloqueio; Clique $cx ($r.t + 177); Clique $cx ($r.t + 273); Clique 60 660; $v = Espera 20 { (Diario "mare" "com a foto da mar") -gt 0 }; "foto na tela do Windows: $v"; if (-not $v) { $falhas += "a foto da mare nao foi para a tela do Windows" }
 $t = Diario "mare" "seria trancado"; Bloquear; Start-Sleep 1; Tecla 0x20; $v = Espera 8 { -not (Mare) }; "sem PIN, uma tecla entra: $v"; if (-not $v -or (Diario "mare" "seria trancado") -gt $t) { $falhas += "sem PIN, uma tecla nao bastou" }

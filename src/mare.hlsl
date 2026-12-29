@@ -60,8 +60,8 @@ float3 mundo(float2 p, float nivel) {
         v.g = foto(p + dobra, nivel + 2.2).g;
         v.b = foto(p + dobra * .88, nivel + 2.2).b;
         float a = saturate((p.y - caixa.y) / caixa.w);
-        // sobre um papel de parede claro, o vidro clareia menos e ganha sombra, para não virar papel branco
-        float claro = numero.w;
+        // sobre um pedaço claro, o vidro clareia menos e ganha sombra, para não virar papel branco
+        float claro = max(numero.w, smoothstep(.45, .85, dot(v, float3(.299, .587, .114))));
         v = lerp(v * lerp(1.30, .98, claro) + .03, 1, numero.y * lerp(1, .36, a * a * .6 + a * .4) * lerp(1, .72, claro));
         float luz = dot(n, float2(-.447, -.894)), fio = smoothstep(.72, 1, k);
         v += fio * (max(luz, 0) * .75 + max(-luz, 0) * lerp(.30, -.10, claro)) + pow(max(luz, 0), 3) * k * k * .12;
