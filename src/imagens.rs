@@ -95,6 +95,11 @@ impl Icone {
     }
 }
 
+/// Um ícone em um tamanho só, já no tamanho em que vai aparecer.
+pub fn ajustado(img: Pixmap, lado: u32) -> Option<Pixmap> {
+    crate::grafico::reduzir(&enquadrar(img)?, lado, lado)
+}
+
 /// Onde o desenho começa e acaba, e quantos pontos ele tem. `margem` deixa a beirada de fora.
 fn area_do_desenho(img: &Pixmap, margem: u32) -> (u32, u32, u32, u32, u32) {
     let (w, h) = (img.width(), img.height());

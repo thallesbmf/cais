@@ -7,6 +7,7 @@ mod audio;
 mod bandeja;
 mod barra_windows;
 mod bluetooth;
+mod busca;
 mod campo;
 mod casca;
 mod config;
@@ -17,6 +18,7 @@ mod icones;
 mod icones_dados;
 mod ilha;
 mod imagens;
+mod inicio;
 mod janela;
 mod janelas_abertas;
 mod menu;
@@ -27,6 +29,7 @@ mod texto;
 mod trabalho;
 mod ui;
 mod vidro;
+mod vitrine;
 mod wifi;
 
 #[cfg(feature = "demo")]
@@ -193,6 +196,9 @@ struct Cais {
     ilha: Ilha,
     dock: Dock,
     menu: Menu,
+    inicio: inicio::Inicio,
+    /// A atenção à tecla Windows está ligada.
+    tecla_inicio: bool,
     janelas: apps::Janelas,
     /// Como a barra do Windows estava antes de ser escondida.
     barra: Option<u32>,
@@ -214,7 +220,7 @@ struct Cais {
 
 impl Cais {
     fn novo() -> Result<Cais> {
-        for c in [w!("CaisCentral"), w!("CaisIlha"), w!("CaisDock"), w!("CaisBorda"), w!("CaisMenu"), cristal::CLASSE] {
+        for c in [w!("CaisCentral"), w!("CaisIlha"), w!("CaisDock"), w!("CaisBorda"), w!("CaisMenu"), w!("CaisInicio"), cristal::CLASSE] {
             janela::registrar_classe(c);
         }
         let central = janela::criar_central(w!("CaisCentral"))?;
@@ -255,6 +261,8 @@ impl Cais {
                 Camada::nova(w!("CaisBorda"), w!("Cais - borda"))?,
             ),
             menu: Menu::novo(Camada::nova(w!("CaisMenu"), w!("Cais - menu"))?),
+            inicio: inicio::Inicio::novo(Camada::nova(w!("CaisInicio"), w!("Cais - iniciar"))?, avisa.clone()),
+            tecla_inicio: false,
             janelas: Default::default(),
             barra: None,
             reservado: 0,
@@ -297,7 +305,9 @@ impl Cais {
         if self.modo_vidro.1 {
             return;
         }
-        let Some(ok) = self.dock.cristal.as_ref().and_then(|c| c.funciona()) else { return };
+        let (tinta, forca) = dock::tinta_do_vidro(self.est.escuro);
+        let brilho = ((tinta & 255) as f32 * forca) as u32;
+        let Some(ok) = self.dock.cristal.as_ref().and_then(|c| c.funciona(brilho)) else { return };
         log!("vidro {:?}: {}", self.modo_vidro.0, if ok { "funciona" } else { "saiu preto" });
         if ok {
             self.modo_vidro.1 = true;
@@ -308,8 +318,91 @@ impl Cais {
         self.dock.sujo = true;
     }
 
+    /// Onde o menu Iniciar se apoia: logo acima da dock, ou perto do pé da tela sem ela.
+    fn chao_inicio(&self) -> i32 {
+        let base = match self.est.cfg.dock {
+            true => self.dock.lugar(&self.mon, &self.est.cfg).top,
+            false => self.mon.livre.bottom,
+        };
+        base - (12.0 * self.mon.escala) as i32
+    }
+
+    fn alternar_inicio(&mut self) {
+        if !self.est.cfg.inicio {
+            return janela::teclas(&[VK_LWIN]);
+        }
+        if self.inicio.aberto {
+            return self.fechar_inicio();
+        }
+        self.ilha.fechar();
+        self.menu.fechar();
+        if self.est.cfg.dock_vidro && sistema::transparencia() {
+            self.inicio.cristal = self.novo_vidro(w!("Cais - vidro do iniciar"));
+        }
+        self.inicio.abrir(&self.mon);
+        self.inicio.cam.mostrar(true);
+        self.inicio.cam.para_cima();
+        self.inicio.cam.focar(true);
+    }
+
+    fn fechar_inicio(&mut self) {
+        if self.inicio.aberto {
+            self.inicio.fechar();
+            self.inicio.cam.focar(false);
+        }
+    }
+
+    /// Faz o que o menu Iniciar pediu.
+    fn saida_inicio(&mut self, s: inicio::Saida) {
+        use inicio::Saida;
+        match s {
+            Saida::Nada => {}
+            Saida::Fechar => self.fechar_inicio(),
+            Saida::Abrir(o) => {
+                // o app novo precisa de licença para vir para a frente
+                unsafe {
+                    let _ = AllowSetForegroundWindow(ASFW_ANY);
+                }
+                let _ = self.serv.casca.send(Pedido::Abrir(o));
+                self.fechar_inicio();
+            }
+            Saida::MenuApp(i) => {
+                let Some(a) = self.inicio.apps.get(i) else { return };
+                let mut v = vec![Linha::nova("Abrir", Some(Ico::AbrirFora), M::AppAbrir(i))];
+                if !a.exe.is_empty() {
+                    v.push(Linha::nova("Executar como administrador", Some(Ico::Cadeado), M::AppAdmin(i)));
+                }
+                v.push(Linha::nova("Manter na dock", Some(Ico::Alfinete), M::AppFixar(i)));
+                if !a.exe.is_empty() {
+                    v.push(Linha::nova("Mostrar na pasta", Some(Ico::Pasta), M::AppPasta(i)));
+                }
+                v.push(Linha::Risco);
+                v.push(Linha::nova("Desinstalar…", Some(Ico::Lixeira), M::AppRemover));
+                self.menu_no_mouse(v);
+            }
+            Saida::MenuEnergia => self.menu_no_mouse(vec![
+                Linha::nova("Bloquear", Some(Ico::Cadeado), M::Bloquear),
+                Linha::nova("Suspender", Some(Ico::Lua), M::Suspender),
+                Linha::Risco,
+                Linha::nova("Reiniciar", Some(Ico::Reiniciar), M::Reiniciar),
+                Linha::perigo("Desligar", Some(Ico::Energia), M::Desligar),
+            ]),
+        }
+    }
+
+    fn menu_no_mouse(&mut self, v: Vec<Linha>) {
+        let (x, y) = janela::mouse();
+        self.menu.abrir(v, x, y + (6.0 * self.mon.escala) as i32, &self.tipos);
+        self.menu.cam.mostrar(true);
+        self.menu.cam.para_cima();
+    }
+
     /// Pega as teclas de volume, para o aviso ser o da ilha e não o do Windows.
     fn rever_teclas(&mut self) {
+        if self.est.cfg.inicio != self.tecla_inicio {
+            self.tecla_inicio = self.est.cfg.inicio;
+            janela::ouvir_tecla_inicio(self.central, self.tecla_inicio);
+        }
         let quer = self.est.cfg.teclas_som;
         if quer == self.teclas_som {
             return;
@@ -350,9 +443,12 @@ impl Cais {
         self.aplicar_dock();
         self.ilha.quadro(&self.est, &self.tipos, &self.mon, 0.016);
         self.ilha.cam.mostrar(true);
+        if self.est.cfg.inicio {
+            self.inicio.preparar();
+        }
 
         let (mut batendo, mut ouvindo) = (false, false);
-        let (mut m_ilha, mut m_dock, mut m_menu) = (false, false, false);
+        let (mut m_ilha, mut m_dock, mut m_menu, mut m_inicio) = (false, false, false, false);
         let mut antes = Instant::now();
         loop {
             let mut m = MSG::default();
@@ -390,7 +486,7 @@ impl Cais {
                 ouvindo = quer;
                 janela::ouvir_cliques(self.central, quer);
             }
-            let quer = self.ilha.precisa_batida(&self.est);
+            let quer = self.ilha.precisa_batida(&self.est) || self.inicio.aberto;
             if quer != batendo {
                 batendo = quer;
                 unsafe {
@@ -402,7 +498,7 @@ impl Cais {
             }
 
             let agora = Instant::now();
-            let andando = m_ilha || m_dock || m_menu;
+            let andando = m_ilha || m_dock || m_menu || m_inicio;
             let dt = if andando { agora.duration_since(antes).as_secs_f32().min(0.05) } else { 0.016 };
             antes = agora;
             let (est, tipos, mon) = (&self.est, &self.tipos, &self.mon);
@@ -411,7 +507,22 @@ impl Cais {
                 self.menu.cam.mostrar(true);
                 m_menu = self.menu.quadro(est.acento, tipos, mon, dt);
             }
+            if self.inicio.sujo || m_inicio {
+                let chao = self.chao_inicio();
+                let (est, tipos, mon) = (&self.est, &self.tipos, &self.mon);
+                m_inicio = self.inicio.quadro(est.acento, tipos, mon, chao, dt);
+                self.inicio.cam.mostrar(self.inicio.a_vista());
+                if !self.inicio.a_vista() {
+                    // fechado, o vidro sai de vez: não gasta placa de vídeo à toa
+                    self.inicio.cristal = None;
+                    m_inicio = false;
+                }
+            }
+            let (est, tipos, mon) = (&self.est, &self.tipos, &self.mon);
             self.dock.segura = self.menu.aberto();
+            if self.dock.presa != self.inicio.aberto {
+                (self.dock.presa, self.dock.sujo) = (self.inicio.aberto, true);
+            }
             if est.cfg.dock && (m_dock || self.dock.sujo) {
                 m_dock = self.dock.quadro(est, tipos, mon, dt);
                 let some = self.dock.escondida();
@@ -424,7 +535,7 @@ impl Cais {
                 m_dock = false;
             }
 
-            if m_ilha || m_dock || m_menu {
+            if m_ilha || m_dock || m_menu || m_inicio {
                 unsafe {
                     let _ = DwmFlush();
                 }
@@ -564,12 +675,15 @@ impl Cais {
 
     /// Devolve `true` para encerrar o app.
     fn tratar(&mut self, ev: Ev) -> bool {
-        let (ilha, dock) = (self.ilha.cam.h, self.dock.cam.h);
+        let (ilha, dock, ini) = (self.ilha.cam.h, self.dock.cam.h, self.inicio.cam.h);
         let (est, serv) = (&mut self.est, &self.serv);
         match ev {
             Ev::Move(h, x, y) if h == ilha => self.ilha.moveu(x, y, est, serv),
             Ev::Sai(h) if h == ilha => self.ilha.saiu(),
-            Ev::Baixo(h, x, y) if h == ilha => self.ilha.baixo(x, y, est, serv),
+            Ev::Baixo(h, x, y) if h == ilha => {
+                self.ilha.baixo(x, y, est, serv);
+                self.fechar_inicio();
+            }
             Ev::Cima(h, x, y) if h == ilha => return self.ilha.cima(x, y, est, serv),
             Ev::Direito(h, x, y) if h == ilha => self.ilha.direito(x, y, est, serv),
             Ev::Meio(h, ..) if h == ilha => self.ilha.meio(est, serv),
@@ -578,11 +692,18 @@ impl Cais {
             Ev::Move(h, ..) if h == self.dock.gatilho.h => self.dock.chamada(),
             Ev::Move(h, x, y) if h == dock => self.dock.moveu(x, y),
             Ev::Sai(h) if h == dock => self.dock.saiu(),
-            Ev::Baixo(h, x, y) if h == dock => self.dock.baixo(x, y),
+            Ev::Baixo(h, x, y) if h == dock => {
+                self.dock.baixo(x, y);
+                if self.dock.apertou_app() {
+                    self.fechar_inicio();
+                }
+            }
             Ev::Meio(h, x, y) if h == dock => self.dock.meio(x, y, serv),
             Ev::Cima(h, x, y) if h == dock => {
-                if self.dock.cima(x, y, serv) == Gesto::Fixados {
-                    self.guardar_fixados();
+                match self.dock.cima(x, y, serv) {
+                    Gesto::Fixados => self.guardar_fixados(),
+                    Gesto::Inicio => self.alternar_inicio(),
+                    _ => {}
                 }
             }
             Ev::Direito(h, x, y) if h == dock => {
@@ -600,6 +721,29 @@ impl Cais {
                 }
             }
 
+            Ev::Move(h, x, y) if h == ini => self.inicio.moveu(x, y),
+            Ev::Sai(h) if h == ini => self.inicio.saiu(),
+            Ev::Baixo(h, x, y) if h == ini => self.inicio.baixo(x, y),
+            Ev::Roda(h, d) if h == ini => self.inicio.roda(d),
+            Ev::Cima(h, x, y) if h == ini => {
+                let s = self.inicio.cima(x, y);
+                self.saida_inicio(s);
+            }
+            Ev::Direito(h, x, y) if h == ini => {
+                let s = self.inicio.direito(x, y);
+                self.saida_inicio(s);
+            }
+            Ev::SemFoco(h) if h == ini => self.fechar_inicio(),
+            Ev::TeclaInicio => self.alternar_inicio(),
+            Ev::Letra(c) if self.inicio.aberto => self.inicio.letra(c),
+            Ev::Tecla(k) if self.inicio.aberto => {
+                if self.menu.aberto() {
+                    self.menu.fechar();
+                } else {
+                    let s = self.inicio.tecla(k);
+                    self.saida_inicio(s);
+                }
+            }
             Ev::Letra(c) => self.ilha.letra(c),
             Ev::Tecla(k) => self.ilha.tecla(k, serv),
             Ev::SemFoco(h) if h == ilha => {
@@ -609,7 +753,12 @@ impl Cais {
             }
 
             Ev::Relogio(PULSO) => self.pulso(),
-            Ev::Relogio(BATIDA) => self.ilha.batida(est, serv),
+            Ev::Relogio(BATIDA) => {
+                self.ilha.batida(est, serv);
+                if self.inicio.aberto {
+                    self.inicio.batida();
+                }
+            }
             Ev::Relogio(LISTA) => {
                 unsafe {
                     let _ = KillTimer(Some(self.central), LISTA);
@@ -754,6 +903,10 @@ impl Cais {
                 Nova::Bandeja(r) => {
                     bandeja::anotar(&mut est.bandeja, r);
                 }
+                Nova::Inicio(n) => {
+                    self.inicio.chegou(n);
+                    continue;
+                }
                 Nova::Lixeira(c) => {
                     self.dock.lixeira(c, &self.serv);
                     continue;
@@ -833,6 +986,34 @@ impl Cais {
             M::Esvaziar => _ = self.serv.casca.send(Pedido::EsvaziarLixeira),
             M::Ajustes => self.abrir_ajustes(true),
             M::Sair => return true,
+            M::AppAbrir(i) | M::AppAdmin(i) | M::AppFixar(i) | M::AppPasta(i) => {
+                let Some(app) = self.inicio.apps.get(i).cloned() else { return false };
+                let abrir = format!("shell:AppsFolder\\{}", app.id);
+                match a {
+                    M::AppAbrir(_) => self.saida_inicio(inicio::Saida::Abrir(abrir)),
+                    M::AppAdmin(_) => {
+                        self.fechar_inicio();
+                        sistema::abrir_como_admin(&app.exe);
+                    }
+                    M::AppPasta(_) => {
+                        self.fechar_inicio();
+                        sistema::mostrar_na_pasta(&app.exe);
+                    }
+                    _ => {
+                        self.dock.fixar_novo(app.nome, abrir, app.id, app.exe, &self.serv);
+                        self.guardar_fixados();
+                    }
+                }
+            }
+            M::AppRemover => self.saida_inicio(inicio::Saida::Abrir("ms-settings:appsfeatures".into())),
+            M::Bloquear | M::Suspender | M::Reiniciar | M::Desligar => {
+                self.fechar_inicio();
+                match a {
+                    M::Bloquear => sistema::bloquear(),
+                    M::Suspender => sistema::suspender(),
+                    _ => sistema::desligar(a == M::Reiniciar),
+                }
+            }
         }
         false
     }

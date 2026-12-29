@@ -103,4 +103,19 @@ pub fn cenas(c: &mut Cais) {
         d.quadro(&c.est, &c.tipos, &c.mon, 0.016);
     }
     log!("dock: {:.3} ms por quadro", t.elapsed().as_secs_f64() * 5.0);
+    for (busca, nome) in [("", "16_inicio"), ("mu", "17_busca"), ("12,5% * 80", "18_conta")] {
+        c.inicio.fingir(&c.mon, busca);
+        for _ in 0..200 {
+            if !c.inicio.quadro(c.est.acento, &c.tipos, &c.mon, 980, 1.0 / 60.0) {
+                break;
+            }
+        }
+        c.inicio.cam.salvar(&format!("{nome}.bgra"));
+    }
+    let t = Instant::now();
+    for i in 0..100 {
+        c.inicio.moveu(100 + i, 300);
+        c.inicio.quadro(c.est.acento, &c.tipos, &c.mon, 980, 0.0);
+    }
+    log!("iniciar: {:.3} ms por quadro", t.elapsed().as_secs_f64() * 10.0);
 }

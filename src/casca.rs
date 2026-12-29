@@ -15,7 +15,7 @@ pub enum Pedido {
     EsvaziarLixeira,
 }
 
-fn com_casca(f: impl FnOnce()) {
+pub fn com_casca(f: impl FnOnce()) {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
         f();

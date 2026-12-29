@@ -215,8 +215,9 @@ impl Cristal {
     }
 
     /// Olha a tela para saber se o Windows entregou mesmo o que está atrás. Onde ele não consegue
-    /// (sem placa de vídeo, por exemplo) o vidro sai preto. `None`: ainda não dá para dizer.
-    pub fn funciona(&self) -> Option<bool> {
+    /// (sem placa de vídeo, por exemplo) o vidro sai preto. `tinta` é o brilho do que foi pintado
+    /// por cima. `None`: ainda não dá para dizer.
+    pub fn funciona(&self, tinta: u32) -> Option<bool> {
         let p = self.placa.filter(|p| self.visivel && p.alfa > 0.99)?;
         let claro = |x: f32, y: f32| unsafe {
             let dc = GetDC(None);
@@ -229,7 +230,7 @@ impl Cristal {
         let dentro = alturas.map(|y| claro(p.x + 4.0, y)).into_iter().max()?;
         let fora = alturas.map(|y| claro(p.x - 26.0, y)).into_iter().min()?;
         match (dentro, fora) {
-            (d, _) if d > 24 => Some(true),
+            (d, _) if d > tinta + 22 => Some(true),
             (_, f) if f > 60 => Some(false),
             _ => None,
         }

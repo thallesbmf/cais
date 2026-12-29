@@ -56,6 +56,11 @@ impl Campo {
         self.letras.splice(a..b, v);
     }
 
+    /// Põe um texto qualquer na área de transferência.
+    pub fn copiar(&self, s: &str) {
+        copiar(s);
+    }
+
     pub fn letra(&mut self, c: char) -> Pedido {
         if c.is_control() {
             return Pedido::Nada;

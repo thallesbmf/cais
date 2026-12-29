@@ -44,6 +44,7 @@ pub enum Nova {
     /// Uma tentativa de conexão terminou, com a explicação se deu errado.
     Conexao { rede: String, erro: Option<String> },
     Aparelhos(Vec<bluetooth::Aparelho>),
+    Inicio(crate::vitrine::Novidade),
 }
 
 #[derive(Clone)]

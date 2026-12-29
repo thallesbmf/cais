@@ -388,6 +388,11 @@ fn ler_atalho(p: &Path) -> Option<(Fixado, bool)> {
     }
 }
 
+/// Para onde um atalho aponta.
+pub fn alvo_do_atalho(p: &Path) -> Option<String> {
+    ler_atalho(p).map(|a| a.0.quem.exe).filter(|e| !e.is_empty())
+}
+
 // ------------------------------------------------------------------ menu Iniciar
 
 /// Os atalhos do menu Iniciar. Eles sabem o nome que a pessoa conhece e o jeito certo de abrir

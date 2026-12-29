@@ -45,6 +45,8 @@ pub enum Ev {
     Tecla(VIRTUAL_KEY),
     /// A janela com foco perdeu a vez para outra.
     SemFoco(HWND),
+    /// A tecla Windows foi apertada e solta sozinha.
+    TeclaInicio,
     /// Uma das teclas que o Cais pediu para o Windows.
     Atalho(u32),
     /// Outro programa minimizou uma janela nossa.
@@ -55,6 +57,9 @@ pub enum Ev {
 thread_local! {
     static FILA: RefCell<VecDeque<Ev>> = const { RefCell::new(VecDeque::new()) };
     static ESPECIAIS: RefCell<(u32, u32)> = const { RefCell::new((0, 0)) };
+    /// A tecla Windows está no fundo, e nada mais foi apertado junto.
+    static INICIO: std::cell::Cell<(bool, bool)> = const { std::cell::Cell::new((false, false)) };
+    static INICIO_EM: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
     /// Primeira metade de um caractere que vem em duas mensagens (emoji).
     static METADE: std::cell::Cell<u16> = const { std::cell::Cell::new(0) };
 }
@@ -126,7 +131,7 @@ unsafe extern "system" fn procedimento(h: HWND, m: u32, w: WPARAM, l: LPARAM) ->
         WM_MBUTTONUP => anotar(Ev::Meio(h, x, y)),
         WM_MOUSEWHEEL => anotar(Ev::Roda(h, ((w.0 >> 16) & 0xFFFF) as i16 as i32)),
         WM_INPUT => {
-            if clique_bruto(l) {
+            if entrada_bruta(l) {
                 anotar(Ev::CliqueGlobal);
             }
             return unsafe { DefWindowProcW(h, m, w, l) };
@@ -174,32 +179,84 @@ unsafe extern "system" fn procedimento(h: HWND, m: u32, w: WPARAM, l: LPARAM) ->
     LRESULT(0)
 }
 
-fn clique_bruto(l: LPARAM) -> bool {
+/// Uma tecla que não existe em teclado nenhum. Apertada junto da tecla Windows, faz o Windows
+/// entender que é um atalho e não abrir o menu dele.
+const MASCARA: VIRTUAL_KEY = VIRTUAL_KEY(0xE8);
+
+/// Avisos crus do mouse e do teclado. Devolve `true` se um botão do mouse desceu.
+fn entrada_bruta(l: LPARAM) -> bool {
     unsafe {
         let mut r = RAWINPUT::default();
         let mut n = size_of::<RAWINPUT>() as u32;
         let cab = size_of::<RAWINPUTHEADER>() as u32;
         let lido = GetRawInputData(HRAWINPUT(l.0 as *mut _), RID_INPUT, Some(&mut r as *mut _ as *mut _), &mut n, cab);
-        if lido == u32::MAX || r.header.dwType != RIM_TYPEMOUSE.0 {
+        if lido == u32::MAX {
             return false;
         }
-        let b = r.data.mouse.Anonymous.Anonymous.usButtonFlags as u32;
-        b & (RI_MOUSE_LEFT_BUTTON_DOWN | RI_MOUSE_RIGHT_BUTTON_DOWN | RI_MOUSE_MIDDLE_BUTTON_DOWN) != 0
+        let desceu = r.header.dwType == RIM_TYPEMOUSE.0
+            && r.data.mouse.Anonymous.Anonymous.usButtonFlags as u32
+                & (RI_MOUSE_LEFT_BUTTON_DOWN | RI_MOUSE_RIGHT_BUTTON_DOWN | RI_MOUSE_MIDDLE_BUTTON_DOWN)
+                != 0;
+        if r.header.dwType == RIM_TYPEKEYBOARD.0 {
+            let k = r.data.keyboard;
+            tecla_bruta(VIRTUAL_KEY(k.VKey), k.Flags as u32 & RI_KEY_BREAK != 0);
+        }
+        if desceu {
+            let (baixa, _) = INICIO.get();
+            INICIO.set((baixa, false));
+        }
+        desceu
+    }
+}
+
+fn tecla_bruta(k: VIRTUAL_KEY, soltou: bool) {
+    let (mut baixa, sozinha) = INICIO.get();
+    if matches!(k, VK_LWIN | VK_RWIN) && !soltou {
+        // segurar a tecla repete o aviso sem parar. Um aviso depois de muito tempo é um aperto
+        // novo: o anterior foi solto na tela de bloqueio, onde ninguém avisa
+        let antes = INICIO_EM.replace(Some(std::time::Instant::now()));
+        baixa &= antes.is_some_and(|t| t.elapsed().as_millis() < 1300);
+    }
+    match (k, soltou) {
+        (VK_LWIN | VK_RWIN, false) if !baixa => {
+            INICIO.set((true, true));
+            teclas(&[MASCARA]);
+        }
+        (VK_LWIN | VK_RWIN, false) => {}
+        (VK_LWIN | VK_RWIN, true) => {
+            INICIO.set((false, false));
+            if baixa && sozinha {
+                anotar(Ev::TeclaInicio);
+            }
+        }
+        (MASCARA, _) | (_, true) => {}
+        _ => INICIO.set((baixa, false)),
+    }
+}
+
+fn aparelho_bruto(central: HWND, uso: u16, sim: bool) {
+    let d = RAWINPUTDEVICE {
+        usUsagePage: 1,
+        usUsage: uso,
+        dwFlags: if sim { RIDEV_INPUTSINK } else { RIDEV_REMOVE },
+        hwndTarget: if sim { central } else { HWND::default() },
+    };
+    if let Err(e) = unsafe { RegisterRawInputDevices(&[d], size_of::<RAWINPUTDEVICE>() as u32) } {
+        crate::log!("entrada crua ({uso}): {e}");
     }
 }
 
 /// Liga ou desliga o aviso de cliques em qualquer lugar da tela. Fica ligado só enquanto
 /// há um painel aberto, para saber quando fechar.
 pub fn ouvir_cliques(central: HWND, sim: bool) {
-    let d = RAWINPUTDEVICE {
-        usUsagePage: 1,
-        usUsage: 2,
-        dwFlags: if sim { RIDEV_INPUTSINK } else { RIDEV_REMOVE },
-        hwndTarget: if sim { central } else { HWND::default() },
-    };
-    if let Err(e) = unsafe { RegisterRawInputDevices(&[d], size_of::<RAWINPUTDEVICE>() as u32) } {
-        crate::log!("cliques globais: {e}");
-    }
+    aparelho_bruto(central, 2, sim);
+}
+
+/// Liga ou desliga a atenção à tecla Windows. As outras teclas só servem para saber que ela
+/// não foi apertada sozinha; nenhuma é guardada.
+pub fn ouvir_tecla_inicio(central: HWND, sim: bool) {
+    INICIO.set((false, false));
+    aparelho_bruto(central, 6, sim);
 }
 
 pub fn registrar_classe(nome: PCWSTR) {
@@ -250,6 +307,8 @@ pub struct Camada {
     pub x: i32,
     pub y: i32,
     visivel: bool,
+    /// Opacidade da janela inteira, sem precisar redesenhar.
+    pub alfa: f32,
     /// Quem estava na frente antes de esta janela pedir o teclado.
     antes: Option<HWND>,
 }
@@ -272,13 +331,13 @@ impl Camada {
                 Some(inst.into()),
                 None,
             )?;
-            Ok(Camada { h, tela: None, x: 0, y: 0, visivel: false, antes: None })
+            Ok(Camada { h, tela: None, x: 0, y: 0, visivel: false, alfa: 1.0, antes: None })
         }
     }
 
     /// Um lugar vago, para emprestar a janela de verdade durante o desenho.
     pub fn vazia() -> Camada {
-        Camada { h: HWND::default(), tela: None, x: 0, y: 0, visivel: false, antes: None }
+        Camada { h: HWND::default(), tela: None, x: 0, y: 0, visivel: false, alfa: 1.0, antes: None }
     }
 
     pub fn visivel(&self) -> bool {
@@ -309,6 +368,9 @@ impl Camada {
             if sim {
                 self.antes = Some(na_frente);
                 SetWindowLongW(self.h, GWL_EXSTYLE, (ex & !WS_EX_NOACTIVATE.0) as i32);
+                // um movimento de mouse de zero pixels: sem ele o Windows recusa a troca quando
+                // quem chamou foi o teclado
+                SendInput(&[INPUT { r#type: INPUT_MOUSE, ..Default::default() }], size_of::<INPUT>() as i32);
                 if !SetForegroundWindow(self.h).as_bool() {
                     SwitchToThisWindow(self.h, true);
                 }
@@ -351,20 +413,31 @@ impl Camada {
         let Some(t) = &mut self.tela else { return };
         t.bytes().fill(0);
         pinta(t.pix());
+        self.mover(x, y);
+    }
+
+    /// Já há um desenho deste tamanho guardado?
+    pub fn pronta(&self, larg: i32, alt: i32) -> bool {
+        matches!(&self.tela, Some(t) if t.larg == larg && t.alt == alt)
+    }
+
+    /// Entrega ao Windows o desenho que já está pronto, na posição e na opacidade dadas.
+    pub fn mover(&mut self, x: i32, y: i32) {
+        let Some(t) = &self.tela else { return };
         (self.x, self.y) = (x, y);
         unsafe {
             let _ = GdiFlush();
             let mistura = BLENDFUNCTION {
                 BlendOp: AC_SRC_OVER as u8,
                 BlendFlags: 0,
-                SourceConstantAlpha: 255,
+                SourceConstantAlpha: (self.alfa.clamp(0.0, 1.0) * 255.0).round() as u8,
                 AlphaFormat: AC_SRC_ALPHA as u8,
             };
             let r = UpdateLayeredWindow(
                 self.h,
                 None,
                 Some(&POINT { x, y }),
-                Some(&SIZE { cx: larg, cy: alt }),
+                Some(&SIZE { cx: t.larg, cy: t.alt }),
                 Some(t.dc),
                 Some(&POINT { x: 0, y: 0 }),
                 COLORREF(0),
@@ -372,7 +445,7 @@ impl Camada {
                 ULW_ALPHA,
             );
             if let Err(e) = r {
-                crate::log!("falha ao entregar quadro {larg}x{alt}: {e}");
+                crate::log!("falha ao entregar quadro {}x{}: {e}", t.larg, t.alt);
             }
         }
     }

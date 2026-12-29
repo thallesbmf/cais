@@ -170,6 +170,18 @@ pub fn abrir(o_que: &str, args: &str) {
     }
 }
 
+/// O Windows pergunta antes, como sempre.
+pub fn abrir_como_admin(exe: &str) {
+    let e = HSTRING::from(exe);
+    std::thread::spawn(move || unsafe {
+        ShellExecuteW(None, w!("runas"), &e, PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
+    });
+}
+
+pub fn mostrar_na_pasta(arquivo: &str) {
+    abrir("explorer.exe", &format!("/select,\"{arquivo}\""));
+}
+
 pub fn bloquear() {
     unsafe {
         let _ = windows::Win32::System::Shutdown::LockWorkStation();
