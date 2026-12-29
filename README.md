@@ -11,6 +11,8 @@ Uma ilha no alto da tela e uma dock embaixo, para o Windows 11. Feito em Rust, s
 - **Volume** com a roda do mouse em cima da ilha. O botão do meio silencia.
 - **Recolhe** em uma linha fina quando uma janela ocupa o lugar dela. Encostar o mouse no alto da tela traz de volta.
 - **Dock** com seus apps, onda de zoom, vidro fosco, menu e lixeira. A barra do Windows fica escondida e volta sozinha quando o Cais fecha.
+- **Menu Iniciar** próprio, com busca de apps, arquivos e ajustes. Abre no botão da dock e na tecla Windows.
+- **Wi-Fi e Bluetooth** com listas próprias, e o aviso de volume na ilha.
 - **Bandeja**: os ícones dos programas (Discord, Steam...) ficam na setinha da ilha.
 - **Some** quando um jogo ou vídeo está em tela cheia.
 
@@ -20,7 +22,7 @@ Clique com o botão direito na ilha para abrir os ajustes e para sair.
 
 Baixe o `Cais.exe` em [Releases](../../releases) e abra. O app ainda não tem assinatura digital, então o Windows pode mostrar um aviso azul: clique em **Mais informações** e depois em **Executar assim mesmo**.
 
-Os ajustes e o diário ficam em `%LOCALAPPDATA%\Cais`. O app não usa a internet.
+Os ajustes e o diário ficam em `%LOCALAPPDATA%\Cais`. O app não envia nada para a internet. Do teclado, ele só repara se a tecla Windows foi apertada sozinha e nas teclas de volume.
 
 ## Como compilar
 

@@ -115,17 +115,31 @@ Start-Sleep 2; [System.Windows.Forms.Application]::DoEvents()
 Clique ($r.r - 64) $cy; Mover ($cx - 115) ($r.t + 78); Foto "a-bandeja"
 Clique 60 200; $ni.Visible = $false; $ni.Dispose()
 
-# menu Iniciar com a barra escondida
-[F]::keybd_event(0x5B, 0, 0, 0); [F]::keybd_event(0x5B, 0, 2, 0); Start-Sleep 3; Foto "b-iniciar"
-"com o Iniciar aberto, barra do Windows: $(Barra)"
-[F]::keybd_event(0x1B, 0, 0, 0); [F]::keybd_event(0x1B, 0, 2, 0); Start-Sleep 2
+# menu Iniciar do Cais, pela tecla Windows
+function Tecla($k, $ms = 90) { [F]::keybd_event($k, 0, 0, 0); Start-Sleep -Milliseconds $ms; [F]::keybd_event($k, 0, 2, 0); Start-Sleep -Milliseconds 150 }
+function NaFrente { $sb = New-Object System.Text.StringBuilder 100; [F]::GetClassName([F]::GetForegroundWindow(), $sb, 100) | Out-Null; "$sb" }
+$ini = [M]::FindWindow("CaisInicio", "Cais - iniciar")
+Tecla 0x5B; Start-Sleep 5; Foto "b-iniciar"
+"tecla Windows: menu do Cais $([M]::IsWindowVisible($ini)), na frente: $(NaFrente), barra do Windows: $(Barra)"
+if (-not [M]::IsWindowVisible($ini)) { $falhas += "a tecla Windows nao abriu o menu do Cais" }
+if ((NaFrente) -ne "CaisInicio") { $falhas += "o menu do Cais nao ficou com o teclado" }
+0x4E, 0x4F, 0x54, 0x45 | ForEach-Object { Tecla $_ 40 }; Start-Sleep 3; Foto "g-busca"
+Tecla 0x0D; Start-Sleep 5
+$np = Get-Process | Where-Object { $_.ProcessName -like "*notepad*" }
+"Enter na busca por note abriu o Bloco de Notas: $([bool]$np); menu visivel: $([M]::IsWindowVisible($ini))"
+if (-not $np) { $falhas += "a busca nao abriu o Bloco de Notas" }
+$np | Stop-Process -Force; Start-Sleep 1
+Tecla 0x5B; Start-Sleep 2; "de novo: $([M]::IsWindowVisible($ini))"; Tecla 0x5B; Start-Sleep 1; "e fechado pela mesma tecla: $(-not [M]::IsWindowVisible($ini))"
+# atalhos com a tecla Windows continuam do Windows
+[F]::keybd_event(0x5B, 0, 0, 0); Start-Sleep -Milliseconds 60; Tecla 0x52 40; [F]::keybd_event(0x5B, 0, 2, 0); Start-Sleep 2
+"Windows+R: na frente $(NaFrente), menu do Cais $([M]::IsWindowVisible($ini))"; Foto "h-win-r"
+Tecla 0x1B; Start-Sleep 1
 
 # jogo em tela cheia
 $f = New-Object System.Windows.Forms.Form
 $f.FormBorderStyle = "None"; $f.StartPosition = "Manual"; $f.Bounds = $tela; $f.BackColor = "DarkGreen"; $f.Text = "Jogo"
 $f.Show(); $f.Activate(); 1..30 | ForEach-Object { [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 100 }
-$sb = New-Object System.Text.StringBuilder 100; [F]::GetClassName([F]::GetForegroundWindow(), $sb, 100) | Out-Null
-"em tela cheia (na frente: $sb): ilha $([M]::IsWindowVisible($ilha)), dock $([M]::IsWindowVisible($dock))"
+"em tela cheia (na frente: $(NaFrente)): ilha $([M]::IsWindowVisible($ilha)), dock $([M]::IsWindowVisible($dock))"
 Foto "c-tela-cheia"
 $f.Close(); $f.Dispose(); [System.Windows.Forms.Application]::DoEvents(); Start-Sleep 3
 "depois da tela cheia: ilha $([M]::IsWindowVisible($ilha)), dock $([M]::IsWindowVisible($dock))"

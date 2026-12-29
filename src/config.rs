@@ -36,6 +36,8 @@ pub struct Config {
     pub dock_zoom: f32,
     pub dock_vidro: bool,
     pub lixeira: bool,
+    /// O menu Iniciar do Cais no lugar do menu do Windows.
+    pub inicio: bool,
     /// Esconde a barra de tarefas do Windows enquanto a dock está ligada.
     pub sem_barra: bool,
     pub fixados: Vec<Fixado>,
@@ -60,6 +62,7 @@ impl Default for Config {
             dock_zoom: 1.5,
             dock_vidro: true,
             lixeira: true,
+            inicio: true,
             sem_barra: true,
             fixados: vec![],
             importou: false,
@@ -106,6 +109,7 @@ impl Config {
                 "dock_zoom" => c.dock_zoom = v.parse::<f32>().unwrap_or(1.5).clamp(1.0, 2.2),
                 "dock_vidro" => c.dock_vidro = sim,
                 "lixeira" => c.lixeira = sim,
+                "inicio" => c.inicio = sim,
                 "sem_barra" => c.sem_barra = sim,
                 "importou" => c.importou = sim,
                 "fixado" => c.fixados.extend(Fixado::ler(v)),
@@ -137,7 +141,7 @@ impl Config {
             self.tamanho,
         );
         s += &format!(
-            "bandeja = {}\nteclas_som = {}\ndock = {}\ndock_esconder = {}\ndock_tamanho = {:.0}\ndock_zoom = {:.2}\ndock_vidro = {}\nlixeira = {}\nsem_barra = {}\nimportou = {}\n",
+            "bandeja = {}\nteclas_som = {}\ndock = {}\ndock_esconder = {}\ndock_tamanho = {:.0}\ndock_zoom = {:.2}\ndock_vidro = {}\nlixeira = {}\ninicio = {}\nsem_barra = {}\nimportou = {}\n",
             b(self.bandeja),
             b(self.teclas_som),
             b(self.dock),
@@ -146,6 +150,7 @@ impl Config {
             self.dock_zoom,
             b(self.dock_vidro),
             b(self.lixeira),
+            b(self.inicio),
             b(self.sem_barra),
             b(self.importou),
         );

@@ -54,6 +54,7 @@ pub enum Ajuste {
     SemBarra,
     Vidro,
     Lixeira,
+    MenuInicio,
     DockModo(Esconder),
     DockTam,
     DockZoom,
@@ -142,7 +143,7 @@ pub struct Ilha {
     barras: [f32; 4],
     saidas: Vec<Saida>,
     pub redes: Redes,
-    chaves: [Suave; 11],
+    chaves: [Suave; 12],
     /// Aba aberta nos ajustes: `true` é a da dock.
     pub aba_dock: bool,
     tempo_arrasto: Option<f32>,
@@ -209,7 +210,7 @@ impl Ilha {
             barras: [0.16; 4],
             saidas: vec![],
             redes: Redes::default(),
-            chaves: [Suave::nova(0.0, 18.0); 11],
+            chaves: [Suave::nova(0.0, 18.0); 12],
             aba_dock: false,
             tempo_arrasto: None,
             aberta_em: Instant::now(),
@@ -269,7 +270,7 @@ impl Ilha {
             Painel::Wifi => (340.0, self.redes.altura_wifi(est)),
             Painel::Bluetooth => (340.0, self.redes.altura_bluetooth(est)),
             Painel::Som => (340.0, 102.0 + 40.0 * self.saidas.len().max(1) as f32),
-            Painel::Ajustes => (392.0, if self.aba_dock { 498.0 } else { 604.0 }),
+            Painel::Ajustes => (392.0, if self.aba_dock { 552.0 } else { 604.0 }),
         }
     }
 
@@ -366,9 +367,9 @@ impl Ilha {
         self.saidas = v;
     }
 
-    fn valores_chaves(&self, est: &Estado) -> [bool; 11] {
+    fn valores_chaves(&self, est: &Estado) -> [bool; 12] {
         let c = &est.cfg;
-        [c.recolher, c.data, c.segundos, c.barrinhas, est.inicio, c.dock, c.sem_barra, c.dock_vidro, c.lixeira, c.bandeja, c.teclas_som]
+        [c.recolher, c.data, c.segundos, c.barrinhas, est.inicio, c.dock, c.sem_barra, c.dock_vidro, c.lixeira, c.bandeja, c.teclas_som, c.inicio]
     }
 
     // ------------------------------------------------------------ o que muda sozinho
@@ -710,6 +711,7 @@ impl Ilha {
                     Ajuste::Bandeja => est.cfg.bandeja ^= true,
                     Ajuste::TeclasSom => est.cfg.teclas_som ^= true,
                     Ajuste::Lixeira => est.cfg.lixeira ^= true,
+                    Ajuste::MenuInicio => est.cfg.inicio ^= true,
                     Ajuste::DockModo(m) => est.cfg.dock_modo = m,
                     Ajuste::DockTam | Ajuste::DockZoom => {}
                     Ajuste::Recolher => est.cfg.recolher ^= true,
@@ -1217,6 +1219,7 @@ impl Ilha {
                 (6, Ajuste::SemBarra, "Esconder a barra do Windows", "Ela volta sozinha quando o Cais fecha"),
                 (7, Ajuste::Vidro, "Vidro", "Mostra o que está atrás, desfocado"),
                 (8, Ajuste::Lixeira, "Lixeira na dock", ""),
+                (11, Ajuste::MenuInicio, "Menu Iniciar do Cais", "Abre no botão da dock e na tecla Windows"),
             ]
         } else {
             &[

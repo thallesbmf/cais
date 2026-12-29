@@ -3,7 +3,6 @@ use std::sync::Arc;
 use std::time::Instant;
 use tiny_skia::{Pixmap, Transform};
 use windows::Win32::Foundation::{HWND, RECT};
-use windows::Win32::UI::Input::KeyboardAndMouse::VK_LWIN;
 use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
 use crate::anim::*;
@@ -109,6 +108,8 @@ pub enum Gesto {
     Menu(Option<u32>, i32, i32),
     /// A ordem ou a lista de fixados mudou.
     Fixados,
+    /// O botão Iniciar.
+    Inicio,
 }
 
 pub struct Dock {
@@ -125,6 +126,8 @@ pub struct Dock {
     pub cheia: bool,
     /// O menu está aberto: a dock espera ele fechar para se esconder.
     pub segura: bool,
+    /// Fica à vista sem perder o zoom (menu Iniciar aberto).
+    pub presa: bool,
     zonas: Vec<Zona<u32>>,
     apertada: Option<(u32, f32, f32)>,
     arrastando: Option<u32>,
@@ -154,6 +157,7 @@ impl Dock {
             coberta: false,
             cheia: false,
             segura: false,
+            presa: false,
             zonas: vec![],
             apertada: None,
             arrastando: None,
@@ -403,6 +407,22 @@ impl Dock {
         self.sujo = true;
     }
 
+    /// Fixa um app escolhido no menu Iniciar.
+    pub fn fixar_novo(&mut self, nome: String, abrir: String, id: String, exe: String, serv: &Servicos) {
+        let quem = Quem { id, exe };
+        if let Some(c) = self.itens.iter().find(|i| i.tipo == Tipo::App && apps::mesmo(&i.quem, &quem)).map(|i| i.chave) {
+            return self.fixar(c, true);
+        }
+        let mut i = self.criar(Tipo::App);
+        (i.nome, i.abrir, i.quem, i.fixado) = (nome, abrir, quem, true);
+        i.aparece.ir(1.0);
+        let onde = self.itens.iter().rposition(|x| x.fixado).map(|p| p + 1).unwrap_or(1);
+        self.itens.insert(onde.min(self.itens.len()), i);
+        self.pedir_icones(serv);
+        self.arrumar_linha();
+        self.sujo = true;
+    }
+
     // ------------------------------------------------------------ mouse
 
     fn em_pontos(&self, x: i32, y: i32) -> (f32, f32) {
@@ -462,6 +482,11 @@ impl Dock {
         self.sujo = true;
     }
 
+    /// O que está apertado agora é algo que abre ou troca de janela?
+    pub fn apertou_app(&self) -> bool {
+        self.apertada.and_then(|a| self.item(a.0)).is_some_and(|i| matches!(i.tipo, Tipo::App | Tipo::Lixeira))
+    }
+
     pub fn cima(&mut self, x: i32, y: i32, serv: &Servicos) -> Gesto {
         let p = self.em_pontos(x, y);
         self.sujo = true;
@@ -474,6 +499,9 @@ impl Dock {
             return Gesto::Fixados;
         }
         if self.zona_em(p) == Some(c) {
+            if self.item(c).is_some_and(|i| i.tipo == Tipo::Inicio) {
+                return Gesto::Inicio;
+            }
             self.clicar(c, serv);
         }
         Gesto::Nada
@@ -482,7 +510,6 @@ impl Dock {
     fn clicar(&mut self, c: u32, serv: &Servicos) {
         let Some(k) = self.por_chave(c) else { return };
         match self.itens[k].tipo {
-            Tipo::Inicio => janela::teclas(&[VK_LWIN]),
             Tipo::Lixeira => {
                 let _ = serv.casca.send(Pedido::Abrir(self.itens[k].abrir.clone()));
             }
@@ -501,7 +528,7 @@ impl Dock {
                     }
                 }
             }
-            Tipo::Linha => {}
+            Tipo::Linha | Tipo::Inicio => {}
         }
     }
 
@@ -557,7 +584,7 @@ impl Dock {
         let (tam, zoom) = (cfg.dock_tam, cfg.dock_zoom);
         let mut mexe = false;
 
-        let sobre = self.mouse.is_some() || self.segura || self.apertada.is_some();
+        let sobre = self.mouse.is_some() || self.segura || self.presa || self.apertada.is_some();
         let pulando = self.itens.iter().any(|i| i.pula_desde.is_some());
         let esconder = match cfg.dock_modo {
             Esconder::Nunca => false,
@@ -652,7 +679,7 @@ impl Dock {
             let vidro = self.vidro.as_deref().filter(|_| cfg.dock_vidro);
             match vidro {
                 _ if atras => {
-                    let (tinta, forca) = if est.escuro { (0x0C0C12, 0.30) } else { (0xF6F6FA, 0.36) };
+                    let (tinta, forca) = tinta_do_vidro(est.escuro);
                     ui.caixa(placa, raio, cor(tinta, forca));
                 }
                 Some(v) => {
@@ -772,6 +799,15 @@ impl Dock {
             self.mouse = None;
             self.sujo = true;
         }
+    }
+}
+
+/// Cor e força do que é pintado por cima do vidro.
+pub fn tinta_do_vidro(escuro: bool) -> (u32, f32) {
+    if escuro {
+        (0x0C0C12, 0.30)
+    } else {
+        (0xF6F6FA, 0.36)
     }
 }
 
