@@ -57,6 +57,10 @@ pub struct Config {
     pub dock_tam: f32,
     pub dock_zoom: f32,
     pub dock_vidro: bool,
+    /// A roda do mouse em cima de um app muda o volume dele.
+    pub dock_volume: bool,
+    /// Número de mensagens não lidas em cima do ícone.
+    pub dock_avisos: bool,
     pub lixeira: bool,
     /// O menu Iniciar do Cais no lugar do menu do Windows.
     pub inicio: bool,
@@ -102,6 +106,8 @@ impl Default for Config {
             dock_tam: 50.0,
             dock_zoom: 1.5,
             dock_vidro: true,
+            dock_volume: true,
+            dock_avisos: true,
             lixeira: true,
             inicio: true,
             sem_barra: true,
@@ -161,6 +167,8 @@ impl Config {
                 "dock_tamanho" => c.dock_tam = v.parse::<f32>().unwrap_or(50.0).clamp(32.0, 80.0),
                 "dock_zoom" => c.dock_zoom = v.parse::<f32>().unwrap_or(1.5).clamp(1.0, 2.2),
                 "dock_vidro" => c.dock_vidro = sim,
+                "dock_volume" => c.dock_volume = sim,
+                "dock_avisos" => c.dock_avisos = sim,
                 "lixeira" => c.lixeira = sim,
                 "inicio" => c.inicio = sim,
                 "sem_barra" => c.sem_barra = sim,
@@ -236,7 +244,7 @@ impl Config {
             b(self.cursor_beirada),
             b(self.cursor_sacudir),
         );
-        s += &format!("arquivos = {}\n", b(self.arquivos));
+        s += &format!("dock_volume = {}\ndock_avisos = {}\narquivos = {}\n", b(self.dock_volume), b(self.dock_avisos), b(self.arquivos));
         for f in &self.fixados {
             s += &format!("fixado = {}\n", f.texto());
         }

@@ -25,6 +25,7 @@ mod inicio;
 mod janela;
 mod janelas_abertas;
 mod menu;
+mod mesa;
 mod midia;
 mod registro;
 mod sistema;
@@ -142,6 +143,15 @@ pub struct Servicos {
     pub midia: Sender<midia::Cmd>,
     pub trabalho: Sender<Tarefa>,
     pub casca: Sender<Pedido>,
+    mesa: std::cell::OnceCell<Sender<mesa::Pedido>>,
+    avisa: Avisa,
+}
+
+impl Servicos {
+    /// Pede algo sobre o volume dos programas. O fio que cuida disso nasce aqui, na primeira vez.
+    pub fn mesa(&self, p: mesa::Pedido) {
+        let _ = self.mesa.get_or_init(|| mesa::iniciar(self.avisa.clone())).send(p);
+    }
 }
 
 unsafe extern "system" fn janelas_mudaram(_: HWINEVENTHOOK, e: u32, h: HWND, o: i32, f: i32, _: u32, _: u32) {
@@ -299,6 +309,8 @@ impl Cais {
             midia: midia::iniciar(avisa.clone()),
             trabalho: trabalho::iniciar(avisa.clone()),
             casca: casca::iniciar(avisa.clone()),
+            mesa: Default::default(),
+            avisa: avisa.clone(),
         };
         est.som = serv.audio.nivel();
         for t in [Tarefa::Rede, Tarefa::Radios, Tarefa::LerBrilho(est.monitor)] {
@@ -598,7 +610,7 @@ impl Cais {
                 ouvindo = quer;
                 janela::ouvir_cliques(self.central, quer);
             }
-            let quer = self.ilha.precisa_batida(&self.est) || self.inicio.aberto || self.botoes.ocupado();
+            let quer = self.ilha.precisa_batida(&self.est) || self.inicio.aberto || self.botoes.ocupado() || self.dock.precisa_batida();
             if quer != batendo {
                 batendo = quer;
                 unsafe {
@@ -836,6 +848,12 @@ impl Cais {
             Ev::Cima(h, x, y) if h == ilha => return self.ilha.cima(x, y, est, serv),
             Ev::Direito(h, x, y) if h == ilha => self.ilha.direito(x, y, est, serv),
             Ev::Meio(h, ..) if h == ilha => self.ilha.meio(est, serv),
+            Ev::Roda(h, d) if h == dock && est.cfg.dock_volume && self.dock.app_sob_o_mouse().is_some() => {
+                if let Some(i) = self.dock.app_sob_o_mouse() {
+                    let janelas = i.janelas.iter().map(|h| h.0 as isize).collect();
+                    serv.mesa(mesa::Pedido::Passo { chave: i.chave, exe: i.quem.exe.clone(), janelas, passos: d as f32 / 120.0 });
+                }
+            }
             Ev::Roda(h, d) if h == ilha || h == dock => self.ilha.roda(d, est, serv),
 
             Ev::Move(h, ..) if h == self.dock.gatilho.h => self.dock.chamada(),
@@ -911,6 +929,7 @@ impl Cais {
             }
             Ev::Relogio(BATIDA) => {
                 self.ilha.batida(est, serv);
+                self.dock.batida();
                 if self.inicio.aberto {
                     self.inicio.batida();
                 }
@@ -1053,7 +1072,12 @@ impl Cais {
             Some(Painel::Bluetooth) if self.segundos % 2 == 0 => {
                 let _ = self.serv.trabalho.send(Tarefa::Aparelhos);
             }
+            Some(Painel::Som) => self.serv.mesa(mesa::Pedido::Listar),
             _ => {}
+        }
+        if self.segundos % 2 == 0 && self.est.cfg.dock && !self.dock.cheia {
+            let v = if self.est.cfg.dock_avisos { self.janelas.avisos() } else { vec![] };
+            self.dock.avisos(&v);
         }
     }
 
@@ -1082,10 +1106,18 @@ impl Cais {
                     self.ilha.redes.terminou(rede, erro);
                     let _ = self.serv.trabalho.send(Tarefa::Redes(false));
                 }
+                Nova::Detalhe { chave, ficha } if chave & ilha::DA_ILHA != 0 && chave < u32::MAX - 1 => self.ilha.ficha_do_som(chave, ficha),
                 Nova::Detalhe { chave, ficha } => {
                     self.dock.detalhe(chave, ficha);
                     continue;
                 }
+                Nova::Mesa(v) => self.ilha.chegou_mesa(v, &self.dock, &self.serv),
+                Nova::VolumeDe { chave, volume: Some(v), .. } => {
+                    self.dock.mostrar_volume(chave, v);
+                    continue;
+                }
+                // sem som aberto nesse app: a roda vale para o volume geral
+                Nova::VolumeDe { passos, .. } => self.ilha.mudar_volume(passos, est, &self.serv),
                 Nova::Bandeja(r) => {
                     bandeja::anotar(&mut est.bandeja, r);
                 }

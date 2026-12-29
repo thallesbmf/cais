@@ -1,5 +1,7 @@
 //! A ilha: uma pílula preta no alto da tela que cresce e vira painel.
 mod redes;
+mod som;
+pub use som::DA_ILHA;
 
 use std::time::{Duration, Instant};
 use tiny_skia::Color;
@@ -63,6 +65,8 @@ pub enum Ajuste {
     SemBarra,
     Vidro,
     Lixeira,
+    DockVolume,
+    DockAvisos,
     MenuInicio,
     DockModo(Esconder),
     DockTam,
@@ -113,6 +117,10 @@ pub enum A {
     Desligar,
     Saida(usize),
     MaisSom,
+    /// A linha inteira de um programa: só a roda do mouse vale nela.
+    Programa(usize),
+    VolumeDe(usize),
+    MudoDe(usize),
     Icone(usize),
     Ajuste(Ajuste),
     Sair,
@@ -163,8 +171,9 @@ pub struct Ilha {
     titulo_ate: Option<Instant>,
     barras: [f32; 4],
     saidas: Vec<Saida>,
+    mesa: som::Mesa,
     pub redes: Redes,
-    chaves: [Suave; 18],
+    chaves: [Suave; 20],
     /// Aba aberta nos ajustes.
     pub aba: Aba,
     tempo_arrasto: Option<f32>,
@@ -234,8 +243,9 @@ impl Ilha {
             titulo_ate: None,
             barras: [0.16; 4],
             saidas: vec![],
+            mesa: Default::default(),
             redes: Redes::default(),
-            chaves: [Suave::nova(0.0, 18.0); 18],
+            chaves: [Suave::nova(0.0, 18.0); 20],
             aba: Aba::Ilha,
             tempo_arrasto: None,
             aberta_em: Instant::now(),
@@ -296,12 +306,12 @@ impl Ilha {
             }
             Painel::Wifi => (340.0, self.redes.altura_wifi(est)),
             Painel::Bluetooth => (340.0, self.redes.altura_bluetooth(est)),
-            Painel::Som => (340.0, 102.0 + 40.0 * self.saidas.len().max(1) as f32),
+            Painel::Som => (340.0, self.altura_som()),
             Painel::Ajustes => (
                 392.0,
                 match self.aba {
                     Aba::Ilha => 604.0,
-                    Aba::Dock => 552.0,
+                    Aba::Dock => 660.0,
                     Aba::Janelas => 462.0,
                     Aba::Mouse => 500.0,
                 },
@@ -345,7 +355,11 @@ impl Ilha {
                 let _ = serv.trabalho.send(Tarefa::Radios);
                 let _ = serv.trabalho.send(Tarefa::LerBrilho(est.monitor));
             }
-            Painel::Som => self.saidas = serv.audio.saidas(),
+            Painel::Som => {
+                self.saidas = serv.audio.saidas();
+                self.mesa.abrir();
+                serv.mesa(crate::mesa::Pedido::Listar);
+            }
             Painel::Wifi => {
                 self.redes.abrir();
                 let _ = serv.trabalho.send(Tarefa::Redes(true));
@@ -407,7 +421,7 @@ impl Ilha {
         self.saidas = v;
     }
 
-    fn valores_chaves(&self, est: &Estado) -> [bool; 18] {
+    fn valores_chaves(&self, est: &Estado) -> [bool; 20] {
         let c = &est.cfg;
         [
             c.recolher,
@@ -428,6 +442,8 @@ impl Ilha {
             c.cursor_beirada,
             c.cursor_sacudir,
             c.arquivos,
+            c.dock_volume,
+            c.dock_avisos,
         ]
     }
 
@@ -599,7 +615,7 @@ impl Ilha {
         } else if let Some(p @ (Painel::Wifi | Painel::Bluetooth)) = self.painel {
             self.redes.rolar(passos, p == Painel::Wifi);
             self.sujo = true;
-        } else {
+        } else if self.painel != Some(Painel::Som) || !self.roda_som(passos, serv) {
             self.mudar_volume(passos, est, serv);
         }
     }
@@ -642,6 +658,7 @@ impl Ilha {
                 let _ = serv.trabalho.send(Tarefa::Brilho(est.monitor, v));
             }
             A::Tempo => self.tempo_arrasto = Some(v),
+            A::VolumeDe(i) => self.volume_do_programa(i, (v * 100.0).round() / 100.0, serv),
             A::Ajuste(Ajuste::Tamanho) => est.cfg.tamanho = ((0.8 + v * 0.8) * 20.0).round() / 20.0,
             A::Ajuste(Ajuste::DockTam) => est.cfg.dock_tam = (34.0 + v * 42.0).round(),
             A::Ajuste(Ajuste::BotoesTam) => est.cfg.botoes_tam = (9.0 + v * 11.0).round(),
@@ -753,6 +770,7 @@ impl Ilha {
                 }
                 self.fechar();
             }
+            A::MudoDe(i) => self.calar_programa(i, serv),
             A::Saida(i) => {
                 if let Some(s) = self.saidas.get(i) {
                     serv.audio.usar(&s.id);
@@ -784,6 +802,8 @@ impl Ilha {
                     Ajuste::Bandeja => est.cfg.bandeja ^= true,
                     Ajuste::TeclasSom => est.cfg.teclas_som ^= true,
                     Ajuste::Lixeira => est.cfg.lixeira ^= true,
+                    Ajuste::DockVolume => est.cfg.dock_volume ^= true,
+                    Ajuste::DockAvisos => est.cfg.dock_avisos ^= true,
                     Ajuste::MenuInicio => est.cfg.inicio ^= true,
                     Ajuste::DockModo(m) => est.cfg.dock_modo = m,
                     Ajuste::DockTam | Ajuste::DockZoom => {}
@@ -804,7 +824,7 @@ impl Ilha {
                 est.cfg.salvar();
             }
             A::Sair => return true,
-            A::Volume | A::Brilho | A::Tempo => {}
+            A::Volume | A::Brilho | A::Tempo | A::Programa(_) | A::VolumeDe(_) => {}
         }
         self.sujo = true;
         false
@@ -843,7 +863,7 @@ impl Ilha {
             mexe |= self.chaves[i].passo(dt);
         }
         mexe |= self.linha.passo(dt) | self.aberto.passo(dt) | self.pw.passo(dt) | self.ph.passo(dt);
-        mexe |= self.aviso.passo(dt) | self.troca.passo(dt) | self.redes.passo(dt);
+        mexe |= self.aviso.passo(dt) | self.troca.passo(dt) | self.redes.passo(dt) | self.mesa.passo(dt);
         let pisca = self.aberta_em.elapsed().as_millis() % 1060 < 560;
         let recortar = mexe;
 
@@ -1254,41 +1274,6 @@ impl Ilha {
         }
     }
 
-    fn som(&self, ui: &mut Ui<A>, est: &Estado) {
-        let w = self.pw.alvo;
-        let (v, m) = est.som.unwrap_or((0.0, true));
-        ui.barra(Ret::novo(14.0, 16.0, w - 74.0, 36.0), if m { 0.0 } else { v }, icone_volume(v, m), A::Volume);
-        if m {
-            ui.circulo(w - 32.0, 34.0, 18.0, cor(est.acento, 1.0));
-        } else {
-            ui.circulo(w - 32.0, 34.0, 18.0, branco(0.13));
-        }
-        ui.botao(Ico::SomMudo, w - 32.0, 34.0, 18.0, 17.0, A::Mudo);
-        ui.texto("Saída", 20.0, 74.0, 12.0, MEDIO, branco(0.45), 200.0);
-        if self.saidas.is_empty() {
-            ui.texto("Nenhuma saída de som encontrada", 20.0, 104.0, 13.0, NORMAL, branco(CINZA), w - 40.0);
-        }
-        for (n, s) in self.saidas.iter().enumerate() {
-            let r = Ret::novo(8.0, 88.0 + 40.0 * n as f32, w - 16.0, 40.0);
-            if ui.zona(r, A::Saida(n)) {
-                ui.caixa(r, 13.0, branco(0.10));
-            }
-            let nome = format!("{} {}", s.nome, s.detalhe).to_lowercase();
-            let fone = ["fone", "head", "buds", "ear", "hands"].iter().any(|p| nome.contains(p));
-            ui.circulo(r.x + 24.0, r.cy(), 13.0, if s.atual { cor(est.acento, 1.0) } else { branco(0.16) });
-            let tinta = if s.atual { cor(tinta_sobre(est.acento), 1.0) } else { branco(0.9) };
-            ui.icone(if fone { Ico::Fone } else { Ico::Caixa }, r.x + 24.0, r.cy(), 15.0, tinta);
-            let sobe = if s.detalhe.is_empty() { 0.0 } else { 7.5 };
-            ui.texto(&s.nome, r.x + 46.0, r.cy() - sobe, 13.0, if s.atual { FORTE } else { NORMAL }, branco(0.95), w - 104.0);
-            if !s.detalhe.is_empty() {
-                ui.texto(&s.detalhe, r.x + 46.0, r.cy() + 8.5, 10.5, NORMAL, branco(0.5), w - 104.0);
-            }
-            if s.atual {
-                ui.icone(Ico::Certo, r.x + r.w - 20.0, r.cy(), 14.0, branco(0.9));
-            }
-        }
-    }
-
     /// Opções lado a lado, uma escolhida.
     fn escolha(&self, ui: &mut Ui<A>, y: f32, op: &[(Ajuste, &str, bool)]) {
         let w = self.pw.alvo;
@@ -1331,6 +1316,8 @@ impl Ilha {
                 (5, Ajuste::Dock, "Mostrar a dock", ""),
                 (6, Ajuste::SemBarra, "Esconder a barra do Windows", "Ela volta sozinha quando o Cais fecha"),
                 (7, Ajuste::Vidro, "Vidro", "Mostra o que está atrás, desfocado"),
+                (18, Ajuste::DockVolume, "Volume de cada app na dock", "Gire a roda do mouse em cima do ícone"),
+                (19, Ajuste::DockAvisos, "Número de mensagens", "Discord, WhatsApp, Telegram e outros"),
                 (8, Ajuste::Lixeira, "Lixeira na dock", ""),
                 (11, Ajuste::MenuInicio, "Menu Iniciar do Cais", "Abre no botão da dock e na tecla Windows"),
             ],
