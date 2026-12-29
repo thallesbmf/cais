@@ -195,7 +195,7 @@ impl Cais {
 
     /// Avisa uma vez quando a bateria de algo está no fim.
     pub(crate) fn avisar_baterias(&mut self) {
-        let Some(f) = self.faro.as_mut().filter(|f| f.a_vista()) else { return };
+        let Some(f) = self.faro.as_mut().filter(|f| f.a_vista() && self.mare.is_none()) else { return };
         for c in &self.est.cargas {
             let ja = self.faro_avisou.iter().position(|n| *n == c.nome);
             match ja {
@@ -530,14 +530,20 @@ impl Cais {
     pub(crate) fn ver_lembretes(&mut self) {
         let agora = Instant::now();
         let Some(i) = self.lembretes.iter().position(|l| l.0 <= agora) else { return };
+        let tocar = || unsafe { _ = windows::Win32::System::Diagnostics::Debug::MessageBeep(MB_ICONINFORMATION) };
+        if self.mare.is_some() {
+            // com a tela trancada, toca na hora certa e espera a pessoa voltar para mostrar
+            if agora.duration_since(self.lembretes[i].0) < Duration::from_secs(1) {
+                tocar();
+            }
+            return;
+        }
         // com um painel aberto ou uma tela cheia, espera a vez
         if self.dock.cheia || self.faro.is_none() && self.ilha.painel.is_some() {
             return;
         }
         let (_, t) = self.lembretes.remove(i);
-        unsafe {
-            let _ = windows::Win32::System::Diagnostics::Debug::MessageBeep(MB_ICONINFORMATION);
-        }
+        tocar();
         match &mut self.faro {
             Some(f) => {
                 if f.conversando() {
