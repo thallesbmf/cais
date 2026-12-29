@@ -37,3 +37,31 @@ pub fn escrever(s: &str) {
 macro_rules! log {
     ($($a:tt)*) => { $crate::registro::escrever(&format!($($a)*)) };
 }
+
+/// Diário detalhado, só quando existe um arquivo `diagnostico.txt` ao lado do programa. Não leva
+/// títulos de janelas nem nada do que a pessoa escreve.
+static DETALHES: std::sync::OnceLock<Option<std::sync::Mutex<std::fs::File>>> = std::sync::OnceLock::new();
+
+fn detalhes() -> Option<&'static std::sync::Mutex<std::fs::File>> {
+    DETALHES
+        .get_or_init(|| {
+            let p = std::env::current_exe().ok()?.with_file_name("diagnostico.txt");
+            let f = std::fs::OpenOptions::new().append(true).open(p).ok()?;
+            Some(std::sync::Mutex::new(f))
+        })
+        .as_ref()
+}
+
+pub fn detalhado() -> bool {
+    detalhes().is_some()
+}
+
+pub fn detalhar(texto: impl FnOnce() -> String) {
+    use std::io::Write;
+    if let Some(f) = detalhes() {
+        let t = crate::sistema::agora();
+        if let Ok(mut f) = f.lock() {
+            let _ = writeln!(f, "{:02}:{:02}:{:02}.{:03} {}", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds, texto());
+        }
+    }
+}

@@ -170,6 +170,8 @@ struct Um {
     /// Quando olhar a cor de novo, e quantas vezes: ela muda aos poucos quando a janela troca
     /// de estado.
     olhar: Option<(Instant, u8)>,
+    /// Uma cor bem diferente da que estava, esperando aparecer duas vezes seguidas para valer.
+    talvez: Option<Vec<u32>>,
     aparece: Suave,
     realce: Suave,
     mouse: Option<(f32, f32)>,
@@ -177,6 +179,8 @@ struct Um {
     zonas: Vec<Zona<B>>,
     /// Outra janela passa por cima dos botões.
     coberta: bool,
+    /// Nada passa por cima da faixa onde a cor é olhada.
+    faixa_livre: bool,
     por_cima: bool,
     sujo: bool,
 }
@@ -210,6 +214,8 @@ pub struct Botoes {
     arrasto: Option<HWND>,
     puxada: Option<Puxada>,
     frente: HWND,
+    /// Resumo do último diário detalhado, para não repetir.
+    retrato: u64,
 }
 
 fn cruza(a: &RECT, b: &RECT) -> bool {
@@ -222,6 +228,15 @@ fn daqui(ms: u64) -> Instant {
 
 fn sempre_no_topo(h: HWND) -> bool {
     unsafe { GetWindowLongW(h, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0 }
+}
+
+fn do_tamanho_da_tela(h: HWND, r: &RECT) -> bool {
+    let mut i = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    unsafe {
+        let _ = GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut i);
+    }
+    let t = i.rcMonitor;
+    r.left <= t.left && r.top <= t.top && r.right >= t.right && r.bottom >= t.bottom
 }
 
 struct Vista {
@@ -252,14 +267,16 @@ fn a_vista() -> Vec<Vista> {
             let (estilo, ex) = (GetWindowLongW(h, GWL_STYLE) as u32, GetWindowLongW(h, GWL_EXSTYLE) as u32);
             let do_sistema = matches!(c.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "Windows.UI.Core.CoreWindow" | "XamlExplorerHostIslandWindow");
             // sem barra de título e do tamanho da tela: jogo ou vídeo em tela cheia
-            let cheia = estilo & WS_CAPTION.0 != WS_CAPTION.0 && {
-                let mut i = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-                let _ = GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut i);
-                let t = i.rcMonitor;
-                r.left <= t.left && r.top <= t.top && r.right >= t.right && r.bottom >= t.bottom
-            };
+            let cheia = estilo & WS_CAPTION.0 != WS_CAPTION.0 && do_tamanho_da_tela(h, &r);
+            // alguns programas tiram o menu do sistema mas continuam com botões de verdade
+            let tem_barra = estilo & WS_SYSMENU.0 != 0 || estilo & WS_CAPTION.0 == WS_CAPTION.0;
             let grande = r.right - r.left >= 100 && r.bottom - r.top >= 40;
-            v.push(Vista { h, r, alvo: !nossa && !do_sistema && !cheia && grande && estilo & WS_SYSMENU.0 != 0 && ex & WS_EX_TOOLWINDOW.0 == 0 });
+            // brilhos, avisos e medidores que cobrem a tela inteira sem esconder nada
+            let camada = (WS_EX_LAYERED | WS_EX_TOPMOST).0;
+            if !nossa && ex & camada == camada && ex & (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW).0 != 0 && do_tamanho_da_tela(h, &r) {
+                return true.into();
+            }
+            v.push(Vista { h, r, alvo: !nossa && !do_sistema && !cheia && grande && tem_barra && ex & WS_EX_TOOLWINDOW.0 == 0 });
         }
         true.into()
     }
@@ -401,12 +418,14 @@ impl Botoes {
                         lugar,
                         fundo: vec![],
                         olhar: Some((daqui(170), 2)),
+                        talvez: None,
                         aparece: Suave::nova(0.0, 16.0),
                         realce: Suave::nova(0.0, 20.0),
                         mouse: None,
                         apertada: None,
                         zonas: vec![],
                         coberta: false,
+                        faixa_livre: true,
                         por_cima: true,
                         sujo: true,
                     });
@@ -432,9 +451,32 @@ impl Botoes {
                 u.olhar.get_or_insert((daqui(60), 1));
             }
             u.coberta = coberta;
+            u.faixa_livre = !vistas[..n].iter().any(|o| cruza(&o.r, &faixa(u)));
             u.empilhar();
         }
         self.frente = frente;
+        let retrato = || {
+            let mut s = String::from("janelas, de cima para baixo:");
+            for v in &vistas {
+                let r = &v.r;
+                let (e, ex) = unsafe { (GetWindowLongW(v.h, GWL_STYLE) as u32, GetWindowLongW(v.h, GWL_EXSTYLE) as u32) };
+                s += &format!("\n    {} {:?} {},{}-{},{} estilo {e:08X} extra {ex:08X}", if v.alvo { "*" } else { " " }, classe(v.h), r.left, r.top, r.right, r.bottom);
+                if let Some(f) = self.fichas.get(&(v.h.0 as isize)) {
+                    s += &format!(" medida {:?} chances {}", f.medida, f.chances);
+                }
+                if let Some(u) = self.lista.iter().find(|u| u.dona == v.h) {
+                    s += &format!(" coberta {} faixa livre {} cor {:06X?} visivel {} acima de tudo {}", u.coberta, u.faixa_livre, u.fundo.get(8), u.cam.visivel(), u.por_cima);
+                }
+            }
+            s
+        };
+        if crate::registro::detalhado() {
+            let s = retrato();
+            let h = s.bytes().fold(5381u64, |h, b| h.wrapping_mul(33) ^ b as u64);
+            if std::mem::replace(&mut self.retrato, h) != h {
+                crate::registro::detalhar(|| s);
+            }
+        }
     }
 
     /// De tempos em tempos a barra de título da janela da frente pode mudar de cor (abas, sites).
@@ -584,9 +626,20 @@ impl Botoes {
                 }
             } else if let Some((_, vezes)) = u.olhar.filter(|o| agora >= o.0) {
                 u.olhar = (vezes > 1).then(|| (agora + Duration::from_millis(220), vezes - 1));
-                if let Some(f) = amostra(u) {
-                    if f != u.fundo {
-                        (u.fundo, u.sujo) = (f, true);
+                let f = amostra(u);
+                crate::registro::detalhar(|| format!("cor de {:?}: {:06X?}, faixa livre {}", classe(u.dona), f.as_ref().and_then(|f| f.get(8)), u.faixa_livre));
+                if let Some(f) = f {
+                    // a tela pode ainda mostrar a janela que estava ali antes: uma cor muito
+                    // diferente só vale se continuar igual logo depois
+                    let vale = parecidas(&f, &u.fundo) || u.talvez.as_ref().is_some_and(|t| parecidas(t, &f));
+                    if vale {
+                        u.talvez = None;
+                        if f != u.fundo {
+                            (u.fundo, u.sujo) = (f, true);
+                        }
+                    } else {
+                        u.talvez = Some(f);
+                        u.olhar = Some((agora + Duration::from_millis(50), vezes));
                     }
                 }
             }
@@ -611,40 +664,60 @@ impl Botoes {
     }
 }
 
-/// Olha na tela a cor da barra de título, em uma faixa logo ao lado dos botões. De cada linha
-/// fica a cor do meio, da mais escura para a mais clara: um ícone ou uma letra ali não estraga.
+/// Onde a cor da barra de título é olhada: uma faixa logo ao lado dos botões.
+fn faixa(u: &Um) -> RECT {
+    let (larg, vao) = ((26.0 * u.e) as i32, (2.0 * u.e) as i32);
+    RECT { left: u.lugar.left - larg - vao, right: u.lugar.left - vao, ..u.lugar }
+}
+
+fn longe(a: u32, b: u32) -> u32 {
+    [0, 8, 16].iter().map(|d| (a >> d & 255).abs_diff(b >> d & 255)).max().unwrap_or(0)
+}
+
+/// Quase as mesmas cores, linha por linha.
+fn parecidas(a: &[u32], b: &[u32]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).filter(|(a, b)| longe(**a, **b) > 14).count() <= a.len() / 8
+}
+
+/// Copia da tela a cor da barra de título. De cada linha fica a cor do meio, da mais escura para
+/// a mais clara: um ícone ou uma letra ali não estraga.
 fn amostra(u: &Um) -> Option<Vec<u32>> {
-    let (larg, h) = ((26.0 * u.e) as i32, u.lugar.bottom - u.lugar.top);
-    let x = u.lugar.left - larg - (2.0 * u.e) as i32;
-    let y = (u.lugar.top + u.lugar.bottom) / 2;
+    let f = faixa(u);
+    let (larg, h) = (f.right - f.left, f.bottom - f.top);
+    if !u.faixa_livre || larg <= 0 || h <= 0 || h > 400 {
+        return None;
+    }
+    let mut t = Tela::nova(larg, h)?;
     unsafe {
-        // outra janela por cima daria a cor errada
-        let dela = |x| GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT) == u.dona;
-        if h <= 0 || h > 400 || !dela(x) || !dela(x + larg - 1) {
-            return None;
-        }
-        let mut t = Tela::nova(larg, h)?;
         let dc = GetDC(None);
-        let ok = BitBlt(t.dc, 0, 0, larg, h, Some(dc), x, u.lugar.top, SRCCOPY);
+        let ok = BitBlt(t.dc, 0, 0, larg, h, Some(dc), f.left, f.top, SRCCOPY);
         ReleaseDC(None, dc);
         ok.ok()?;
         let _ = GdiFlush();
-        let mut v: Vec<u32> = t
-            .bytes()
-            .chunks_exact(larg as usize * 4)
-            .map(|l| {
-                let mut c: Vec<[u8; 3]> = l.chunks_exact(4).map(|p| [p[2], p[1], p[0]]).collect();
-                c.sort_unstable_by_key(|p| p[0] as u32 * 3 + p[1] as u32 * 6 + p[2] as u32);
-                let m = c[c.len() / 2];
-                (m[0] as u32) << 16 | (m[1] as u32) << 8 | m[2] as u32
-            })
-            .collect();
-        // as primeiras linhas são a borda da janela, que não é da barra
-        if v.len() > 3 {
-            (v[0], v[1]) = (v[2], v[2]);
-        }
-        Some(v)
     }
+    cor_da_barra(t.bytes(), larg as usize)
+}
+
+/// A cor de cada linha de um pedaço de barra de título, ou nada se aquilo não parece uma: uma
+/// barra é quase lisa, e um texto ou uma imagem no lugar dela não.
+fn cor_da_barra(bgra: &[u8], larg: usize) -> Option<Vec<u32>> {
+    let mut mexidas = 0;
+    let mut v: Vec<u32> = bgra
+        .chunks_exact(larg * 4)
+        .map(|l| {
+            let mut c: Vec<u32> = l.chunks_exact(4).map(|p| (p[2] as u32) << 16 | (p[1] as u32) << 8 | p[0] as u32).collect();
+            c.sort_unstable_by_key(|p| (p >> 16) * 3 + (p >> 8 & 255) * 6 + (p & 255));
+            let m = c[c.len() / 2];
+            mexidas += (c.iter().filter(|p| longe(**p, m) <= 12).count() * 10 < c.len() * 6) as usize;
+            m
+        })
+        .collect();
+    // as primeiras linhas são a borda da janela, que não é da barra
+    if v.len() > 3 {
+        (v[0], v[1]) = (v[2], v[2]);
+    }
+    let saltos = v.windows(2).filter(|p| longe(p[0], p[1]) > 20).count();
+    (mexidas * 5 <= v.len() && saltos <= 3).then_some(v)
 }
 
 const PASSO: f32 = 1.72;
@@ -764,5 +837,26 @@ fn simbolo(ui: &mut Ui<B>, b: B, cx: f32, cy: f32, d: f32, c: Color) {
             traco(-l, 0.0, l, 0.0);
             traco(0.0, -l, 0.0, l);
         }
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    fn pedaco(larg: usize, alt: usize, f: impl Fn(usize, usize) -> u32) -> Vec<u8> {
+        (0..alt).flat_map(|y| (0..larg).map(move |x| (x, y))).flat_map(|(x, y)| f(x, y).to_le_bytes()).collect()
+    }
+
+    #[test]
+    fn cor_so_de_barra_de_titulo() {
+        // lisa, com um ícone no meio
+        let v = cor_da_barra(&pedaco(26, 32, |x, y| if (8..16).contains(&x) && (10..20).contains(&y) { 0xFFFFFF } else { 0x000033 }), 26);
+        assert!(v.is_some_and(|v| v.iter().all(|c| *c == 0x000033)));
+        // clareando de cima para baixo
+        assert!(cor_da_barra(&pedaco(26, 32, |_, y| 0x202020 + 0x010101 * y as u32), 26).is_some());
+        // linhas de texto de um terminal que ainda estava ali
+        assert!(cor_da_barra(&pedaco(26, 32, |x, y| if y % 8 < 5 && x % 3 != 0 { 0xCCCCCC } else { 0x0C0C0C }), 26).is_none());
+        assert!(cor_da_barra(&pedaco(26, 32, |_, y| if y % 4 < 2 { 0x606060 } else { 0x101010 }), 26).is_none());
     }
 }
