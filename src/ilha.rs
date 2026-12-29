@@ -33,7 +33,7 @@ const CINZA: f32 = 0.56;
 const VERMELHO: u32 = 0xFF453A;
 const MARGEM: f32 = 44.0;
 /// Chaves de ligar e desligar nos ajustes.
-const CHAVES: usize = 39;
+const CHAVES: usize = 40;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Painel {
@@ -108,6 +108,7 @@ pub enum Ajuste {
     Arquivos,
     Troca,
     TrocaJeito(Jeito),
+    Visao,
     Notas,
     NotasTexto,
     NotasTempo,
@@ -414,7 +415,7 @@ impl Ilha {
                 match self.aba {
                     Aba::Ilha => 658.0,
                     Aba::Dock => 722.0,
-                    Aba::Janelas => 594.0,
+                    Aba::Janelas => 648.0,
                     Aba::Mouse => 588.0,
                     Aba::Notas => 384.0,
                     Aba::Widgets => 502.0,
@@ -575,6 +576,7 @@ impl Ilha {
             c.mare_musica,
             c.mare_foto,
             c.sons,
+            c.visao,
         ]
     }
 
@@ -990,6 +992,7 @@ impl Ilha {
                     Ajuste::DockVolume => est.cfg.dock_volume ^= true,
                     Ajuste::DockAvisos => est.cfg.dock_avisos ^= true,
                     Ajuste::Troca => est.cfg.troca ^= true,
+                    Ajuste::Visao => est.cfg.visao ^= true,
                     Ajuste::TrocaJeito(j) => est.cfg.troca_jeito = j,
                     Ajuste::Notas => est.cfg.notas ^= true,
                     Ajuste::NotasTexto => est.cfg.notas_texto ^= true,
@@ -1608,6 +1611,7 @@ impl Ilha {
             ],
             Aba::Janelas => &[
                 (17, Ajuste::Arquivos, "Janela de Arquivos do Cais", "Na dock e em Windows+E, no lugar do Explorador"),
+                (39, Ajuste::Visao, "Windows+Tab do Cais", "Todas as janelas espalhadas na tela, como no Mac"),
                 (20, Ajuste::Troca, "Alt+Tab do Cais", "Em jogo de tela cheia continua o do Windows"),
                 (12, Ajuste::Botoes, "Bolinhas nas janelas", "No lugar de minimizar, maximizar e fechar"),
             ],

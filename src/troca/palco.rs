@@ -2,21 +2,17 @@
 //! para ela, uma atrás da outra. Ao abrir, cada uma sai voando do lugar em que está na tela; ao
 //! escolher, volta para ele.
 //!
-//! Quem desenha é o Windows, na placa de vídeo: cada janela é uma miniatura viva dentro de um visual
-//! do DirectComposition. Pedir essa miniatura usa uma função sem documentação do `dwmapi.dll`; onde
-//! ela falta, o Alt+Tab usa as miniaturas comuns.
-use core::ffi::c_void;
+//! Quem desenha é o Windows, na placa de vídeo (veja `composicao`). Onde isso não funciona, o Alt+Tab
+//! usa as miniaturas comuns.
 use std::sync::Arc;
-use tiny_skia::{Pixmap, PixmapMut};
+use tiny_skia::Pixmap;
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::DirectComposition::*;
-use windows::Win32::Graphics::Dwm::*;
-use windows::Win32::System::LibraryLoader::*;
-use windows::Win32::UI::WindowsAndMessaging::*;
-use windows_numerics::{Matrix3x2, Matrix4x4};
+use windows_numerics::Matrix4x4;
 
 use crate::anim::{degrau, mistura, Mola};
+use crate::composicao::{cartaz, papel, tela, Motor, Peca, Tablado, PASSO};
 use crate::grafico::*;
 use crate::imagens::Icone;
 use crate::janela::{Camada, Monitor};
@@ -32,10 +28,6 @@ const OLHO: f32 = 0.95;
 const PISO: f32 = 0.70;
 /// Força do reflexo no piso.
 const REFLEXO: f32 = 0.24;
-/// O fundo é desfocado: basta desenhar um pixel a cada oito, e a placa de vídeo estica.
-const PASSO: i32 = 8;
-
-type CriarMini = unsafe extern "system" fn(HWND, HWND, u32, *const DWM_THUMBNAIL_PROPERTIES, *mut c_void, *mut *mut c_void, *mut isize) -> HRESULT;
 
 /// Uma janela do jeito que o palco precisa dela.
 pub struct Fonte {
@@ -60,30 +52,8 @@ struct Carta {
     na_tela: Ret,
 }
 
-/// Uma imagem no palco, com a matriz e a opacidade dela.
-struct Peca {
-    visual: IDCompositionVisual2,
-    grupo: IDCompositionEffectGroup,
-    matriz: IDCompositionMatrixTransform3D,
-    /// Vira a imagem do avesso, por dentro.
-    avesso: IDCompositionVisual2,
-    virada: bool,
-    larg: f32,
-    mini: isize,
-}
-
-impl Drop for Peca {
-    fn drop(&mut self) {
-        unsafe {
-            let _ = DwmUnregisterThumbnail(self.mini);
-        }
-    }
-}
-
 pub struct Palco {
-    pub h: HWND,
-    comp: IDCompositionDesktopDevice,
-    _alvo: IDCompositionTarget,
+    motor: Motor,
     /// O papel de parede desfocado, que toma o lugar da tela, e a sombra que cai no piso.
     fundo: Peca,
     sombra: Peca,
@@ -103,6 +73,7 @@ pub struct Palco {
     mon: Monitor,
     #[cfg(feature = "demo")]
     conta: (u32, f32),
+    tablado: Tablado,
 }
 
 /// A posição de uma janela no palco, em pixels. `z` negativo é para longe.
@@ -168,24 +139,10 @@ impl Pose {
     }
 }
 
-/// A mesma matriz para uma imagem espelhada: o `x` contado da direita para a esquerda.
-fn do_avesso(m: &Matrix4x4, larg: f32) -> Matrix4x4 {
-    Matrix4x4 { M11: -m.M11, M12: -m.M12, M14: -m.M14, M41: m.M41 + larg * m.M11, M42: m.M42 + larg * m.M12, M44: m.M44 + larg * m.M14, ..*m }
-}
-
 /// Onde a matriz põe um ponto.
 fn leva(m: &Matrix4x4, x: f32, y: f32) -> (f32, f32) {
     let w = x * m.M14 + y * m.M24 + m.M44;
     ((x * m.M11 + y * m.M21 + m.M41) / w, (x * m.M12 + y * m.M22 + m.M42) / w)
-}
-
-/// Uma função do Windows, carregada na hora: nada disto pesa em quem não usa o 3D.
-unsafe fn da_dll<F: Copy>(dll: PCWSTR, nome: PCSTR) -> Result<F> {
-    unsafe {
-        let d = LoadLibraryExW(dll, None, LOAD_LIBRARY_SEARCH_SYSTEM32)?;
-        let f = GetProcAddress(d, nome).ok_or_else(Error::from_win32)?;
-        Ok(std::mem::transmute_copy(&f))
-    }
 }
 
 impl Palco {
@@ -193,74 +150,56 @@ impl Palco {
     pub fn novo(classe: PCWSTR, fontes: &[Fonte], escolhida: usize, vidro: Option<&Pixmap>, mon: &Monitor, tipos: &Tipos) -> Result<Palco> {
         let t = mon.tudo;
         let (w, h) = (t.right - t.left, t.bottom - t.top);
-        unsafe {
-            // só tem número, não nome
-            let criar: CriarMini = da_dll(w!("dwmapi.dll"), PCSTR(147 as *const u8))?;
-            type CriarComp = unsafe extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> HRESULT;
-            let f: CriarComp = da_dll(w!("dcomp.dll"), s!("DCompositionCreateDevice3"))?;
-            let mut p = std::ptr::null_mut();
-            f(std::ptr::null_mut(), &IDCompositionDesktopDevice::IID, &mut p).ok()?;
-            let comp = IDCompositionDesktopDevice::from_raw(p);
-
-            let inst = GetModuleHandleW(None)?;
-            let ex = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
-            let hw = CreateWindowExW(ex, classe, w!("Cais - palco"), WS_POPUP, t.left, t.top, w, h, None, None, Some(inst.into()), None)?;
-            let mut texto = Camada::nova(classe, w!("Cais - nome da troca"))?;
-            texto.alfa = 0.0;
-            texto.deixar_passar();
-            let montar = || -> Result<Palco> {
-                let alvo = comp.CreateTargetForHwnd(hw, true)?;
-                let (raiz, reflexos, grupo, corpos) = (comp.CreateVisual()?, comp.CreateVisual()?, comp.CreateEffectGroup()?, comp.CreateVisual()?);
-                alvo.SetRoot(&raiz)?;
-                reflexos.SetEffect(&grupo)?;
-                let telas = [papel(classe, vidro, w, h)?, sombra(classe, h)?];
-                let inteira = |c: &Camada, (lw, lh): (i32, i32), y: f32| -> Result<Peca> {
-                    let p = Peca::nova(&comp, criar, hw, c.h, RECT { left: 0, top: 0, right: lw, bottom: lh }, (w as f32, h as f32 - y), 0.0)?;
-                    p.matriz.SetMatrix(&Matrix4x4 { M11: 1.0, M22: 1.0, M33: 1.0, M42: y, M44: 1.0, ..Default::default() })?;
-                    Ok(p)
-                };
-                let piso = (h as f32 * PISO).round();
-                let (fundo, sombra) = (inteira(&telas[0], (w / PASSO, h / PASSO), 0.0)?, inteira(&telas[1], (PASSO, h / PASSO), piso)?);
-                raiz.AddVisual(&fundo.visual, false, None)?;
-                raiz.AddVisual(&reflexos, true, &fundo.visual)?;
-                raiz.AddVisual(&sombra.visual, true, &reflexos)?;
-                raiz.AddVisual(&corpos, true, &sombra.visual)?;
-                let cartas = fontes.iter().map(|f| Carta::nova(&comp, criar, hw, classe, f, mon, tipos)).collect::<Result<Vec<_>>>()?;
-                Ok(Palco {
-                    h: hw,
-                    comp: comp.clone(),
-                    _alvo: alvo,
-                    fundo,
-                    sombra,
-                    reflexos: (reflexos, grupo),
-                    corpos,
-                    _telas: telas,
-                    cartas,
-                    ordem: vec![],
-                    pos: Mola::nova(escolhida as f32, 210.0, 27.0).fina(),
-                    voo: Mola::nova(0.0, 190.0, 27.0).fina(),
-                    fechando: None,
-                    texto,
-                    escrito: None,
-                    mon: *mon,
-                    #[cfg(feature = "demo")]
-                    conta: (0, 0.0),
-                })
-            };
-            montar().inspect_err(|_| _ = DestroyWindow(hw))
-        }
+        let motor = Motor::novo()?;
+        let tablado = Tablado::novo(&motor, classe, w!("Cais - palco"), t)?;
+        let mut texto = Camada::nova(classe, w!("Cais - nome da troca"))?;
+        texto.alfa = 0.0;
+        texto.deixar_passar();
+        // mais escuro no piso
+        let luz = |f: f32| if f < PISO { 0.52 - 0.14 * f } else { mistura(0.36, 0.22, (f - PISO) / (1.0 - PISO)) };
+        let (parede, fundo) = papel(&motor, tablado.h, classe, vidro, (w, h), luz)?;
+        let telas = [parede, sombra(classe, h)?];
+        let piso = (h as f32 * PISO).round();
+        let mut sombra = Peca::nova(&motor, tablado.h, telas[1].h, RECT { left: 0, top: 0, right: PASSO, bottom: h / PASSO }, (w as f32, h as f32 - piso), 0.0)?;
+        sombra.plana(0.0, piso, 1.0, 0.0)?;
+        let (reflexos, grupo, corpos) = unsafe {
+            let (reflexos, grupo, corpos) = (motor.comp.CreateVisual()?, motor.comp.CreateEffectGroup()?, motor.comp.CreateVisual()?);
+            reflexos.SetEffect(&grupo)?;
+            tablado.raiz.AddVisual(&fundo.visual, false, None)?;
+            tablado.raiz.AddVisual(&reflexos, true, &fundo.visual)?;
+            tablado.raiz.AddVisual(&sombra.visual, true, &reflexos)?;
+            tablado.raiz.AddVisual(&corpos, true, &sombra.visual)?;
+            (reflexos, grupo, corpos)
+        };
+        let cartas = fontes.iter().map(|f| Carta::nova(&motor, tablado.h, classe, f, mon, tipos)).collect::<Result<Vec<_>>>()?;
+        Ok(Palco {
+            motor,
+            fundo,
+            sombra,
+            reflexos: (reflexos, grupo),
+            corpos,
+            _telas: telas,
+            cartas,
+            ordem: vec![],
+            pos: Mola::nova(escolhida as f32, 210.0, 27.0).fina(),
+            voo: Mola::nova(0.0, 190.0, 27.0).fina(),
+            fechando: None,
+            texto,
+            escrito: None,
+            mon: *mon,
+            #[cfg(feature = "demo")]
+            conta: (0, 0.0),
+            tablado,
+        })
     }
 
     pub fn e_minha(&self, h: HWND) -> bool {
-        h == self.h
+        h == self.tablado.h
     }
 
     pub fn abrir(&mut self) {
         self.voo.ir(1.0);
-        unsafe {
-            let _ = ShowWindow(self.h, SW_SHOWNOACTIVATE);
-            let _ = SetWindowPos(self.h, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-        }
+        self.tablado.mostrar();
     }
 
     /// Cada janela volta para o lugar; a escolhida, à vista até o fim.
@@ -386,7 +325,7 @@ impl Palco {
                     }
                     self.ordem = ordem;
                 }
-                self.comp.Commit()
+                self.motor.comp.Commit()
             }
         }();
         if let Err(e) = r {
@@ -405,19 +344,15 @@ impl Palco {
     }
 }
 
+#[cfg(feature = "demo")]
 impl Drop for Palco {
     fn drop(&mut self) {
-        #[cfg(feature = "demo")]
         crate::log!("palco: {} quadros, {:.2} ms cada", self.conta.0, self.conta.1 / self.conta.0.max(1) as f32);
-        self.cartas.clear();
-        unsafe {
-            let _ = DestroyWindow(self.h);
-        }
     }
 }
 
 impl Carta {
-    fn nova(comp: &IDCompositionDesktopDevice, criar: CriarMini, dona: HWND, classe: PCWSTR, f: &Fonte, mon: &Monitor, tipos: &Tipos) -> Result<Carta> {
+    fn nova(motor: &Motor, dona: HWND, classe: PCWSTR, f: &Fonte, mon: &Monitor, tipos: &Tipos) -> Result<Carta> {
         let (t, e) = (mon.tudo, mon.escala);
         let (w, h) = ((t.right - t.left) as f32, (t.bottom - t.top) as f32);
         // cabe em uma parte da tela, sem esticar demais as janelas pequenas
@@ -428,53 +363,15 @@ impl Carta {
             lado = lado.min((lh * 1.12).max(h * 0.30));
         }
         let tam = ((lado * f.prop).round(), lado.round());
-        let cartaz = if f.minimizada || f.corte.is_none() { Some(cartaz(classe, f, tam, e, tipos)?) } else { None };
+        let cartaz = if f.minimizada || f.corte.is_none() { Some(cartaz(classe, &f.nome, f.icone.as_ref(), tam, e, tipos)?) } else { None };
         let (fonte, corte) = match &cartaz {
             Some(c) => (c.h, RECT { left: 0, top: 0, right: tam.0 as i32, bottom: tam.1 as i32 }),
             None => (f.h, r),
         };
         let raio = if cartaz.is_some() { 14.0 } else { 9.0 * (tam.0 / lw.max(1.0)).clamp(0.6, 1.2) } * e;
-        let peca = || Peca::nova(comp, criar, dona, fonte, corte, tam, raio);
+        let peca = || Peca::nova(motor, dona, fonte, corte, tam, raio);
         Ok(Carta { corpo: peca()?, reflexo: peca()?, tam, real: (!f.minimizada).then(|| moldura(f.h)), _cartaz: cartaz, na_tela: Ret::default() })
     }
-}
-
-/// Uma janela que ninguém vê, mas que o Windows continua desenhando: serve de imagem para o palco.
-fn tela(classe: PCWSTR, larg: i32, alt: i32, pinta: impl FnOnce(PixmapMut)) -> Result<Camada> {
-    let mut c = Camada::nova(classe, w!("Cais - cartaz"))?;
-    c.deixar_passar();
-    unsafe {
-        let sim = BOOL(1);
-        let _ = DwmSetWindowAttribute(c.h, DWMWA_CLOAK, &sim as *const BOOL as *const _, 4);
-    }
-    c.quadro(0, 0, larg, alt, pinta);
-    c.mostrar(true);
-    Ok(c)
-}
-
-/// O papel de parede desfocado e escurecido, mais escuro no piso.
-fn papel(classe: PCWSTR, vidro: Option<&Pixmap>, w: i32, h: i32) -> Result<Camada> {
-    let (w, h) = (w / PASSO, h / PASSO);
-    tela(classe, w, h, |mut p| {
-        let larg = w as usize;
-        for (i, d) in p.data_mut().chunks_exact_mut(4).enumerate() {
-            let (x, y) = (i % larg, i / larg);
-            let f = y as f32 / h as f32;
-            let luz = if f < PISO { 0.52 - 0.14 * f } else { mistura(0.36, 0.22, (f - PISO) / (1.0 - PISO)) };
-            let cor = match vidro {
-                Some(v) => {
-                    let (vx, vy) = (x.min(v.width() as usize - 1), y.min(v.height() as usize - 1));
-                    let k = (vy * v.width() as usize + vx) * 4;
-                    [v.data()[k], v.data()[k + 1], v.data()[k + 2]]
-                }
-                None => [74, 62, 58],
-            };
-            for (d, c) in d.iter_mut().zip(cor) {
-                *d = (c as f32 * luz) as u8;
-            }
-            d[3] = 255;
-        }
-    })
 }
 
 /// O piso escurece para baixo, e os reflexos somem nele.
@@ -486,76 +383,6 @@ fn sombra(classe: PCWSTR, h: i32) -> Result<Camada> {
             l.chunks_exact_mut(4).for_each(|p| p[3] = a);
         }
     })
-}
-
-/// O cartaz de uma janela minimizada: o ícone dela, grande, em um cartão.
-fn cartaz(classe: PCWSTR, f: &Fonte, tam: (f32, f32), e: f32, tipos: &Tipos) -> Result<Camada> {
-    tela(classe, tam.0 as i32, tam.1 as i32, |p| {
-        let mut ui: Ui<()> = Ui::nova(p, e, 0.0, 0.0, None, tipos);
-        let r = Ret::novo(0.0, 0.0, tam.0 / e, tam.1 / e);
-        ui.gradiente(r, 0.0, 0x3A3A42, 0x1E1E24);
-        let l = (r.h.min(r.w) * 0.34).min(128.0);
-        match &f.icone {
-            Some(i) => ui.imagem(i.para(l * e), Ret::novo(r.cx() - l / 2.0, r.cy() - l / 2.0, l, l), 0.0),
-            None => ui.texto_meio(&f.nome.chars().take(1).collect::<String>().to_uppercase(), r.cx(), r.cy(), l * 0.8, FORTE, branco(0.9), r.w),
-        }
-    })
-}
-
-impl Peca {
-    /// Põe a imagem no lugar. O Windows não desenha uma imagem que fica mais longe da esquerda para a
-    /// direita, só o contrário: nesse caso ela é espelhada por dentro e de novo por fora, e dá no mesmo.
-    fn por(&mut self, m: &Matrix4x4, alfa: f32) -> Result<()> {
-        let vira = m.M14 > 0.0;
-        unsafe {
-            if vira != self.virada {
-                self.virada = vira;
-                self.avesso.SetTransform2(&if vira { Matrix3x2 { M11: -1.0, M22: 1.0, M31: self.larg, ..Default::default() } } else { Matrix3x2 { M11: 1.0, M22: 1.0, ..Default::default() } })?;
-            }
-            self.matriz.SetMatrix(&if vira { do_avesso(m, self.larg) } else { *m })?;
-            self.grupo.SetOpacity2(alfa)
-        }
-    }
-
-    fn nova(comp: &IDCompositionDesktopDevice, criar: CriarMini, dona: HWND, fonte: HWND, corte: RECT, (w, h): (f32, f32), raio: f32) -> Result<Peca> {
-        let p = DWM_THUMBNAIL_PROPERTIES {
-            // o último é o que permite girar a miniatura
-            dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_RECTSOURCE | DWM_TNP_OPACITY | DWM_TNP_VISIBLE | DWM_TNP_SOURCECLIENTAREAONLY | 0x0400_0000,
-            rcDestination: RECT { left: 0, top: 0, right: w as i32, bottom: h as i32 },
-            rcSource: corte,
-            opacity: 255,
-            fVisible: true.into(),
-            fSourceClientAreaOnly: false.into(),
-        };
-        unsafe {
-            let (mut v, mut mini) = (std::ptr::null_mut(), 0isize);
-            criar(dona, fonte, 2, &p, comp.as_raw(), &mut v, &mut mini).ok()?;
-            let foto = IDCompositionVisual2::from_raw(v);
-            let (visual, dentro, avesso) = (comp.CreateVisual()?, comp.CreateVisual()?, comp.CreateVisual()?);
-            let (grupo, matriz, c) = (comp.CreateEffectGroup()?, comp.CreateMatrixTransform3D()?, comp.CreateRectangleClip()?);
-            // já fica pronta para se desfazer se algo daqui para baixo falhar
-            let peca = Peca { visual, grupo, matriz, avesso, virada: false, larg: w, mini };
-            c.SetRight2(w)?;
-            c.SetBottom2(h)?;
-            c.SetTopLeftRadiusX2(raio)?;
-            c.SetTopLeftRadiusY2(raio)?;
-            c.SetTopRightRadiusX2(raio)?;
-            c.SetTopRightRadiusY2(raio)?;
-            c.SetBottomLeftRadiusX2(raio)?;
-            c.SetBottomLeftRadiusY2(raio)?;
-            c.SetBottomRightRadiusX2(raio)?;
-            c.SetBottomRightRadiusY2(raio)?;
-            dentro.SetClip(&c)?;
-            peca.avesso.AddVisual(&foto, false, None)?;
-            dentro.AddVisual(&peca.avesso, false, None)?;
-            peca.grupo.SetTransform3D(&peca.matriz)?;
-            peca.visual.SetEffect(&peca.grupo)?;
-            peca.visual.SetBorderMode(DCOMPOSITION_BORDER_MODE_SOFT)?;
-            peca.visual.SetBitmapInterpolationMode(DCOMPOSITION_BITMAP_INTERPOLATION_MODE_LINEAR)?;
-            peca.visual.AddVisual(&dentro, false, None)?;
-            Ok(peca)
-        }
-    }
 }
 
 #[cfg(test)]
@@ -591,10 +418,6 @@ mod testes {
         assert!(e > d, "à esquerda, o lado de fora fica mais perto: {e} {d}");
         assert!(x0 < x1 && x1 < 960.0);
         let (e2, d2, y0, y1) = lados(1.0);
-        // espelhada por dentro e por fora, cai no mesmo lugar
-        let m = pose(-1.0, 1920.0, 1080.0).matriz(t, (960.0, 540.0), 1500.0, false);
-        let a = do_avesso(&m, t.0);
-        assert!(m.M14 > 0.0 && a.M14 < 0.0 && perto(leva(&m, 0.0, 0.0), leva(&a, t.0, 0.0)) && perto(leva(&m, 200.0, 300.0), leva(&a, 600.0, 300.0)));
         assert!((e2 - d).abs() < 0.1 && (d2 - e).abs() < 0.1 && (y0 + x1 - 1920.0).abs() < 0.1 && (y1 + x0 - 1920.0).abs() < 0.1, "os lados são espelhados");
     }
 

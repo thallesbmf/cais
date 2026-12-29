@@ -2,8 +2,9 @@
 //!
 //! O Windows abre o menu dele quando a tecla sobe sem que outra tenha sido apertada. Aqui, essa
 //! subida é trocada por "outra tecla, e então a subida": para o Windows vira um atalho qualquer.
-//! De todas as outras teclas só interessa que alguma foi apertada junto; as únicas olhadas são o E,
-//! para o atalho Windows+E, e as do Alt+Tab enquanto o Alt está apertado. Nada é guardado.
+//! De todas as outras teclas só interessa que alguma foi apertada junto; as únicas olhadas são o E e
+//! o Tab, para os atalhos Windows+E e Windows+Tab, e as do Alt+Tab enquanto o Alt está apertado. Nada
+//! é guardado.
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use windows::Win32::Foundation::*;
@@ -23,6 +24,8 @@ const MARCA: usize = 0x4341_4953;
 pub static ARQUIVOS: AtomicBool = AtomicBool::new(false);
 pub static MENU: AtomicBool = AtomicBool::new(false);
 
+/// O Windows+Tab é do Cais.
+pub static VISAO: AtomicBool = AtomicBool::new(false);
 /// O Alt+Tab é do Cais. Desligado, ou com um jogo em tela cheia, quem cuida é o Windows.
 pub static TROCA: AtomicBool = AtomicBool::new(false);
 /// Quando o laço principal deu sinal de vida pela última vez. Se ele travar, o Alt+Tab volta a ser
@@ -144,6 +147,11 @@ fn apertada(k: VIRTUAL_KEY) -> bool {
     unsafe { GetAsyncKeyState(k.0 as i32) < 0 }
 }
 
+/// O laço principal deu sinal há pouco: vale a pena entregar um atalho a ele.
+fn acordado() -> bool {
+    unsafe { GetTickCount64() }.saturating_sub(VIVO.load(Ordering::Relaxed)) < 4000
+}
+
 /// Cuida do Alt+Tab. Devolve `true` se a tecla não deve seguir adiante.
 fn alt_tab(vk: VIRTUAL_KEY, k: &KBDLLHOOKSTRUCT) -> bool {
     let mut a = ALT.get();
@@ -154,7 +162,7 @@ fn alt_tab(vk: VIRTUAL_KEY, k: &KBDLLHOOKSTRUCT) -> bool {
     let comeca = || {
         TROCA.load(Ordering::Relaxed)
             && ![VK_CONTROL, VK_LWIN, VK_RWIN].iter().any(|k| apertada(*k))
-            && unsafe { GetTickCount64() }.saturating_sub(VIVO.load(Ordering::Relaxed)) < 4000
+            && acordado()
     };
     let d = a.tecla(vk, alt, soltou, apertada(VK_SHIFT), vk == VK_TAB && !soltou && comeca());
     ALT.set(a);
@@ -186,12 +194,17 @@ unsafe extern "system" fn gancho(n: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                 e = Tecla::default();
             }
             let (win, soltou) = (matches!(vk, VK_LWIN | VK_RWIN), k.flags.0 & LLKHF_UP.0 != 0);
-            if vk == VK_E && e.baixa && ARQUIVOS.load(Ordering::Relaxed) && [VK_CONTROL, VK_MENU, VK_SHIFT].iter().all(|k| unsafe { GetAsyncKeyState(k.0 as i32) } >= 0) {
+            let nosso = match vk {
+                VK_E if ARQUIVOS.load(Ordering::Relaxed) => Some(AVISO_ARQUIVOS),
+                VK_TAB if VISAO.load(Ordering::Relaxed) && acordado() => Some(AVISO_VISAO),
+                _ => None,
+            };
+            if let Some(m) = nosso.filter(|_| e.baixa && ![VK_CONTROL, VK_MENU, VK_SHIFT].iter().any(|k| apertada(*k))) {
                 let nova = !soltou && !e.letra;
                 (e.sozinha, e.engoliu, e.letra) = (false, true, !soltou);
                 ESTADO.set(e);
                 if nova {
-                    mandar(AVISO_ARQUIVOS);
+                    mandar(m);
                 }
                 return LRESULT(1);
             }

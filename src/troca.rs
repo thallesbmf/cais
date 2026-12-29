@@ -117,7 +117,7 @@ impl Drop for Mini {
 }
 
 /// A parte visível da janela, contada a partir do canto dela.
-fn parte_visivel(h: HWND) -> Option<RECT> {
+pub fn parte_visivel(h: HWND) -> Option<RECT> {
     let (mut t, v) = (RECT::default(), moldura(h));
     unsafe {
         GetWindowRect(h, &mut t).ok()?;

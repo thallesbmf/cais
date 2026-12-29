@@ -16,10 +16,12 @@ mod campo;
 mod canto;
 mod casca;
 mod claude;
+mod composicao;
 mod config;
 mod cristal;
 mod cursor;
 mod dock;
+mod expediente;
 mod formas;
 mod grafico;
 mod icones;
@@ -34,6 +36,7 @@ mod mascote;
 mod menu;
 mod json;
 mod mesa;
+mod mesas;
 mod midia;
 mod notas;
 mod numeros;
@@ -49,6 +52,7 @@ mod travessuras;
 mod troca;
 mod ui;
 mod vidro;
+mod visao;
 mod vitrine;
 mod widget;
 mod wifi;
@@ -464,15 +468,20 @@ struct Cais {
     /// O que já foi pedido sobre a foto na tela de bloqueio do Windows.
     foto: Option<bool>,
     ouvido: Ouvido,
+    visao: visao::Visao,
+    /// O Windows daqui não deixa montar a visão geral: o Windows+Tab fica com ele.
+    sem_visao: bool,
+    expediente: expediente::Expediente,
 }
 
 /// O que estava aberto na volta anterior, e a janela da frente. O que mudou faz barulho.
 struct Ouvido {
+    visao: bool,
     painel: bool,
     inicio: bool,
     conversa: bool,
-    /// A janela marcada no Alt+Tab.
-    marcada: Option<usize>,
+    /// A janela marcada no Alt+Tab, e no Windows+Tab.
+    marcada: (Option<usize>, Option<HWND>),
     janela: HWND,
     maximizada: bool,
     minimizada: bool,
@@ -482,7 +491,7 @@ struct Ouvido {
 
 impl Cais {
     fn novo() -> Result<Cais> {
-        for c in [w!("CaisCentral"), w!("CaisIlha"), w!("CaisDock"), w!("CaisBorda"), w!("CaisMenu"), w!("CaisInicio"), w!("CaisTroca"), w!("CaisWidget"), w!("CaisFaro"), cristal::CLASSE, botoes::CLASSE] {
+        for c in [w!("CaisCentral"), w!("CaisIlha"), w!("CaisDock"), w!("CaisBorda"), w!("CaisMenu"), w!("CaisInicio"), w!("CaisTroca"), w!("CaisWidget"), w!("CaisFaro"), cristal::CLASSE, botoes::CLASSE, visao::CLASSE] {
             janela::registrar_classe(c);
         }
         let central = janela::criar_central(w!("CaisCentral"))?;
@@ -570,7 +579,10 @@ impl Cais {
             mare: None,
             atalho_mare: false,
             foto: None,
-            ouvido: Ouvido { painel: false, inicio: false, conversa: false, marcada: None, janela: HWND::default(), maximizada: false, minimizada: false, desde: Instant::now() },
+            visao: visao::Visao::nova(),
+            sem_visao: false,
+            expediente: expediente::Expediente::novo(),
+            ouvido: Ouvido { visao: false, painel: false, inicio: false, conversa: false, marcada: (None, None), janela: HWND::default(), maximizada: false, minimizada: false, desde: Instant::now() },
         })
     }
 
@@ -674,15 +686,12 @@ impl Cais {
             self.fechar_inicio();
             self.ilha.fechar();
             self.menu.fechar();
+            self.visao.largar();
             let frente = unsafe { GetForegroundWindow() };
             let v = self.janelas.por_uso(frente);
-            self.dock.atualizar_se_mudou(v.clone(), &self.serv);
-            let v = v.into_iter().map(|(h, q)| {
-                let i = self.dock.itens.iter().find(|i| i.janelas.contains(&h));
-                troca::Janela { h, nome: i.map_or_else(|| apps::arquivo_de(&q.exe).into(), |i| i.nome.clone()), icone: i.and_then(|i| i.icone.clone()) }
-            });
+            let v = self.com_nome_e_icone(v);
             self.sem_alt = 0;
-            return self.troca.abrir(v.collect(), frente, m == janela::AVISO_TROCA_VOLTA, self.est.cfg.troca_jeito, &self.mon);
+            return self.troca.abrir(v, frente, m == janela::AVISO_TROCA_VOLTA, self.est.cfg.troca_jeito, &self.mon);
         }
         match m {
             janela::AVISO_TROCA => self.troca.andar(Passo::Proxima),
@@ -693,6 +702,88 @@ impl Cais {
             janela::AVISO_TROCA_FIM => self.troca.escolher().into_iter().for_each(escolheu_janela),
             _ => self.troca.fechar(),
         }
+    }
+
+    /// As janelas com o que a dock sabe do app de cada uma.
+    fn com_nome_e_icone(&mut self, v: Vec<(HWND, apps::Quem)>) -> Vec<troca::Janela> {
+        self.dock.atualizar_se_mudou(v.clone(), &self.serv);
+        v.into_iter()
+            .map(|(h, q)| {
+                let i = self.dock.itens.iter().find(|i| i.janelas.contains(&h));
+                troca::Janela { h, nome: i.map_or_else(|| apps::arquivo_de(&q.exe).into(), |i| i.nome.clone()), icone: i.and_then(|i| i.icone.clone()) }
+            })
+            .collect()
+    }
+
+    /// Windows+Tab: espalha as janelas pela tela, ou devolve cada uma ao lugar.
+    fn alternar_visao(&mut self) {
+        if self.visao.aberta() {
+            return self.visao.fechar(None);
+        }
+        self.visao.largar();
+        self.fechar_inicio();
+        self.ilha.fechar();
+        self.menu.fechar();
+        self.troca.fechar();
+        let desde = Instant::now();
+        // na ordem da tela, da de cima para a de baixo
+        let v = self.janelas.abertas();
+        let v = self.com_nome_e_icone(v);
+        let n = v.len();
+        let mesas = mesas::listar();
+        let outras = mesas::janelas_das_outras(&mesas.0, mesas.1);
+        let c = &self.est.cfg;
+        let l = dock::grossura(c.dock_tam) * self.mon.escala;
+        let b = match c.dock_lado {
+            _ if !c.dock || c.dock_modo == Esconder::Sempre => Default::default(),
+            Lado::Baixo => visao::Beiradas { pe: l, ..Default::default() },
+            Lado::Esquerda => visao::Beiradas { esquerda: l, ..Default::default() },
+            Lado::Direita => visao::Beiradas { direita: l, ..Default::default() },
+        };
+        match self.visao.abrir(v, mesas, &outras, self.dock.vidro.clone(), &self.mon, self.est.acento, !c.botoes_mac, b, &self.tipos) {
+            Ok(()) => {
+                registro::detalhar(|| format!("visão geral: {n} janelas em {} ms", desde.elapsed().as_millis()));
+                // a ilha e a dock aparecem por cima, como no Mac
+                (self.conferir, self.ilha.sujo, self.dock.sujo) = (true, true, true);
+                self.ilha.cam.para_cima();
+                self.dock.cam.para_cima();
+            }
+            Err(e) => {
+                log!("sem a visão geral: {e}");
+                self.sem_visao = true;
+                teclado::VISAO.store(false, Ordering::Relaxed);
+                janela::teclas(&[VK_LWIN, VK_TAB]);
+            }
+        }
+    }
+
+    /// Faz o que foi pedido na visão geral.
+    fn pediu_na_visao(&mut self, p: visao::Pedido) {
+        use visao::Pedido;
+        match p {
+            Pedido::Nada => {}
+            Pedido::Trazer(h) => {
+                self.visao.fechar(Some(h));
+                escolheu_janela(h);
+            }
+            Pedido::Fechar(h) => {
+                sons::tocar(Quando::Botao);
+                apps::fechar(h);
+            }
+            Pedido::Andar(n) => {
+                sons::tocar(Quando::Escolher);
+                mesas::largar_a_vez();
+                self.visao.largar();
+                mesas::andar(n);
+            }
+            Pedido::CriarMesa | Pedido::FecharMesa => {
+                sons::tocar(Quando::Botao);
+                mesas::largar_a_vez();
+                self.visao.largar();
+                if p == Pedido::CriarMesa { mesas::criar() } else { mesas::fechar() }
+            }
+        }
+        self.conferir = true;
     }
 
     fn batida_da_troca(&mut self) {
@@ -810,6 +901,7 @@ impl Cais {
         self.ilha.fechar();
         self.menu.fechar();
         self.troca.fechar();
+        self.visao.largar();
         self.est.cfg.salvar();
         let mut filho = match bloqueio::chamar(if tranca { "tela" } else { "ver" }, self.central) {
             Ok(f) => f,
@@ -967,7 +1059,8 @@ impl Cais {
         teclado::ARQUIVOS.store(c.arquivos, Ordering::Relaxed);
         arquivos::LIGADA.store(c.arquivos, Ordering::Relaxed);
         teclado::TROCA.store(c.troca, Ordering::Relaxed);
-        match (c.inicio || c.arquivos || c.troca, self.tecla_inicio) {
+        teclado::VISAO.store(c.visao && !self.sem_visao, Ordering::Relaxed);
+        match (c.inicio || c.arquivos || c.troca || c.visao, self.tecla_inicio) {
             (true, None) => self.tecla_inicio = teclado::iniciar(self.central),
             (false, Some(f)) => {
                 teclado::parar(f);
@@ -1090,7 +1183,7 @@ impl Cais {
                 ouvindo = quer;
                 janela::ouvir_cliques(self.central, quer);
             }
-            let quer = !self.dormindo() && (self.ilha.precisa_batida(&self.est) || self.inicio.aberto || self.botoes.ocupado() || self.dock.precisa_batida() || self.troca.aberta || self.canto.esperando() || self.faro.as_ref().is_some_and(|f| f.precisa_batida()));
+            let quer = !self.dormindo() && (self.ilha.precisa_batida(&self.est) || self.inicio.aberto || self.botoes.ocupado() || self.dock.precisa_batida() || self.troca.aberta || self.visao.aberta() || self.canto.esperando() || self.faro.as_ref().is_some_and(|f| f.precisa_batida()));
             if quer != batendo {
                 batendo = quer;
                 unsafe {
@@ -1155,6 +1248,10 @@ impl Cais {
 
             m_botoes = est.cfg.botoes && self.botoes.quadro(&est.cfg, tipos, dt);
             m_troca = (m_troca || self.troca.sujo) && self.troca.quadro(est.acento, est.escuro, tipos, mon, dt);
+            let havia = self.visao.na_tela();
+            let m_visao = havia && self.visao.quadro(dt);
+            // as janelas voltaram: a dock e a ilha olham de novo se há algo em cima delas
+            self.conferir |= havia && !self.visao.na_tela();
             if m_widget || self.widgets.sujo() {
                 m_widget = self.widgets.quadro(est, tipos, &self.area, dt);
             }
@@ -1165,7 +1262,7 @@ impl Cais {
             } else {
                 m_faro = false;
             }
-            if m_ilha || m_dock || m_menu || m_inicio || m_botoes || m_troca || m_widget || m_faro {
+            if m_ilha || m_dock || m_menu || m_inicio || m_botoes || m_troca || m_visao || m_widget || m_faro {
                 unsafe {
                     let _ = DwmFlush();
                 }
@@ -1291,14 +1388,18 @@ impl Cais {
         }
         self.ouvir_janela(cheia);
         teclado::TROCA.store(self.est.cfg.troca && !cheia, Ordering::Relaxed);
+        teclado::VISAO.store(self.est.cfg.visao && !cheia && !self.sem_visao, Ordering::Relaxed);
+        // com as janelas espalhadas, nenhuma cobre a ilha nem a dock
+        let espalhadas = self.visao.aberta();
         if self.dock.cheia != cheia {
             (self.dock.cheia, self.dock.sujo) = (cheia, true);
         }
-        let c = !cheia && self.est.cfg.recolher && janelas_abertas::cobrem(self.ilha.lugar(&self.mon));
+        let c = !cheia && !espalhadas && self.est.cfg.recolher && janelas_abertas::cobrem(self.ilha.lugar(&self.mon));
         if c != self.ilha.coberta {
             (self.ilha.coberta, self.ilha.sujo) = (c, true);
         }
         let c = !cheia
+            && !espalhadas
             && self.est.cfg.dock_modo == Esconder::SobJanelas
             && janelas_abertas::cobrem(self.dock.lugar(&self.mon, &self.est.cfg));
         if c != self.dock.coberta {
@@ -1347,10 +1448,10 @@ impl Cais {
     fn fazer_barulho(&mut self) {
         let (painel, inicio) = (self.ilha.painel.is_some(), self.inicio.aberto);
         let conversa = self.faro.as_ref().is_some_and(|f| f.conversando());
-        let marcada = self.troca.marcada();
+        let (visao, marcada) = (self.visao.aberta(), (self.troca.marcada(), self.visao.marcada()));
         let (o, widgets) = (&mut self.ouvido, &self.widgets);
-        if (painel, inicio) != (o.painel, o.inicio) {
-            let abriu = painel && !o.painel || inicio && !o.inicio;
+        if (painel, inicio, visao) != (o.painel, o.inicio, o.visao) {
+            let abriu = painel && !o.painel || inicio && !o.inicio || visao && !o.visao;
             // fechou porque o mouse desceu em outra parte do Cais: quem faz barulho é o clique
             if abriu || !janela::apertando().is_some_and(|h| janela::e_nossa(h) && widgets.dono(h).is_none()) {
                 sons::tocar_se(Quando::Abrir, abriu);
@@ -1359,10 +1460,10 @@ impl Cais {
         if conversa != o.conversa {
             sons::tocar_se(Quando::Faro, conversa);
         }
-        if marcada.is_some() && marcada != o.marcada {
+        if marcada.0.is_some() && marcada.0 != o.marcada.0 || marcada.1.is_some() && marcada.1 != o.marcada.1 {
             sons::tocar(Quando::Passar);
         }
-        (o.painel, o.inicio, o.conversa, o.marcada) = (painel, inicio, conversa, marcada);
+        (o.visao, o.painel, o.inicio, o.conversa, o.marcada) = (visao, painel, inicio, conversa, marcada);
         sons::soltar(&self.est.cfg, self.dock.cheia || self.dormindo());
     }
 
@@ -1397,6 +1498,7 @@ impl Cais {
             }
             self.mon = novo;
             self.est.monitor = novo.h.0 as isize;
+            self.visao.largar();
         }
         self.rever_area();
         (self.ilha.sujo, self.dock.sujo, self.conferir) = (true, true, true);
@@ -1409,7 +1511,7 @@ impl Cais {
     /// Devolve `true` para encerrar o app.
     fn tratar(&mut self, ev: Ev) -> bool {
         // com a tela trancada, os atalhos do Cais não abrem nada
-        if self.mare.is_some() && matches!(ev, Ev::Aviso(AVISO_INICIO | AVISO_ARQUIVOS | AVISO_TROCA..=AVISO_TROCA_FECHA) | Ev::Atalho(ATALHO_IA)) {
+        if self.mare.is_some() && matches!(ev, Ev::Aviso(AVISO_INICIO | AVISO_ARQUIVOS | AVISO_VISAO | AVISO_TROCA..=AVISO_TROCA_FECHA) | Ev::Atalho(ATALHO_IA)) {
             return false;
         }
         let (ilha, dock, ini) = (self.ilha.cam.h, self.dock.cam.h, self.inicio.cam.h);
@@ -1482,6 +1584,29 @@ impl Cais {
             Ev::Meio(h, x, y) if self.troca.e_minha(h) => self.troca.meio(x, y).into_iter().for_each(apps::fechar),
             Ev::Roda(h, d) if self.troca.e_minha(h) => self.troca.andar(if d < 0 { troca::Passo::Proxima } else { troca::Passo::Anterior }),
             Ev::Aviso(m @ janela::AVISO_TROCA..=janela::AVISO_TROCA_FECHA) => self.trocar(m),
+
+            Ev::Aviso(janela::AVISO_VISAO) => self.alternar_visao(),
+            Ev::Move(h, ..) if self.visao.e_minha(h) => self.visao.moveu(&self.tipos),
+            Ev::Baixo(h, ..) if self.visao.e_minha(h) => self.visao.baixo(),
+            Ev::Cima(h, ..) if self.visao.e_minha(h) => {
+                let p = self.visao.cima();
+                self.pediu_na_visao(p);
+            }
+            Ev::Meio(h, ..) if self.visao.e_minha(h) => {
+                let p = self.visao.meio();
+                self.pediu_na_visao(p);
+            }
+            Ev::SemFoco(h) if self.visao.e_minha(h) => {
+                // outra janela tomou a vez: pela dock, pelo menu Iniciar ou por conta própria
+                let f = unsafe { GetForegroundWindow() };
+                self.visao.fechar(Some(f));
+                self.conferir = true;
+            }
+            Ev::Letra(c) if self.visao.aberta() => self.visao.letra(c, &self.tipos),
+            Ev::Tecla(k) if self.visao.aberta() => {
+                let p = self.visao.tecla(k, &self.tipos);
+                self.pediu_na_visao(p);
+            }
 
             Ev::Move(h, x, y) if let Some(q) = self.widgets.dono(h) => self.widgets.moveu(q, x, y, &mut est.cfg, &self.area),
             Ev::Sai(h) if let Some(q) = self.widgets.dono(h) => self.widgets.saiu(q),
@@ -1579,6 +1704,9 @@ impl Cais {
 
             Ev::Relogio(PULSO) => {
                 self.pulso();
+                if self.segundos % 2 == 0 && !self.dormindo() {
+                    self.expediente.medir();
+                }
                 return self.segundos % 3 == 0 && self.mare.is_none() && trocar_versao();
             }
             Ev::Canto(h, e) => {
@@ -1598,6 +1726,10 @@ impl Cais {
                 }
                 if self.troca.aberta {
                     self.batida_da_troca();
+                }
+                if let Some(h) = self.visao.batida() {
+                    self.visao.fechar(Some(h));
+                    apps::trazer(h);
                 }
             }
             Ev::Relogio(RESTAUROU) => {

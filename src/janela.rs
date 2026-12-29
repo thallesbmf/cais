@@ -25,6 +25,8 @@ pub const AVISO_ABRIR_AJUSTES: u32 = WM_APP + 4;
 pub const AVISO_INICIO: u32 = WM_APP + 5;
 /// Windows+E.
 pub const AVISO_ARQUIVOS: u32 = WM_APP + 6;
+/// Windows+Tab.
+pub const AVISO_VISAO: u32 = WM_APP + 7;
 /// Alt+Tab, e as teclas que valem enquanto o Alt está apertado.
 pub const AVISO_TROCA: u32 = WM_APP + 30;
 pub const AVISO_TROCA_VOLTA: u32 = WM_APP + 31;
@@ -344,30 +346,7 @@ impl Camada {
     /// Pede ou devolve o teclado. Fora desses momentos a janela nunca rouba o foco. Devolve `true` se
     /// mudou algo.
     pub fn focar(&mut self, sim: bool) -> bool {
-        if sim == self.antes.is_some() {
-            return false;
-        }
-        unsafe {
-            let ex = GetWindowLongW(self.h, GWL_EXSTYLE) as u32;
-            let na_frente = GetForegroundWindow();
-            if sim {
-                self.antes = Some(na_frente);
-                SetWindowLongW(self.h, GWL_EXSTYLE, (ex & !WS_EX_NOACTIVATE.0) as i32);
-                pedir_a_vez();
-                if !SetForegroundWindow(self.h).as_bool() {
-                    SwitchToThisWindow(self.h, true);
-                }
-                let _ = SetFocus(Some(self.h));
-            } else {
-                SetWindowLongW(self.h, GWL_EXSTYLE, (ex | WS_EX_NOACTIVATE.0) as i32);
-                let antes = self.antes.take().unwrap_or_default();
-                // só devolve se ninguém mais pegou a vez no meio do caminho
-                if na_frente == self.h && IsWindow(Some(antes)).as_bool() {
-                    let _ = SetForegroundWindow(antes);
-                }
-            }
-        }
-        true
+        tomar_teclado(self.h, &mut self.antes, sim)
     }
 
     /// Os cliques passam direto para o que estiver embaixo.
@@ -520,6 +499,44 @@ impl Monitor {
     }
     pub fn cy(&self) -> i32 {
         (self.tudo.top + self.tudo.bottom) / 2
+    }
+}
+
+/// Pede o teclado para uma janela nossa, ou devolve a quem estava com ele (`antes`). Devolve `true` se
+/// mudou algo.
+pub fn tomar_teclado(h: HWND, antes: &mut Option<HWND>, sim: bool) -> bool {
+    if sim == antes.is_some() {
+        return false;
+    }
+    unsafe {
+        let na_frente = GetForegroundWindow();
+        if sim {
+            *antes = Some(na_frente);
+            let ex = GetWindowLongW(h, GWL_EXSTYLE) as u32;
+            SetWindowLongW(h, GWL_EXSTYLE, (ex & !WS_EX_NOACTIVATE.0) as i32);
+            pedir_a_vez();
+            if !SetForegroundWindow(h).as_bool() {
+                SwitchToThisWindow(h, true);
+            }
+            let _ = SetFocus(Some(h));
+        } else {
+            let dono = antes.unwrap_or_default();
+            soltar_teclado(h, antes);
+            // só devolve se ninguém mais pegou a vez no meio do caminho
+            if na_frente == h && IsWindow(Some(dono)).as_bool() {
+                let _ = SetForegroundWindow(dono);
+            }
+        }
+    }
+    true
+}
+
+/// Deixa de querer o teclado, sem escolher quem fica com ele.
+pub fn soltar_teclado(h: HWND, antes: &mut Option<HWND>) {
+    *antes = None;
+    unsafe {
+        let ex = GetWindowLongW(h, GWL_EXSTYLE) as u32;
+        SetWindowLongW(h, GWL_EXSTYLE, (ex | WS_EX_NOACTIVATE.0) as i32);
     }
 }
 

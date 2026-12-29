@@ -516,10 +516,20 @@ if ((TituloDaFrente) -ne $t4 -or [M]::IsWindowVisible($troca)) { $falhas += "Esc
 [F]::ShowWindow($nb, 6) | Out-Null; Start-Sleep 1; Segura 0x12; Tecla 0x09 40; Start-Sleep 1; Foto "za-troca-minimizada"; Tecla 0x1B 40; Solta 0x12; Start-Sleep 1
 # em 3D, escolhido nos ajustes
 function Palco { $h = [M]::FindWindow("CaisTroca", "Cais - palco"); $h -ne 0 -and [M]::IsWindowVisible($h) }
-[M]::GetWindowRect($ilha, [ref]$r) | Out-Null; Clique ($cx + 40) $cy "d"; Clique ($cx - 118) ($r.t + 70); Clique $cx ($r.t + 316); Foto "gi-ajustes-troca"; Clique 60 660
+[M]::GetWindowRect($ilha, [ref]$r) | Out-Null; Clique ($cx + 40) $cy "d"; Clique ($cx - 118) ($r.t + 70); Clique $cx ($r.t + 370); Foto "gi-ajustes-troca"; Clique 60 660
 Segura 0x12; Tecla 0x09 40; Start-Sleep 2; "Alt+Tab em 3D: $(Palco)"; Foto "gj-troca-3d"; if (-not (Palco)) { $falhas += "o Alt+Tab em 3D nao apareceu" }
 Tecla 0x09 40; Start-Sleep 1; Foto "gk-troca-3d-andou"; Solta 0x12; Start-Sleep 1; "escolheu '$(TituloDaFrente)', palco ainda na tela: $(Palco)"; if (Palco) { $falhas += "o palco do Alt+Tab ficou na tela" }
 Get-Content "$env:LOCALAPPDATA\Cais\cais.log" -Encoding utf8 | Select-String "3D|palco" | ForEach-Object { $_.Line }
+# Windows+Tab: todas as janelas espalhadas
+function Visao { $h = [M]::FindWindow("CaisVisao", "Cais - janelas"); $h -ne 0 -and [M]::IsWindowVisible($h) }
+function WinTab { Segura 0x5B; Tecla 0x09 40; Solta 0x5B }
+$t5 = TituloDaFrente; WinTab; Start-Sleep 2; "Windows+Tab: $(Visao), na frente: $(NaFrente)"; Foto "gl-visao"; if (-not (Visao)) { $falhas += "o Windows+Tab nao apareceu" }
+Mover 900 420; Mover 960 440; Foto "gm-visao-marcada"; Tecla 0x1B 40; Start-Sleep 2; "Esc: na tela $(Visao), na frente '$(TituloDaFrente)'"
+if ((Visao) -or (TituloDaFrente) -ne $t5) { $falhas += "Esc nao devolveu as janelas ao lugar" }
+WinTab; Start-Sleep 1; foreach ($c in "conversa".ToUpper().ToCharArray()) { Tecla ([byte][char]$c) 30 }; Start-Sleep 1; Foto "gn-visao-busca"; Tecla 0x0D 40; Start-Sleep 2
+"procurou e escolheu: '$(TituloDaFrente)', na tela $(Visao)"; if ((TituloDaFrente) -notlike "*Conversa de teste*" -or (Visao)) { $falhas += "a busca do Windows+Tab nao trouxe a janela" }
+WinTab; Start-Sleep 1; WinTab; Start-Sleep 2; "abriu e fechou no atalho: na tela $(Visao)"; if (Visao) { $falhas += "o segundo Windows+Tab nao fechou" }
+Get-Content $dia -Encoding utf8 | Where-Object { $_ -match "vis.o geral" } | Select-Object -Last 8
 $q = Get-Process -Id $p.Id; "memoria depois do Alt+Tab: $([math]::Round($q.PrivateMemorySize64 / 1MB, 1)) MB"
 if ($ex) { $ex.Quit() }; $fm.Close(); $fm.Dispose(); [System.Windows.Forms.Application]::DoEvents()
 Get-Process | Where-Object { $_.ProcessName -like "*notepad*" } | Stop-Process -Force; Start-Sleep 2
@@ -536,6 +546,8 @@ Foto "c-tela-cheia"
 Segura 0x12; Tecla 0x09 40; Start-Sleep 1; "Alt+Tab no jogo: troca do Cais $([M]::IsWindowVisible($troca)), na frente $(NaFrente)"
 if ([M]::IsWindowVisible($troca)) { $falhas += "o Alt+Tab do Cais apareceu em cima do jogo" }
 Tecla 0x1B 40; Solta 0x12; Start-Sleep 1; $f.Activate(); [System.Windows.Forms.Application]::DoEvents()
+WinTab; Start-Sleep 2; "Windows+Tab no jogo: o do Cais $(Visao), na frente $(NaFrente)"; if (Visao) { $falhas += "o Windows+Tab do Cais apareceu em cima do jogo" }
+Tecla 0x1B 40; Start-Sleep 1; $f.Activate(); [System.Windows.Forms.Application]::DoEvents()
 $v = (Sons $s0) -join ", "; if ($v) { $falhas += "o Cais fez barulho em cima do jogo: $v" }
 $f.Close(); $f.Dispose(); [System.Windows.Forms.Application]::DoEvents(); Start-Sleep 3
 "depois da tela cheia: ilha $([M]::IsWindowVisible($ilha)), dock $([M]::IsWindowVisible($dock))"
