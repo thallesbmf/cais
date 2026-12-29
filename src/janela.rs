@@ -346,6 +346,14 @@ impl Camada {
         }
     }
 
+    /// Os cliques passam direto para o que estiver embaixo.
+    pub fn deixar_passar(&self) {
+        unsafe {
+            let ex = GetWindowLongW(self.h, GWL_EXSTYLE) as u32;
+            SetWindowLongW(self.h, GWL_EXSTYLE, (ex | WS_EX_TRANSPARENT.0) as i32);
+        }
+    }
+
     /// Desfaz um "minimizar" vindo de fora: a ilha e a dock não têm para onde ir.
     pub fn restaurar(&self) {
         if self.visivel {

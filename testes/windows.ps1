@@ -57,6 +57,9 @@ function Barra { [M]::IsWindowVisible([M]::FindWindow("Shell_TrayWnd", [NullStri
 function Mover($x, $y) { [M]::SetCursorPos($x, $y - 3) | Out-Null; Start-Sleep -Milliseconds 80; [M]::SetCursorPos($x, $y) | Out-Null; Start-Sleep -Milliseconds 1200 }
 $tela = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
 $falhas = @()
+# um aviso da propria maquina de teste (falta de memoria em disco) atrapalha: fecha se aparecer
+function SemAvisos { $a = [M]::FindWindow("#32770", "System Properties"); if ($a -ne 0) { "fechei um aviso da maquina de teste"; [F]::PostMessage($a, 0x10, 0, 0) | Out-Null; Start-Sleep 1 } }
+SemAvisos
 (New-Object -ComObject Shell.Application).MinimizeAll(); Start-Sleep 2
 $tema = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
 "efeitos de transparencia: $((Get-ItemProperty $tema -ErrorAction SilentlyContinue).EnableTransparency)"
@@ -84,6 +87,8 @@ function Ponteiro {
 $ponteiro0 = Ponteiro; "ponteiro do Windows: $ponteiro0, a mostra: $([K]::Mostra())"
 
 $env:CAIS_SEM_MOUSE = 1
+# as brincadeiras do ponteiro ficam para o fim: elas mexem na tela o tempo todo
+New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\Cais" | Out-Null; "cursor_brincar = nao" | Set-Content "$env:LOCALAPPDATA\Cais\ajustes.txt" -Encoding utf8
 $p = Start-Process $Exe -PassThru
 Start-Sleep 7
 "ponteiro com o Cais: $(Ponteiro)"; if ((Ponteiro) -eq $ponteiro0) { $falhas += "o ponteiro do mouse nao mudou" }
@@ -192,6 +197,18 @@ public static class J {
   [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr h);
   [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint p);
+  // as barras do Windows, da mais alta para a mais baixa: de quem, a vista ou nao, e onde
+  public static string Barras() {
+    var v = new List<string>(); IntPtr h = IntPtr.Zero;
+    while ((h = FindWindowEx(IntPtr.Zero, h, "Shell_TrayWnd", null)) != IntPtr.Zero) { R r; uint p; GetWindowRect(h, out r); GetWindowThreadProcessId(h, out p); string n; try { n = System.Diagnostics.Process.GetProcessById((int)p).ProcessName; } catch { n = "?"; } v.Add(n + (IsWindowVisible(h) ? " a vista " : " escondida ") + r.l + "," + r.t + "-" + r.r + "," + r.b); }
+    return string.Join(" | ", v);
+  }
+  public static bool BarraDoWindows() {
+    IntPtr h = IntPtr.Zero;
+    while ((h = FindWindowEx(IntPtr.Zero, h, "Shell_TrayWnd", null)) != IntPtr.Zero) { uint p; GetWindowThreadProcessId(h, out p); try { if (System.Diagnostics.Process.GetProcessById((int)p).ProcessName == "explorer" && IsWindowVisible(h)) return true; } catch { } }
+    return false;
+  }
   public static List<R> Bolinhas() {
     var v = new List<R>(); IntPtr h = IntPtr.Zero;
     while ((h = FindWindowEx(IntPtr.Zero, h, "CaisBotoes", null)) != IntPtr.Zero) { R r; if (IsWindowVisible(h) && GetWindowRect(h, out r)) v.Add(r); }
@@ -264,14 +281,14 @@ public static class Q {
 }
 "@
 function Combina($a, $b, $c = 0) { [F]::keybd_event($a, 0, 0, 0); if ($c) { [F]::keybd_event($c, 0, 0, 0) }; Start-Sleep -Milliseconds 50; Tecla $b 50; if ($c) { [F]::keybd_event($c, 0, 2, 0) }; [F]::keybd_event($a, 0, 2, 0); Start-Sleep -Milliseconds 400 }
-Combina 0x5B 0x45; Start-Sleep 6
+SemAvisos; Combina 0x5B 0x45; Start-Sleep 6
 $arq = [M]::FindWindow("CaisArquivos", [NullString]::Value)
 "Windows+E: janela de Arquivos $($arq -ne 0), titulo '$([Q]::Titulo($arq))', na frente $(NaFrente), menu $([M]::IsWindowVisible($ini)), Explorador $([M]::FindWindow("CabinetWClass", [NullString]::Value))"
 if ($arq -eq 0) { $falhas += "Windows+E nao abriu a janela de Arquivos" } else {
   "partes: $([Q]::Filhas($arq))"; Mover 500 700; Foto "s-arquivos"
   $q = Canto $arq; "lugar: $($q.l),$($q.t)-$($q.r),$($q.b)"
   Clique ($q.l + 90) ($q.t + 12 + 30 + 105); "lateral: '$([Q]::Titulo($arq))'"; Start-Sleep 1
-  Combina 0x11 0x4E 0x10; Start-Sleep 2; Foto "t-pasta-nova"
+  SemAvisos; [J]::SetForegroundWindow($arq) | Out-Null; Combina 0x11 0x4E 0x10; Start-Sleep 2; Foto "t-pasta-nova"
   0x43, 0x41, 0x49, 0x53 | ForEach-Object { Tecla $_ 40 }; Tecla 0x0D; Start-Sleep 2
   $docs = [Environment]::GetFolderPath("MyDocuments"); "pasta criada e com nome trocado: $(Test-Path "$docs\cais")"
   if (-not (Test-Path "$docs\cais")) { $falhas += "a pasta nova nao foi criada com o nome escrito" }
@@ -297,6 +314,7 @@ function TituloDaFrente { [Q]::Titulo([F]::GetForegroundWindow()) }
 Start-Process notepad; Start-Sleep 4; $nb = Janela "*notepad*"; [J]::SetWindowPos($nb, 0, 60, 90, 560, 380, 0x14) | Out-Null
 Start-Process explorer "C:\Windows"; Start-Sleep 5; $ex = (New-Object -ComObject Shell.Application).Windows() | Select-Object -Last 1
 if ($ex) { [J]::SetWindowPos([IntPtr]$ex.HWND, 0, 300, 160, 700, 420, 0x14) | Out-Null }
+SemAvisos
 $fm = New-Object System.Windows.Forms.Form; $fm.Text = "(3) Conversa de teste"; $fm.StartPosition = "Manual"; $fm.BackColor = "DarkOrange"
 $fm.Bounds = New-Object System.Drawing.Rectangle 520, 260, 360, 300; $fm.Show(); $fm.Activate(); 1..30 | ForEach-Object { [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 100 }
 $troca = [M]::FindWindow("CaisTroca", "Cais - troca")
@@ -319,6 +337,7 @@ if ($ex) { $ex.Quit() }; $fm.Close(); $fm.Dispose(); [System.Windows.Forms.Appli
 Get-Process | Where-Object { $_.ProcessName -like "*notepad*" } | Stop-Process -Force; Start-Sleep 2
 
 # jogo em tela cheia
+SemAvisos
 $f = New-Object System.Windows.Forms.Form
 $f.FormBorderStyle = "None"; $f.StartPosition = "Manual"; $f.Bounds = $tela; $f.BackColor = "DarkGreen"; $f.Text = "Jogo"
 $f.Show(); $f.Activate(); 1..30 | ForEach-Object { [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 100 }
@@ -332,10 +351,11 @@ $f.Close(); $f.Dispose(); [System.Windows.Forms.Application]::DoEvents(); Start-
 if (-not [M]::IsWindowVisible($ilha)) { $falhas += "a ilha nao voltou da tela cheia" }
 
 # Explorer reiniciando
-$velha = [M]::FindWindow("Shell_TrayWnd", [NullString]::Value); Stop-Process -Name explorer -Force
-1..40 | ForEach-Object { $b = [M]::FindWindow("Shell_TrayWnd", [NullString]::Value); if ($b -eq 0 -or $b -eq $velha) { Start-Sleep 1 } }; Start-Sleep 6
-"Explorer reiniciado, barra do Windows: $(Barra), Cais aberto: $(-not $p.HasExited)"
-if (Barra) { $falhas += "a barra voltou quando o Explorer reiniciou" }
+Stop-Process -Name explorer -Force; $vezes = @()
+1..24 | ForEach-Object { Start-Sleep 1; $vezes += [J]::Barras() }
+"barras depois de reiniciar o Explorer:"; $prev = ""; for ($k = 0; $k -lt $vezes.Count; $k++) { if ($vezes[$k] -ne $prev) { "  $($k + 1) s: $($vezes[$k])" }; $prev = $vezes[$k] }
+"Explorer reiniciado, barra do Windows: $([J]::BarraDoWindows()), Cais aberto: $(-not $p.HasExited)"
+if ([J]::BarraDoWindows()) { $falhas += "a barra voltou quando o Explorer reiniciou" }
 Foto "d-explorer"
 
 Mover 60 300; Start-Sleep 4
@@ -363,9 +383,20 @@ Start-Sleep 1
 if (-not (Barra)) { $falhas += "a barra do Windows nao voltou ao fechar" }
 
 $aj = "$env:LOCALAPPDATA\Cais\ajustes.txt"
-(Get-Content $aj -Encoding utf8) -replace "dock_esconder = .*", "dock_esconder = nunca" | Set-Content $aj -Encoding utf8
-$p = Start-Process $Exe -PassThru; Start-Sleep 5
+(Get-Content $aj -Encoding utf8) -replace "dock_esconder = .*", "dock_esconder = nunca" -replace "cursor_brincar = .*", "cursor_brincar = sim" -replace "cursor_espera = .*", "cursor_espera = 2" | Set-Content $aj -Encoding utf8
+$p = Start-Process $Exe -PassThru; [M]::SetCursorPos(560, 380) | Out-Null; Start-Sleep 5
 "aberto de novo com a dock fixa, barra do Windows: $(Barra), area livre: $(AreaLivre)"
+# o ponteiro sozinho brinca; com o mouse mexido, volta na hora
+"ponteiro brincando: $(Ponteiro)"; $q = Get-Process -Id $p.Id; $antes = $q.TotalProcessorTime.TotalMilliseconds; $ini = Get-Date
+$tira = New-Object System.Drawing.Bitmap 1920, 960; $gt = [System.Drawing.Graphics]::FromImage($tira)
+0..31 | ForEach-Object { $gt.CopyFromScreen(440, 250, ($_ % 8) * 240, [math]::Floor($_ / 8) * 240, (New-Object System.Drawing.Size 240, 240)); Start-Sleep -Milliseconds 420 }
+$q.Refresh(); "processador brincando: $([math]::Round(($q.TotalProcessorTime.TotalMilliseconds - $antes) / ((Get-Date) - $ini).TotalSeconds)) ms por segundo"
+$gt.Dispose(); $m = New-Object System.IO.MemoryStream; $tira.Save($m, [System.Drawing.Imaging.ImageFormat]::Jpeg); $b64 = [Convert]::ToBase64String($m.ToArray())
+for ($k = 0; $k -lt $b64.Length; $k += 4000) { Write-Host "FOTO|zb-brincadeiras|$($b64.Substring($k, [math]::Min(4000, $b64.Length - $k)))" }; $tira.Dispose()
+$brincando = Ponteiro; [M]::SetCursorPos(600, 400) | Out-Null; Start-Sleep -Milliseconds 700; $voltou = Ponteiro
+"ponteiro brincando: $brincando, depois de mexer: $voltou"
+if ($brincando -eq $voltou) { $falhas += "o ponteiro nao brincou, ou nao voltou" }
+Start-Sleep 4; "brincando de novo: $(Ponteiro)"
 Stop-Process -Id $p.Id -Force; Start-Sleep 2
 "depois de derrubar o app, ponteiro: $(Ponteiro)"; if ((Ponteiro) -ne $ponteiro0) { $falhas += "o ponteiro do Windows nao voltou quando o app foi derrubado" }
 "depois de derrubar o app, barra do Windows: $(Barra), area livre: $(AreaLivre)"

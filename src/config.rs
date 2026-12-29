@@ -83,6 +83,10 @@ pub struct Config {
     pub cursor_clique: bool,
     pub cursor_beirada: bool,
     pub cursor_sacudir: bool,
+    /// Parado, ele dança, pesca, dorme...
+    pub cursor_brincar: bool,
+    /// Segundos parado até começar.
+    pub cursor_espera: f32,
     /// A janela de Arquivos do Cais no lugar do Explorador.
     pub arquivos: bool,
     /// O Alt+Tab do Cais no lugar do Windows.
@@ -126,6 +130,8 @@ impl Default for Config {
             cursor_clique: true,
             cursor_beirada: true,
             cursor_sacudir: true,
+            cursor_brincar: true,
+            cursor_espera: 4.0,
             arquivos: true,
             troca: true,
             troca_icones: false,
@@ -189,6 +195,8 @@ impl Config {
                 "cursor_clique" => c.cursor_clique = sim,
                 "cursor_beirada" => c.cursor_beirada = sim,
                 "cursor_sacudir" => c.cursor_sacudir = sim,
+                "cursor_brincar" => c.cursor_brincar = sim,
+                "cursor_espera" => c.cursor_espera = v.parse::<f32>().unwrap_or(4.0).clamp(1.0, 600.0),
                 "arquivos" => c.arquivos = sim,
                 "troca" => c.troca = sim,
                 "troca_icones" => c.troca_icones = sim,
@@ -253,6 +261,7 @@ impl Config {
             b(self.cursor_sacudir),
         );
         s += &format!("dock_volume = {}\ndock_avisos = {}\narquivos = {}\n", b(self.dock_volume), b(self.dock_avisos), b(self.arquivos));
+        s += &format!("cursor_brincar = {}\ncursor_espera = {:.0}\n", b(self.cursor_brincar), self.cursor_espera);
         s += &format!("troca = {}\ntroca_icones = {}\n", b(self.troca), b(self.troca_icones));
         for f in &self.fixados {
             s += &format!("fixado = {}\n", f.texto());
