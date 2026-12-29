@@ -301,7 +301,8 @@ $f.Close(); $f.Dispose(); [System.Windows.Forms.Application]::DoEvents(); Start-
 if (-not [M]::IsWindowVisible($ilha)) { $falhas += "a ilha nao voltou da tela cheia" }
 
 # Explorer reiniciando
-Stop-Process -Name explorer -Force; Start-Sleep 10
+$velha = [M]::FindWindow("Shell_TrayWnd", [NullString]::Value); Stop-Process -Name explorer -Force
+1..40 | ForEach-Object { $b = [M]::FindWindow("Shell_TrayWnd", [NullString]::Value); if ($b -eq 0 -or $b -eq $velha) { Start-Sleep 1 } }; Start-Sleep 6
 "Explorer reiniciado, barra do Windows: $(Barra), Cais aberto: $(-not $p.HasExited)"
 if (Barra) { $falhas += "a barra voltou quando o Explorer reiniciou" }
 Foto "d-explorer"
