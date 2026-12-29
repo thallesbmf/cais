@@ -290,7 +290,8 @@ function PorDock($dx) {
 }
 $c1 = Widget "calendario"; $q = PorDock -133; "dock na esquerda: janela $($q.l),$($q.t)-$($q.r),$($q.b)"
 if ($q.l -ne 0 -or ($q.b - $q.t) -lt 300) { $falhas += "a dock nao foi para a esquerda" }
-Mover 35 $meio; Foto "ga-dock-esquerda"; Clique 35 $meio "d"; Foto "gb-dock-esquerda-menu"; Clique 500 660
+# uma janela da propria maquina de teste pode estar por cima: a beirada chama a dock
+Mover 0 $meio; Mover 35 $meio; Foto "ga-dock-esquerda"; Clique 35 $meio "d"; Foto "gb-dock-esquerda-menu"; Clique 500 660
 Tecla 0x5B; Start-Sleep 2; Foto "gc-dock-esquerda-iniciar"; Tecla 0x5B; Start-Sleep 1
 $n = Start-Process notepad -PassThru; Start-Sleep 4; $nb = (Get-Process | Where-Object { $_.ProcessName -like "*notepad*" -and $_.MainWindowHandle -ne 0 } | Select-Object -First 1).MainWindowHandle
 if ($nb) { [F]::ShowWindow($nb, 3) | Out-Null }; Mover 500 400; Start-Sleep 2; $v1 = [M]::IsWindowVisible($dock); Mover 0 $meio; $v2 = [M]::IsWindowVisible($dock); Foto "gd-dock-esquerda-chamada"
@@ -325,7 +326,7 @@ if (-not (Test-Path $cofre)) { $falhas += "a chave colada nao foi guardada" } el
 $b = Balao; Clique ($b.l + 150) ($b.b - 32); Escreve "OI FARO"; Foto "zt-faro-escrevendo"; Tecla 0x0D; Start-Sleep 1; Foto "zu-faro-pensando"; Start-Sleep 7; Foto "zv-faro-chave-recusada"
 "--- resposta da Anthropic a chave de mentira"; Get-Content "$(Split-Path (Resolve-Path $Exe))\diagnostico.txt" -Encoding utf8 | Select-String "claude:" | ForEach-Object { $_.Line }
 Clique 60 200; "conversa fechada por um clique fora: $(-not (Balao).v)"; if ((Balao).v) { $falhas += "clicar fora nao fechou a conversa" }
-$f1 = DoFaro "Faro"; Arrasta $f1.x $f1.y -260 -70; Start-Sleep 1; $f2 = DoFaro "Faro"; "Faro arrastado e solto no ar: andou $($f2.l - $f1.l), $($f2.b - $f1.b)"
+$f1 = DoFaro "Faro"; Arrasta $f1.x $f1.y -260 -70; do { $antes = (DoFaro "Faro").b; Start-Sleep 1; $f2 = DoFaro "Faro" } while ($f2.b -ne $antes); "Faro arrastado e solto no ar: andou $($f2.l - $f1.l), $($f2.b - $f1.b)"
 if ([math]::Abs($f2.l - $f1.l + 260) -gt 4 -or [math]::Abs($f2.b - $f1.b) -gt 3) { $falhas += "o Faro nao foi para onde foi levado, ou nao caiu no chao" }
 Clique $f2.x $f2.y "d"; Foto "zw-faro-menu"; Clique 60 200
 Remove-Item $cofre -ErrorAction SilentlyContinue
