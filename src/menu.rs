@@ -28,10 +28,11 @@ pub enum M {
     Desligar,
     Esvaziar,
     Ajustes,
-    /// Do widget: `true` é o formato em fila.
+    /// Dos widgets. No de bateria, `true` é o formato em fila.
     WidgetFormato(bool),
+    WidgetSegundos,
     WidgetAjustes,
-    WidgetTirar,
+    WidgetTirar(crate::widget::Qual),
     Sair,
 }
 
@@ -155,7 +156,11 @@ impl Menu {
         // não deixa sair pelos lados da tela
         let meia = ((w / 2.0 + 8.0) * e) as i32;
         let cx = self.centro.0.clamp(mon.tudo.left + meia, (mon.tudo.right - meia).max(mon.tudo.left + meia));
-        let y = self.centro.1 - (MARGEM * e) as i32 - ((h + 10.0) * e) as i32 + ((1.0 - self.aparece.v) * 8.0 * e) as i32;
+        // abre para cima; sem espaço, para baixo
+        let anda = ((1.0 - self.aparece.v) * 8.0 * e) as i32;
+        let alto = self.centro.1 - ((h + 10.0) * e) as i32;
+        let alto = if alto < mon.tudo.top + (8.0 * e) as i32 { self.centro.1 + (4.0 * e) as i32 - anda } else { alto + anda };
+        let y = alto - (MARGEM * e) as i32;
         let r = Ret::novo(MARGEM, MARGEM, w, h);
         self.forma = Ret::novo(r.x * e, r.y * e, r.w * e, r.h * e);
         let mouse = self.mouse;

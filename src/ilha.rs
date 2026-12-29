@@ -20,6 +20,7 @@ use crate::sistema;
 use crate::texto::*;
 use crate::trabalho::{Tarefa, TipoRede};
 use crate::ui::*;
+use crate::widget::Qual;
 use crate::{Estado, Servicos};
 
 const ALT: f32 = 34.0;
@@ -29,7 +30,7 @@ const CINZA: f32 = 0.56;
 const VERMELHO: u32 = 0xFF453A;
 const MARGEM: f32 = 44.0;
 /// Chaves de ligar e desligar nos ajustes.
-const CHAVES: usize = 26;
+const CHAVES: usize = 29;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Painel {
@@ -97,9 +98,9 @@ pub enum Ajuste {
     NotasTexto,
     NotasTempo,
     NotasQuieto,
-    Bateria,
+    Widget(Qual),
+    WidgetsTam,
     BateriaMedio(bool),
-    BateriaTam,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -347,7 +348,7 @@ impl Ilha {
                     Aba::Janelas => 594.0,
                     Aba::Mouse => 588.0,
                     Aba::Notas => 384.0,
-                    Aba::Widgets => 366.0,
+                    Aba::Widgets => 502.0,
                 },
             ),
         }
@@ -486,7 +487,10 @@ impl Ilha {
             c.notas,
             c.notas_texto,
             est.quieto,
-            c.bateria,
+            c.widgets[0].ligado,
+            c.widgets[1].ligado,
+            c.widgets[2].ligado,
+            c.widgets[3].ligado,
         ]
     }
 
@@ -719,12 +723,12 @@ impl Ilha {
             A::Ajuste(Ajuste::CursorTam) => est.cfg.cursor_tam = ((0.8 + v * 1.6) * 20.0).round() / 20.0,
             A::Ajuste(Ajuste::CursorBalanco) => est.cfg.cursor_balanco = (v * 1.6 * 20.0).round() / 20.0,
             A::Ajuste(Ajuste::CursorEspera) => est.cfg.cursor_espera = ESPERAS[(v * (ESPERAS.len() - 1) as f32).round() as usize],
-            A::Ajuste(Ajuste::BateriaTam) => est.cfg.bateria_tam = ((0.8 + v * 0.8) * 20.0).round() / 20.0,
+            A::Ajuste(Ajuste::WidgetsTam) => est.cfg.widgets_tam = ((0.8 + v * 0.8) * 20.0).round() / 20.0,
             A::Ajuste(Ajuste::NotasTempo) => est.cfg.notas_tempo = (3.0 + v * 12.0).round(),
             A::Ajuste(Ajuste::DockZoom) => est.cfg.dock_zoom = ((1.0 + v) * 20.0).round() / 20.0,
             _ => {}
         }
-        est.dock_mudou |= matches!(z.acao, A::Ajuste(Ajuste::DockTam | Ajuste::DockZoom | Ajuste::BotoesTam | Ajuste::CursorTam | Ajuste::CursorBalanco | Ajuste::CursorEspera | Ajuste::BateriaTam));
+        est.dock_mudou |= matches!(z.acao, A::Ajuste(Ajuste::DockTam | Ajuste::DockZoom | Ajuste::BotoesTam | Ajuste::CursorTam | Ajuste::CursorBalanco | Ajuste::CursorEspera | Ajuste::WidgetsTam));
     }
 
     /// Ações sem volta pedem um segundo clique.
@@ -867,8 +871,8 @@ impl Ilha {
                     Ajuste::TrocaIcones(s) => est.cfg.troca_icones = s,
                     Ajuste::Notas => est.cfg.notas ^= true,
                     Ajuste::NotasTexto => est.cfg.notas_texto ^= true,
-                    Ajuste::NotasTempo | Ajuste::BateriaTam => {}
-                    Ajuste::Bateria => est.cfg.bateria ^= true,
+                    Ajuste::NotasTempo | Ajuste::WidgetsTam => {}
+                    Ajuste::Widget(q) => est.cfg.widgets[q as usize].ligado ^= true,
                     Ajuste::BateriaMedio(m) => est.cfg.bateria_medio = m,
                     Ajuste::NotasQuieto => self.agir_nota(A::NotasQuieto, est, serv),
                     Ajuste::MenuInicio => est.cfg.inicio ^= true,
@@ -1391,7 +1395,12 @@ impl Ilha {
         ui.texto_dir(concat!("Cais ", env!("CARGO_PKG_VERSION")), w - 22.0, 33.0, 12.0, NORMAL, branco(0.38), 160.0);
         self.escolha(ui, 54.0, &[(Aba::Ilha, "Ilha"), (Aba::Dock, "Dock"), (Aba::Janelas, "Janelas"), (Aba::Mouse, "Mouse"), (Aba::Notas, "Avisos"), (Aba::Widgets, "Widgets")].map(|(a, n)| (Ajuste::Aba(a), n, self.aba == a)));
         let linhas: &[(usize, Ajuste, &str, &str)] = match self.aba {
-            Aba::Widgets => &[(25, Ajuste::Bateria, "Bateria na área de trabalho", "Arraste para onde quiser; o botão direito tem opções")],
+            Aba::Widgets => &[
+                (25, Ajuste::Widget(Qual::Bateria), "Bateria", "Notebook, fones, mouse, controle, iPhone..."),
+                (26, Ajuste::Widget(Qual::Relogio), "Relógio", ""),
+                (27, Ajuste::Widget(Qual::Calendario), "Calendário", ""),
+                (28, Ajuste::Widget(Qual::Musica), "Música", ""),
+            ],
             Aba::Notas => &[
                 (22, Ajuste::Notas, "Notificações na ilha", "No lugar do aviso do Windows no canto da tela"),
                 (23, Ajuste::NotasTexto, "Mostrar o que elas dizem", "Desligado, aparece só de qual app é"),
@@ -1469,16 +1478,17 @@ impl Ilha {
         } else if self.aba == Aba::Notas {
             self.deslizante(ui, y + 2.0, "Na tela por", (c.notas_tempo - 3.0) / 12.0, &format!("{:.0} s", c.notas_tempo), Ajuste::NotasTempo);
         } else if self.aba == Aba::Widgets {
-            ui.texto("Formato", 22.0, y, 13.5, MEDIO, branco(0.96), 200.0);
+            ui.texto("Formato da bateria", 22.0, y, 13.5, MEDIO, branco(0.96), 200.0);
             let o = [(Ajuste::BateriaMedio(false), "Quadrado", !c.bateria_medio), (Ajuste::BateriaMedio(true), "Em fila", c.bateria_medio)];
             self.escolha(ui, y + 18.0, &o);
-            self.deslizante(ui, y + 76.0, "Tamanho", (c.bateria_tam - 0.8) / 0.8, &porcento(c.bateria_tam), Ajuste::BateriaTam);
+            self.deslizante(ui, y + 76.0, "Tamanho", (c.widgets_tam - 0.8) / 0.8, &porcento(c.widgets_tam), Ajuste::WidgetsTam);
             let t = match est.baterias {
                 0 => "Nenhum aparelho contou a bateria ainda".to_string(),
                 1 => "1 aparelho contando a bateria agora".to_string(),
                 n => format!("{n} aparelhos contando a bateria agora"),
             };
-            ui.texto(&t, 22.0, y + 112.0, 12.0, NORMAL, branco(0.48), w - 44.0);
+            ui.texto(&t, 22.0, y + 110.0, 12.0, NORMAL, branco(0.48), w - 44.0);
+            ui.texto("Arraste cada um para onde quiser; um encaixa no outro", 22.0, y + 128.0, 12.0, NORMAL, branco(0.48), w - 44.0);
         } else if self.aba == Aba::Dock {
             ui.texto("Esconder a dock", 22.0, y, 13.5, MEDIO, branco(0.96), 200.0);
             let m = |e: Esconder| (Ajuste::DockModo(e), c.dock_modo == e);

@@ -1,5 +1,6 @@
 //! Ajustes, guardados em um texto simples: %LOCALAPPDATA%\Cais\ajustes.txt
 use crate::apps::Fixado;
+use crate::widget::TIPOS;
 use std::path::PathBuf;
 
 /// Cor do ponteiro do mouse.
@@ -37,6 +38,37 @@ pub enum Esconder {
     Nunca,
     SobJanelas,
     Sempre,
+}
+
+/// Um widget da área de trabalho: se está à vista e a distância até as beiradas mais próximas.
+/// Contar da beirada mais perto deixa cada um no seu canto quando a tela ou o tamanho muda.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Lugar {
+    pub ligado: bool,
+    /// Contado da esquerda; se não, da direita.
+    pub esquerda: bool,
+    pub x: f32,
+    /// Contado de baixo; se não, do alto.
+    pub baixo: bool,
+    pub y: f32,
+}
+
+const NOMES: [&str; TIPOS] = ["bateria", "relogio", "calendario", "musica"];
+
+impl Lugar {
+    const fn novo(ligado: bool, x: f32, y: f32) -> Lugar {
+        Lugar { ligado, esquerda: false, x, baixo: false, y }
+    }
+    /// "sim direita 28 alto 64"
+    fn texto(&self) -> String {
+        let (l, x, y) = (if self.ligado { "sim" } else { "nao" }, if self.esquerda { "esquerda" } else { "direita" }, if self.baixo { "baixo" } else { "alto" });
+        format!("{l} {x} {:.1} {y} {:.1}", self.x, self.y)
+    }
+    fn ler(s: &str) -> Option<Lugar> {
+        let v: Vec<&str> = s.split_whitespace().collect();
+        let [l, x, dx, y, dy] = v[..] else { return None };
+        Some(Lugar { ligado: l == "sim", esquerda: x == "esquerda", x: dx.parse().ok()?, baixo: y == "baixo", y: dy.parse().ok()? })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -99,13 +131,13 @@ pub struct Config {
     pub notas_texto: bool,
     /// Segundos na tela.
     pub notas_tempo: f32,
-    /// O widget de bateria na área de trabalho.
-    pub bateria: bool,
-    /// Em fila, com a porcentagem embaixo; se não, o quadrado pequeno.
+    /// Os da área de trabalho, na ordem de `widget::TODOS`.
+    pub widgets: [Lugar; TIPOS],
+    pub widgets_tam: f32,
+    /// O de bateria em fila, com a porcentagem embaixo; se não, o quadrado pequeno.
     pub bateria_medio: bool,
-    pub bateria_tam: f32,
-    /// Distância da beirada direita e do alto da tela.
-    pub bateria_lugar: (f32, f32),
+    /// O ponteiro dos segundos no relógio.
+    pub ponteiro: bool,
     pub fixados: Vec<Fixado>,
     /// Os apps presos na barra do Windows já foram trazidos uma vez.
     pub importou: bool,
@@ -151,10 +183,10 @@ impl Default for Config {
             notas: true,
             notas_texto: true,
             notas_tempo: 6.0,
-            bateria: true,
+            widgets: [Lugar::novo(true, 28.0, 236.0), Lugar::novo(true, 200.0, 64.0), Lugar::novo(true, 28.0, 64.0), Lugar::novo(false, 28.0, 408.0)],
+            widgets_tam: 1.0,
             bateria_medio: true,
-            bateria_tam: 1.0,
-            bateria_lugar: (28.0, 64.0),
+            ponteiro: true,
             fixados: vec![],
             importou: false,
         }
@@ -223,17 +255,16 @@ impl Config {
                 "notas" => c.notas = sim,
                 "notas_texto" => c.notas_texto = sim,
                 "notas_tempo" => c.notas_tempo = v.parse::<f32>().unwrap_or(6.0).clamp(3.0, 15.0),
-                "bateria" => c.bateria = sim,
+                "widgets_tamanho" => c.widgets_tam = v.parse::<f32>().unwrap_or(1.0).clamp(0.8, 1.6),
                 "bateria_formato" => c.bateria_medio = v != "pequeno",
-                "bateria_tamanho" => c.bateria_tam = v.parse::<f32>().unwrap_or(1.0).clamp(0.8, 1.6),
-                "bateria_lugar" => {
-                    if let Some((Ok(d), Ok(a))) = v.split_once(' ').map(|(d, a)| (d.parse(), a.parse())) {
-                        c.bateria_lugar = (d, a);
-                    }
-                }
+                "relogio_segundos" => c.ponteiro = sim,
                 "importou" => c.importou = sim,
                 "fixado" => c.fixados.extend(Fixado::ler(v)),
-                _ => {}
+                _ => {
+                    if let Some(i) = NOMES.iter().position(|n| k.strip_prefix("widget_") == Some(n)) {
+                        c.widgets[i] = Lugar::ler(v).unwrap_or(c.widgets[i]);
+                    }
+                }
             }
         }
         c
@@ -295,19 +326,29 @@ impl Config {
         s += &format!("cursor_brincar = {}\ncursor_espera = {:.0}\n", b(self.cursor_brincar), self.cursor_espera);
         s += &format!("troca = {}\ntroca_icones = {}\n", b(self.troca), b(self.troca_icones));
         s += &format!("notas = {}\nnotas_texto = {}\nnotas_tempo = {:.0}\n", b(self.notas), b(self.notas_texto), self.notas_tempo);
-        s += &format!(
-            "bateria = {}\nbateria_formato = {}\nbateria_tamanho = {:.2}\nbateria_lugar = {:.0} {:.0}\n",
-            b(self.bateria),
-            if self.bateria_medio { "medio" } else { "pequeno" },
-            self.bateria_tam,
-            self.bateria_lugar.0,
-            self.bateria_lugar.1,
-        );
+        for (n, l) in NOMES.iter().zip(self.widgets) {
+            s += &format!("widget_{n} = {}\n", l.texto());
+        }
+        let formato = if self.bateria_medio { "medio" } else { "pequeno" };
+        s += &format!("widgets_tamanho = {:.2}\nbateria_formato = {formato}\nrelogio_segundos = {}\n", self.widgets_tam, b(self.ponteiro));
         for f in &self.fixados {
             s += &format!("fixado = {}\n", f.texto());
         }
         if let Err(e) = std::fs::write(arquivo(), s) {
             crate::log!("não salvou os ajustes: {e}");
         }
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    #[test]
+    fn lugar_vai_e_volta() {
+        let l = Lugar { ligado: true, esquerda: true, x: 12.5, baixo: true, y: 40.0 };
+        assert_eq!(l.texto(), "sim esquerda 12.5 baixo 40.0");
+        assert_eq!(Lugar::ler(&l.texto()), Some(l));
+        assert_eq!(Lugar::ler("sim 28 64"), None);
     }
 }

@@ -212,17 +212,39 @@ pub fn cenas(c: &mut Cais) {
         let v = Some(Arc::new(v));
         let q = |nome: &str, t, nivel, carregando, min: u64| Carga { nome: nome.into(), de: De::Bluetooth(t), nivel, carregando, lida: Some(std::time::SystemTime::now() - Duration::from_secs(min * 60)) };
         let todas = [q("iPhone", Tipo::Celular, 0.83, false, 0), q("Fone", Tipo::Som, 0.55, true, 0), q("Controle PS5", Tipo::Joystick, 0.18, false, 0), q("Mouse", Tipo::Mouse, 0.07, false, 0), q("Notebook", Tipo::Computador, 1.0, false, 25)];
-        for (n, medio, escuro, nome) in [(1, false, true, "34_bateria_uma"), (4, false, true, "35_bateria_quatro"), (3, true, true, "36_bateria_fila"), (5, true, false, "37_bateria_fila_clara"), (2, false, false, "38_bateria_duas_clara")] {
-            c.est.cfg.bateria_medio = medio;
-            c.widget.vidro = v.clone();
-            c.widget.chegaram(todas[if n == 2 { 3 } else { 0 }..].iter().take(n).cloned().collect());
+        use crate::widget::{Qual, TODOS};
+        for w in &mut c.est.cfg.widgets {
+            w.ligado = true;
+        }
+        c.widgets.vidro = v;
+        let desenha = |c: &mut Cais| {
+            c.widgets.rever(&c.est.cfg);
             for _ in 0..200 {
-                if !c.widget.quadro(&c.est.cfg, escuro, &c.tipos, &c.mon, 0.016) {
+                if !c.widgets.quadro(&c.est, &c.tipos, &c.mon, 0.016) {
                     break;
                 }
             }
-            c.widget.cam.salvar(&format!("{nome}.bgra"));
+        };
+        for (n, medio, escuro, nome) in [(1, false, true, "34_bateria_uma"), (4, false, true, "35_bateria_quatro"), (3, true, true, "36_bateria_fila"), (5, true, false, "37_bateria_fila_clara"), (2, false, false, "38_bateria_duas_clara")] {
+            (c.est.cfg.bateria_medio, c.est.escuro) = (medio, escuro);
+            c.widgets.chegaram(todas[if n == 2 { 3 } else { 0 }..].iter().take(n).cloned().collect());
+            desenha(c);
+            c.widgets.salvar(Qual::Bateria, &format!("{nome}.bgra"));
         }
+        for (escuro, nome) in [(true, "40"), (false, "41")] {
+            c.est.escuro = escuro;
+            desenha(c);
+            for q in TODOS {
+                c.widgets.salvar(q, &format!("{nome}_{q:?}.bgra"));
+            }
+        }
+        let t = Instant::now();
+        for _ in 0..100 {
+            c.widgets.sujar(Qual::Relogio);
+            c.widgets.quadro(&c.est, &c.tipos, &c.mon, 0.016);
+        }
+        log!("relógio: {:.3} ms por quadro", t.elapsed().as_secs_f64() * 10.0);
+        c.est.escuro = true;
     }
     let t = Instant::now();
     for _ in 0..100 {

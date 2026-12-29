@@ -237,16 +237,19 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File testes\aviso.ps1 -Contar
 "--- o que o Cais viu"; Get-Content "$(Split-Path (Resolve-Path $Exe))\diagnostico.txt" -Encoding utf8 | Select-String "apareceu |aviso do Windows" | Select-Object -Last 40 | ForEach-Object { $_.Line }
 Get-Content "$env:LOCALAPPDATA\Cais\cais.log" -Encoding utf8 | Select-String "notifica|incomodar" | ForEach-Object { $_.Line }
 
-# widget de bateria na area de trabalho
-$wb = [M]::FindWindow("CaisWidget", "Cais - bateria"); $qb = New-Object M+R; [M]::GetWindowRect($wb, [ref]$qb) | Out-Null
-"widget: a vista $([M]::IsWindowVisible($wb)), em $($qb.l),$($qb.t)-$($qb.r),$($qb.b)"
-if (-not [M]::IsWindowVisible($wb)) { $falhas += "o widget de bateria nao apareceu" }
-$mx = [int](($qb.l + $qb.r) / 2); $my = [int](($qb.t + $qb.b) / 2); Foto "zl-widget"
-Clique $mx $my "d"; Foto "zm-widget-menu"; Clique 60 200
-[M]::SetCursorPos($mx, $my) | Out-Null; Start-Sleep -Milliseconds 200; [M]::mouse_event(2, 0, 0, 0, 0)
-1..30 | ForEach-Object { [M]::SetCursorPos($mx - $_ * 8, $my + $_ * 5) | Out-Null; Start-Sleep -Milliseconds 16 }; [M]::mouse_event(4, 0, 0, 0, 0); Start-Sleep 1
-$q2 = New-Object M+R; [M]::GetWindowRect($wb, [ref]$q2) | Out-Null; "arrastado: andou $($q2.l - $qb.l), $($q2.t - $qb.t)"
-if ([math]::Abs($q2.l - $qb.l + 240) -gt 12) { $falhas += "o widget nao acompanhou o mouse" }
+# widgets na area de trabalho
+function Widget($n) { $h = [M]::FindWindow("CaisWidget", "Cais - $n"); $q = New-Object M+R; [M]::GetWindowRect($h, [ref]$q) | Out-Null; [pscustomobject]@{ h = $h; l = $q.l; t = $q.t; r = $q.r; b = $q.b; v = [M]::IsWindowVisible($h); x = [int](($q.l + $q.r) / 2); y = [int](($q.t + $q.b) / 2) } }
+function Arrasta($x, $y, $dx, $dy) {
+    [M]::SetCursorPos($x, $y) | Out-Null; Start-Sleep -Milliseconds 200; [M]::mouse_event(2, 0, 0, 0, 0)
+    1..30 | ForEach-Object { [M]::SetCursorPos($x + [int]($_ * $dx / 30), $y + [int]($_ * $dy / 30)) | Out-Null; Start-Sleep -Milliseconds 16 }; [M]::mouse_event(4, 0, 0, 0, 0); Start-Sleep 1
+}
+"bateria", "relogio", "calendario", "musica" | ForEach-Object { $q = Widget $_; "widget $_`: a vista $($q.v), em $($q.l),$($q.t)-$($q.r),$($q.b)"; if ($q.v -ne ($_ -ne "musica")) { $falhas += "widget de $_ : a vista $($q.v)" } }
+$q = Widget "bateria"; Foto "zl-widget"
+$c = Widget "calendario"; Clique $c.x $c.y "d"; Foto "zm-widget-menu"; Clique 60 200
+Arrasta $q.x $q.y -240 150; $q2 = Widget "bateria"; "arrastado: andou $($q2.l - $q.l), $($q2.t - $q.t)"
+if ([math]::Abs($q2.l - $q.l + 240) -gt 3 -or [math]::Abs($q2.t - $q.t - 150) -gt 3) { $falhas += "o widget nao acompanhou o mouse" }
+Arrasta $q2.x $q2.y 234 -145; $q3 = Widget "bateria"; "de volta, quase no lugar: $($q3.l - $q.l), $($q3.t - $q.t)"; Foto "zp-widget-encaixe"
+if ($q3.l -ne $q.l -or $q3.t -ne $q.t) { $falhas += "o widget nao encaixou no vizinho" }
 $n = Start-Process notepad -PassThru; Start-Sleep 4; $nb = (Get-Process | Where-Object { $_.ProcessName -like "*notepad*" -and $_.MainWindowHandle -ne 0 } | Select-Object -First 1).MainWindowHandle
 if ($nb) { [F]::ShowWindow($nb, 3) | Out-Null }; Start-Sleep 2; Foto "zn-widget-coberto"
 [F]::keybd_event(0x5B, 0, 0, 0); Start-Sleep -Milliseconds 50; [F]::keybd_event(0x44, 0, 0, 0); Start-Sleep -Milliseconds 50; [F]::keybd_event(0x44, 0, 2, 0); [F]::keybd_event(0x5B, 0, 2, 0); Start-Sleep 3; Foto "zo-widget-windows-d"
