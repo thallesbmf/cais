@@ -83,6 +83,7 @@ function Ponteiro {
 }
 $ponteiro0 = Ponteiro; "ponteiro do Windows: $ponteiro0, a mostra: $([K]::Mostra())"
 
+$env:CAIS_SEM_MOUSE = 1
 $p = Start-Process $Exe -PassThru
 Start-Sleep 7
 "ponteiro com o Cais: $(Ponteiro)"; if ((Ponteiro) -eq $ponteiro0) { $falhas += "o ponteiro do mouse nao mudou" }
@@ -241,6 +242,48 @@ if (Test-Path $edge) {
   $he = Janela "msedge"; if ($he) { "Edge: $(Descreve $he)"; Mover 400 700; Foto "q-edge" }
   Get-Process msedge -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep 1
 }
+
+# janela de Arquivos, no modo escuro, por Windows+E
+Set-ItemProperty $tema AppsUseLightTheme 0 -Type DWord; Set-ItemProperty $tema SystemUsesLightTheme 0 -Type DWord
+Add-Type @"
+using System; using System.Collections.Generic; using System.Runtime.InteropServices; using System.Text;
+public static class Q {
+  delegate bool C(IntPtr h, IntPtr l);
+  [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr p, C c, IntPtr l);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+  public static string Titulo(IntPtr h) { var s = new StringBuilder(200); GetWindowText(h, s, 200); return s.ToString(); }
+  public static string Filhas(IntPtr p) {
+    var v = new List<string>(); EnumChildWindows(p, (h, l) => { var s = new StringBuilder(100); GetClassName(h, s, 100); if (IsWindowVisible(h)) v.Add(s.ToString()); return true; }, IntPtr.Zero); return string.Join(" > ", v);
+  }
+}
+"@
+function Combina($a, $b, $c = 0) { [F]::keybd_event($a, 0, 0, 0); if ($c) { [F]::keybd_event($c, 0, 0, 0) }; Start-Sleep -Milliseconds 50; Tecla $b 50; if ($c) { [F]::keybd_event($c, 0, 2, 0) }; [F]::keybd_event($a, 0, 2, 0); Start-Sleep -Milliseconds 400 }
+Combina 0x5B 0x45; Start-Sleep 6
+$arq = [M]::FindWindow("CaisArquivos", [NullString]::Value)
+"Windows+E: janela de Arquivos $($arq -ne 0), titulo '$([Q]::Titulo($arq))', na frente $(NaFrente), menu $([M]::IsWindowVisible($ini)), Explorador $([M]::FindWindow("CabinetWClass", [NullString]::Value))"
+if ($arq -eq 0) { $falhas += "Windows+E nao abriu a janela de Arquivos" } else {
+  "partes: $([Q]::Filhas($arq))"; Mover 500 700; Foto "s-arquivos"
+  $q = Canto $arq; "lugar: $($q.l),$($q.t)-$($q.r),$($q.b)"
+  Clique ($q.l + 90) ($q.t + 12 + 30 + 105); "lateral: '$([Q]::Titulo($arq))'"; Start-Sleep 1
+  Combina 0x11 0x4E 0x10; Start-Sleep 2; Foto "t-pasta-nova"
+  0x43, 0x41, 0x49, 0x53 | ForEach-Object { Tecla $_ 40 }; Tecla 0x0D; Start-Sleep 2
+  $docs = [Environment]::GetFolderPath("MyDocuments"); "pasta criada e com nome trocado: $(Test-Path "$docs\cais")"
+  if (-not (Test-Path "$docs\cais")) { $falhas += "a pasta nova nao foi criada com o nome escrito" }
+  Tecla 0x0D; Start-Sleep 2; "Enter entra na pasta: '$([Q]::Titulo($arq))'"
+  Combina 0x12 0x25; Start-Sleep 2; "Alt+seta volta: '$([Q]::Titulo($arq))'"
+  Clique ($q.l + 90) ($q.t + 12 + 30 + 75); Start-Sleep 1
+  $x = $q.r - 20 - 58 - 14 - 190 - 26 - 34 - 64 - 16; Clique $x ($q.t + 27); Start-Sleep 1; Foto "u-detalhes"
+  Clique ($q.l + 90) ($q.t + 12 + 210 + 30 + 45); Start-Sleep 2; "disco: '$([Q]::Titulo($arq))'"
+  Combina 0x11 0x46; 0x48, 0x4F, 0x53, 0x54, 0x53 | ForEach-Object { Tecla $_ 40 }; Start-Sleep 6; "busca: '$([Q]::Titulo($arq))'"; Foto "v-busca"
+  Tecla 0x1B; Start-Sleep 2; "Esc volta: '$([Q]::Titulo($arq))'"
+  Clique ($q.r - 260) ($q.b - 90) "d"; Start-Sleep 1; Foto "w-menu"; Tecla 0x1B; Start-Sleep 1
+  Get-Process cais | Where-Object { $_.MainWindowHandle -eq $arq } | ForEach-Object { "memoria da janela de Arquivos: $([math]::Round($_.PrivateMemorySize64 / 1MB, 1)) MB" }
+  [F]::PostMessage($arq, 0x10, 0, 0) | Out-Null; Start-Sleep 2
+  "fechou: $(-not [J]::IsWindow($arq))"; Get-Content "$env:LOCALAPPDATA\Cais\arquivos.log" -Encoding utf8 -ErrorAction SilentlyContinue
+}
+Set-ItemProperty $tema AppsUseLightTheme 1 -Type DWord; Start-Sleep 1
 
 # jogo em tela cheia
 $f = New-Object System.Windows.Forms.Form

@@ -2,30 +2,39 @@
 //!
 //! O Windows abre o menu dele quando a tecla sobe sem que outra tenha sido apertada. Aqui, essa
 //! subida é trocada por "outra tecla, e então a subida": para o Windows vira um atalho qualquer.
-//! De todas as outras teclas só interessa que alguma foi apertada; qual delas não é olhado nem
-//! guardado.
+//! De todas as outras teclas só interessa que alguma foi apertada junto; a única que é olhada é o
+//! E, para o atalho Windows+E. Nada é guardado.
 use std::cell::Cell;
+use std::sync::atomic::{AtomicBool, Ordering};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-use crate::janela::AVISO_INICIO;
+use crate::janela::{AVISO_ARQUIVOS, AVISO_INICIO};
 
 /// Uma tecla que não existe em teclado nenhum.
 const MASCARA: VIRTUAL_KEY = VIRTUAL_KEY(0xE8);
 /// Marca das teclas que nós mesmos mandamos.
 const MARCA: usize = 0x4341_4953;
 
+/// Windows+E abre a janela de Arquivos do Cais, e a tecla Windows sozinha, o menu dele.
+pub static ARQUIVOS: AtomicBool = AtomicBool::new(false);
+pub static MENU: AtomicBool = AtomicBool::new(false);
+
 thread_local! {
     static CENTRAL: Cell<isize> = const { Cell::new(0) };
-    static ESTADO: Cell<Tecla> = const { Cell::new(Tecla { baixa: false, sozinha: false }) };
+    static ESTADO: Cell<Tecla> = const { Cell::new(Tecla { baixa: false, sozinha: false, engoliu: false, letra: false }) };
 }
 
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 struct Tecla {
     baixa: bool,
     sozinha: bool,
+    /// Um atalho nosso foi usado: o Windows não viu a outra tecla, e acharia que esta foi
+    /// apertada sozinha.
+    engoliu: bool,
+    letra: bool,
 }
 
 impl Tecla {
@@ -33,7 +42,7 @@ impl Tecla {
     fn anotar(&mut self, windows: bool, soltou: bool) -> bool {
         match (windows, soltou) {
             // segurar repete este aviso; só o primeiro conta
-            (true, false) if !self.baixa => *self = Tecla { baixa: true, sozinha: true },
+            (true, false) if !self.baixa => *self = Tecla { baixa: true, sozinha: true, ..Default::default() },
             (true, false) => {}
             (true, true) => {
                 let abre = self.baixa && self.sozinha;
@@ -56,9 +65,22 @@ unsafe extern "system" fn gancho(n: i32, w: WPARAM, l: LPARAM) -> LRESULT {
             if matches!(vk, VK_LWIN | VK_RWIN) && k.flags.0 & LLKHF_UP.0 == 0 && e.baixa && unsafe { GetAsyncKeyState(vk.0 as i32) } >= 0 {
                 e = Tecla::default();
             }
-            let abre = e.anotar(matches!(vk, VK_LWIN | VK_RWIN), k.flags.0 & LLKHF_UP.0 != 0);
+            let (win, soltou) = (matches!(vk, VK_LWIN | VK_RWIN), k.flags.0 & LLKHF_UP.0 != 0);
+            if vk == VK_E && e.baixa && ARQUIVOS.load(Ordering::Relaxed) && [VK_CONTROL, VK_MENU, VK_SHIFT].iter().all(|k| unsafe { GetAsyncKeyState(k.0 as i32) } >= 0) {
+                let nova = !soltou && !e.letra;
+                (e.sozinha, e.engoliu, e.letra) = (false, true, !soltou);
+                ESTADO.set(e);
+                if nova {
+                    unsafe {
+                        let _ = PostMessageW(Some(HWND(CENTRAL.get() as *mut _)), AVISO_ARQUIVOS, WPARAM(0), LPARAM(0));
+                    }
+                }
+                return LRESULT(1);
+            }
+            let engoliu = win && soltou && e.engoliu;
+            let abre = e.anotar(win, soltou) && MENU.load(Ordering::Relaxed);
             ESTADO.set(e);
-            if abre {
+            if abre || engoliu {
                 let uma = |k: VIRTUAL_KEY, f: KEYBD_EVENT_FLAGS| INPUT {
                     r#type: INPUT_KEYBOARD,
                     Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: k, dwFlags: f, dwExtraInfo: MARCA, ..Default::default() } },
@@ -70,7 +92,9 @@ unsafe extern "system" fn gancho(n: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                 ];
                 unsafe {
                     if SendInput(&v, size_of::<INPUT>() as i32) == 3 {
-                        let _ = PostMessageW(Some(HWND(CENTRAL.get() as *mut _)), AVISO_INICIO, WPARAM(0), LPARAM(0));
+                        if abre {
+                            let _ = PostMessageW(Some(HWND(CENTRAL.get() as *mut _)), AVISO_INICIO, WPARAM(0), LPARAM(0));
+                        }
                         return LRESULT(1); // a subida original é trocada pela nossa
                     }
                 }

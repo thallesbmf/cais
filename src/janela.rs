@@ -22,6 +22,8 @@ pub const AVISO_SAIDA_SOM: u32 = WM_APP + 3;
 pub const AVISO_ABRIR_AJUSTES: u32 = WM_APP + 4;
 /// A tecla Windows foi apertada e solta sozinha.
 pub const AVISO_INICIO: u32 = WM_APP + 5;
+/// Windows+E.
+pub const AVISO_ARQUIVOS: u32 = WM_APP + 6;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Ev {

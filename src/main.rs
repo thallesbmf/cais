@@ -3,6 +3,7 @@
 
 mod anim;
 mod apps;
+mod arquivos;
 mod audio;
 mod bandeja;
 mod barra_windows;
@@ -38,6 +39,7 @@ mod wifi;
 #[cfg(feature = "demo")]
 mod demo;
 
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
 use windows::core::*;
@@ -157,6 +159,9 @@ unsafe extern "system" fn janelas_mudaram(_: HWINEVENTHOOK, e: u32, h: HWND, o: 
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if args.get(1).is_some_and(|m| m == "--arquivos") {
+        return arquivos::abrir(args.get(2).map(|s| s.as_str()), args.get(3).map(|s| s.as_str()));
+    }
     if let [_, modo, pid] = &args[..] {
         if modo == "--vigia" {
             return barra_windows::vigiar(pid.parse().unwrap_or(0));
@@ -498,7 +503,11 @@ impl Cais {
 
     /// Pega as teclas de volume, para o aviso ser o da ilha e não o do Windows.
     fn rever_teclas(&mut self) {
-        match (self.est.cfg.inicio, self.tecla_inicio) {
+        let c = &self.est.cfg;
+        teclado::MENU.store(c.inicio, Ordering::Relaxed);
+        teclado::ARQUIVOS.store(c.arquivos, Ordering::Relaxed);
+        arquivos::LIGADA.store(c.arquivos, Ordering::Relaxed);
+        match (c.inicio || c.arquivos, self.tecla_inicio) {
             (true, None) => self.tecla_inicio = teclado::iniciar(self.central),
             (false, Some(f)) => {
                 teclado::parar(f);
@@ -875,6 +884,10 @@ impl Cais {
             }
             Ev::SemFoco(h) if h == ini => self.fechar_inicio(),
             Ev::Aviso(AVISO_INICIO) => self.alternar_inicio(),
+            Ev::Aviso(AVISO_ARQUIVOS) => {
+                self.fechar_inicio();
+                arquivos::outra_janela(None, None);
+            }
             Ev::Letra(c) if self.inicio.aberto => self.inicio.letra(c),
             Ev::Tecla(k) if self.inicio.aberto => {
                 if self.menu.aberto() {

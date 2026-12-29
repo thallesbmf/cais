@@ -334,6 +334,8 @@ fn fora(x: i32, y: i32) -> bool {
 }
 
 fn correr(c: &Controle) {
+    // as máquinas de teste não têm mouse, e lá o Windows deixa o ponteiro escondido
+    let teste = std::env::var_os("CAIS_SEM_MOUSE").is_some();
     let (seta_h, mao_h) = unsafe { (LoadCursorW(None, IDC_ARROW).unwrap_or_default(), LoadCursorW(None, IDC_HAND).unwrap_or_default()) };
     let formas = [(OCR_NORMAL, seta()), (OCR_HAND, mao())];
     let mut a = *c.ajustes.lock().unwrap_or_else(|e| e.into_inner());
@@ -407,8 +409,8 @@ fn correr(c: &Controle) {
 
         // só troca a imagem do ponteiro que está na tela agora
         let mut i = CURSORINFO { cbSize: size_of::<CURSORINFO>() as u32, ..Default::default() };
-        let visivel = unsafe { GetCursorInfo(&mut i) }.is_ok() && i.flags == CURSOR_SHOWING;
-        let qual = [seta_h, mao_h].iter().position(|h| visivel && *h == i.hCursor);
+        let visivel = unsafe { GetCursorInfo(&mut i) }.is_ok() && (i.flags == CURSOR_SHOWING || teste);
+        let qual = if teste { Some(0) } else { [seta_h, mao_h].iter().position(|h| visivel && *h == i.hCursor) };
         let g = (aperto.v * grande.v).clamp(0.3, 3.4);
         let (sx, sy) = (g * amassa[0].v.clamp(0.45, 1.5), g * amassa[1].v.clamp(0.45, 1.5));
         // meio grau e dois centésimos: menos que isso não se vê

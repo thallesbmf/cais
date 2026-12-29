@@ -79,6 +79,8 @@ pub struct Config {
     pub cursor_clique: bool,
     pub cursor_beirada: bool,
     pub cursor_sacudir: bool,
+    /// A janela de Arquivos do Cais no lugar do Explorador.
+    pub arquivos: bool,
     pub fixados: Vec<Fixado>,
     /// Os apps presos na barra do Windows já foram trazidos uma vez.
     pub importou: bool,
@@ -114,6 +116,7 @@ impl Default for Config {
             cursor_clique: true,
             cursor_beirada: true,
             cursor_sacudir: true,
+            arquivos: true,
             fixados: vec![],
             importou: false,
         }
@@ -172,6 +175,7 @@ impl Config {
                 "cursor_clique" => c.cursor_clique = sim,
                 "cursor_beirada" => c.cursor_beirada = sim,
                 "cursor_sacudir" => c.cursor_sacudir = sim,
+                "arquivos" => c.arquivos = sim,
                 "importou" => c.importou = sim,
                 "fixado" => c.fixados.extend(Fixado::ler(v)),
                 _ => {}
@@ -232,6 +236,7 @@ impl Config {
             b(self.cursor_beirada),
             b(self.cursor_sacudir),
         );
+        s += &format!("arquivos = {}\n", b(self.arquivos));
         for f in &self.fixados {
             s += &format!("fixado = {}\n", f.texto());
         }
