@@ -13,6 +13,7 @@ use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 use crate::apps::Ficha;
 use crate::janela::AVISO_NOVIDADE;
 use crate::midia::Midia;
+use crate::{bluetooth, wifi};
 
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub enum TipoRede {
@@ -39,6 +40,10 @@ pub enum Nova {
     Vidro(Option<Arc<Pixmap>>),
     Lixeira(bool),
     Bandeja(crate::bandeja::Recado),
+    Redes(wifi::Lista),
+    /// Uma tentativa de conexão terminou, com a explicação se deu errado.
+    Conexao { rede: String, erro: Option<String> },
+    Aparelhos(Vec<bluetooth::Aparelho>),
 }
 
 #[derive(Clone)]
@@ -68,6 +73,12 @@ pub enum Tarefa {
     Bluetooth(bool),
     LerBrilho(isize),
     Brilho(isize, f32),
+    /// Lista as redes; `true` pede antes uma busca nova, que o Windows leva uns segundos para fazer.
+    Redes(bool),
+    Conectar(wifi::Rede, Option<String>),
+    Desconectar,
+    Aparelhos,
+    Aparelho(bluetooth::Aparelho, bool),
 }
 
 fn ler_rede() -> Rede {
@@ -150,6 +161,7 @@ pub fn iniciar(avisa: Avisa) -> Sender<Tarefa> {
                 let _ = volta.send(Tarefa::Rede);
                 Ok(())
             }));
+            let mut placa: Option<wifi::Wifi> = None;
             while let Ok(mut t) = rx.recv() {
                 // arrastar o brilho gera dezenas de pedidos: só o último interessa
                 if matches!(t, Tarefa::Brilho(..)) {
@@ -177,6 +189,41 @@ pub fn iniciar(avisa: Avisa) -> Sender<Tarefa> {
                     Tarefa::LerBrilho(m) => avisa.mandar(Nova::Brilho(brilho(m, None))),
                     Tarefa::Brilho(m, v) => {
                         brilho(m, Some(v));
+                    }
+                    Tarefa::Redes(nova_busca) => {
+                        if placa.is_none() {
+                            placa = wifi::Wifi::abrir();
+                        }
+                        let l = placa.as_ref().map(|w| w.listar()).unwrap_or(wifi::Lista::SemPlaca);
+                        if let (true, Some(w)) = (nova_busca, &placa) {
+                            w.procurar();
+                        }
+                        avisa.mandar(Nova::Redes(l));
+                    }
+                    Tarefa::Desconectar => {
+                        if let Some(w) = &placa {
+                            w.desconectar();
+                        }
+                    }
+                    // esperar a conexão leva segundos: não segura as outras tarefas
+                    Tarefa::Conectar(rede, senha) => {
+                        let avisa = avisa.clone();
+                        std::thread::spawn(move || {
+                            let r = match wifi::Wifi::abrir() {
+                                Some(w) => w.conectar(&rede, senha.as_deref()),
+                                None => Err("Sem placa de Wi-Fi".into()),
+                            };
+                            avisa.mandar(Nova::Conexao { rede: rede.nome, erro: r.err() });
+                        });
+                    }
+                    Tarefa::Aparelhos => match bluetooth::listar() {
+                        Ok(v) => avisa.mandar(Nova::Aparelhos(v)),
+                        Err(e) => crate::log!("bluetooth: {e}"),
+                    },
+                    Tarefa::Aparelho(a, sim) => {
+                        if !bluetooth::ligar(&a, sim) {
+                            crate::log!("bluetooth: {} não aceitou o pedido", a.nome);
+                        }
                     }
                 }
             }

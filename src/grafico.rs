@@ -205,9 +205,18 @@ pub fn arredondado(r: Ret, raio: f32) -> Option<Path> {
     b.finish()
 }
 
-/// Sombra preta e macia em volta de um retângulo arredondado. Só escreve fora da forma,
-/// em uma tela ainda limpa.
+/// Sombra preta e macia em volta de um retângulo arredondado, em uma tela ainda limpa.
+/// Conta que a forma, opaca, será desenhada por cima.
 pub fn sombra(p: &mut PixmapMut, r: Ret, raio: f32, desfoque: f32, desce: f32, alfa: f32) {
+    sombrear(p, r, raio, desfoque, desce, alfa, false);
+}
+
+/// A mesma sombra com o lugar da forma vazio, para formas transparentes.
+pub fn sombra_oca(p: &mut PixmapMut, r: Ret, raio: f32, desfoque: f32, desce: f32, alfa: f32) {
+    sombrear(p, r, raio, desfoque, desce, alfa, true);
+}
+
+fn sombrear(p: &mut PixmapMut, r: Ret, raio: f32, desfoque: f32, desce: f32, alfa: f32, oca: bool) {
     if alfa <= 0.003 || desfoque < 1.0 {
         return;
     }
@@ -236,7 +245,13 @@ pub fn sombra(p: &mut PixmapMut, r: Ret, raio: f32, desfoque: f32, desce: f32, a
             let qx = ((x as f32 + 0.5 - cx).abs() - mx).max(0.0);
             let dist = (qx * qx + qy * qy).sqrt() - raio;
             let t = (1.0 - (dist + desfoque * 0.25) / (desfoque * 1.25)).clamp(0.0, 1.0);
-            let a = (t * t * alfa * 255.0) as u8;
+            let mut a = t * t * alfa * 255.0;
+            if oca {
+                let py = ((y as f32 + 0.5 - cy + desce).abs() - my).max(0.0);
+                let borda = (qx * qx + py * py).sqrt() - raio;
+                a *= (borda + 0.5).clamp(0.0, 1.0);
+            }
+            let a = a as u8;
             let i = ((y * larg + x) * 4 + 3) as usize;
             if a > d[i] {
                 d[i] = a;

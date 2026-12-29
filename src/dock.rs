@@ -10,6 +10,7 @@ use crate::anim::*;
 use crate::apps::{self, Ficha, Fixado, Quem};
 use crate::casca::Pedido;
 use crate::config::Config;
+use crate::cristal::{Cristal, Placa};
 use crate::grafico::*;
 use crate::icones::Ico;
 use crate::imagens::Icone;
@@ -128,6 +129,8 @@ pub struct Dock {
     apertada: Option<(u32, f32, f32)>,
     arrastando: Option<u32>,
     pub vidro: Option<Arc<Pixmap>>,
+    /// O vidro que mostra o que está atrás. Sem ele, vale a cópia do papel de parede.
+    pub cristal: Option<Cristal>,
     lixeira_cheia: bool,
     primeira: bool,
     pub sujo: bool,
@@ -155,6 +158,7 @@ impl Dock {
             apertada: None,
             arrastando: None,
             vidro: None,
+            cristal: None,
             lixeira_cheia: false,
             primeira: true,
             sujo: true,
@@ -622,14 +626,35 @@ impl Dock {
         let mouse = self.mouse;
         let sob = mouse.and_then(|p| self.zona_em(p));
         let raio = (alt_placa * 0.30).clamp(12.0, 26.0);
+        let atras = cfg.dock_vidro && self.cristal.is_some();
+        if let Some(c) = &mut self.cristal {
+            // meio pixel para dentro: a borda desenhada por cima fica sempre maior que o vidro
+            let p = Placa {
+                x: px as f32 + larg_px as f32 / 2.0 + placa.x * e + 0.5,
+                y: py as f32 + placa.y * e + 0.5,
+                w: placa.w * e - 1.0,
+                h: placa.h * e - 1.0,
+                raio: raio * e,
+                alfa: if cfg.dock_vidro { 1.0 } else { 0.0 },
+            };
+            c.por(RECT { left: px, top: py, right: px + larg_px, bottom: py + alt_px }, p, cam.h);
+        }
         cam.quadro(px, py, larg_px, alt_px, |mut p| {
             let na_tela = Ret::novo(placa.x * e + larg_px as f32 / 2.0, placa.y * e, placa.w * e, placa.h * e);
-            sombra(&mut p, na_tela, raio * e, 22.0 * e, 5.0 * e, 0.30);
+            // com o fundo à mostra, a sombra não pode escurecer o meio da placa
+            match atras {
+                true => sombra_oca(&mut p, na_tela, raio * e, 22.0 * e, 5.0 * e, 0.30),
+                false => sombra(&mut p, na_tela, raio * e, 22.0 * e, 5.0 * e, 0.30),
+            }
             let mut ui: Ui<u32> = Ui::nova(p, e, larg_px as f32 / 2.0, 0.0, mouse, tipos);
             // do vidro até a borda da tela também conta como dock
             ui.caixa(Ret::novo(placa.x, placa.y + placa.h - 4.0, placa.w, CHAO + 4.0), 0.0, cor(0, 0.005));
             let vidro = self.vidro.as_deref().filter(|_| cfg.dock_vidro);
             match vidro {
+                _ if atras => {
+                    let (tinta, forca) = if est.escuro { (0x0C0C12, 0.30) } else { (0xF6F6FA, 0.36) };
+                    ui.caixa(placa, raio, cor(tinta, forca));
+                }
                 Some(v) => {
                     let k = vidro::PASSO as f32;
                     let t = Transform::from_row(k, 0.0, 0.0, k, (mon.tudo.left - px) as f32, (mon.tudo.top - py) as f32);

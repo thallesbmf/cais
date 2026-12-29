@@ -52,9 +52,18 @@ pub fn cenas(c: &mut Cais) {
         (Painel::Musica, "05_musica"),
         (Painel::Controle, "06_controle"),
         (Painel::Som, "07_som"),
+        (Painel::Wifi, "13_wifi"),
+        (Painel::Wifi, "14_wifi_senha"),
+        (Painel::Bluetooth, "15_bluetooth"),
         (Painel::Ajustes, "08_ajustes"),
     ] {
+        if ilha.painel == Some(p) {
+            ilha.fechar();
+        }
         ilha.abrir(p, est, serv);
+        if matches!(p, Painel::Wifi | Painel::Bluetooth) {
+            ilha.redes.fingir(if n == "13_wifi" { 0 } else { 1 });
+        }
         if p == Painel::Som {
             let s = |nome: &str, detalhe: &str, atual| crate::audio::Saida { id: String::new(), nome: nome.into(), detalhe: detalhe.into(), atual };
             ilha.fingir_saidas(vec![

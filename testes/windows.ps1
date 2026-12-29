@@ -58,6 +58,9 @@ function Mover($x, $y) { [M]::SetCursorPos($x, $y - 3) | Out-Null; Start-Sleep -
 $tela = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
 $falhas = @()
 (New-Object -ComObject Shell.Application).MinimizeAll(); Start-Sleep 2
+$tema = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
+"efeitos de transparencia: $((Get-ItemProperty $tema -ErrorAction SilentlyContinue).EnableTransparency)"
+Set-ItemProperty $tema EnableTransparency 1 -Type DWord
 "barra do Windows antes: $(Barra)"
 
 $p = Start-Process $Exe -PassThru
@@ -88,6 +91,18 @@ Clique ($cx + 40) $cy; Foto "7-calendario"
 Clique 60 200
 Clique ($cx + 40) $cy "d"; Clique ($cx + 80) ($r.t + 76); Foto "8-ajustes-dock"
 Clique 60 200
+
+# vidro: uma janela listrada atras da dock
+$fv = New-Object System.Windows.Forms.Form
+$fv.Text = "Listras"; $fv.WindowState = "Maximized"
+$im = New-Object System.Drawing.Bitmap $tela.Width, $tela.Height; $gg = [System.Drawing.Graphics]::FromImage($im)
+$cores = "Crimson", "Gold", "White", "SeaGreen", "Black", "DeepSkyBlue", "Orange", "Purple"
+for ($k = 0; $k -lt 64; $k++) { $gg.FillRectangle((New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromName($cores[$k % 8]))), $k * 32, 0, 32, $tela.Height) }
+$gg.DrawString("TEXTO ATRAS DA DOCK TEXTO ATRAS DA DOCK", (New-Object System.Drawing.Font "Arial", 26), [System.Drawing.Brushes]::Black, 150, $tela.Height - 110)
+$fv.BackgroundImage = $im; $fv.Show(); $fv.Activate(); 1..15 | ForEach-Object { [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 100 }
+Mover 300 300; Mover ($cx + 120) ($base - 1); [System.Windows.Forms.Application]::DoEvents(); Start-Sleep 1; Foto "e-vidro"
+Mover 300 300; Start-Sleep 2; Foto "f-vidro-recolhido"
+$fv.Close(); $fv.Dispose(); [System.Windows.Forms.Application]::DoEvents(); Start-Sleep 1
 
 Mover 60 300; Start-Sleep 3
 $q = Get-Process -Id $p.Id; $antes = $q.TotalProcessorTime.TotalMilliseconds; Start-Sleep 10; $q.Refresh()

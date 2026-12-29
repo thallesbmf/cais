@@ -6,8 +6,11 @@ mod apps;
 mod audio;
 mod bandeja;
 mod barra_windows;
+mod bluetooth;
+mod campo;
 mod casca;
 mod config;
+mod cristal;
 mod dock;
 mod grafico;
 mod icones;
@@ -24,6 +27,7 @@ mod texto;
 mod trabalho;
 mod ui;
 mod vidro;
+mod wifi;
 
 #[cfg(feature = "demo")]
 mod demo;
@@ -37,6 +41,7 @@ use windows::Win32::System::Com::*;
 use windows::Win32::System::Threading::*;
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::HiDpi::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::audio::Audio;
@@ -58,6 +63,10 @@ const PULSO: usize = 1;
 const BATIDA: usize = 2;
 /// Uma vez só, pouco depois de uma janela abrir ou fechar.
 const LISTA: usize = 3;
+
+/// Teclas de volume do teclado, com e sem Shift, Ctrl ou Alt apertados junto.
+const TECLAS_SOM: [VIRTUAL_KEY; 3] = [VK_VOLUME_UP, VK_VOLUME_DOWN, VK_VOLUME_MUTE];
+const JUNTO: [HOT_KEY_MODIFIERS; 4] = [HOT_KEY_MODIFIERS(0), MOD_SHIFT, MOD_CONTROL, MOD_ALT];
 
 /// Tudo o que aparece na tela, num lugar só.
 pub struct Estado {
@@ -195,11 +204,15 @@ struct Cais {
     ouve_bandeja: Option<u32>,
     /// A própria bandeja provoca um aviso de "barra nova": este não conta.
     ignora_barra_ate: Instant,
+    /// Quem faz os vidros. Fica sempre aberta: abrir e fechar custa mais que manter.
+    oficina: Option<cristal::Oficina>,
+    /// As teclas de volume estão com o Cais.
+    teclas_som: bool,
 }
 
 impl Cais {
     fn novo() -> Result<Cais> {
-        for c in [w!("CaisCentral"), w!("CaisIlha"), w!("CaisDock"), w!("CaisBorda"), w!("CaisMenu")] {
+        for c in [w!("CaisCentral"), w!("CaisIlha"), w!("CaisDock"), w!("CaisBorda"), w!("CaisMenu"), cristal::CLASSE] {
             janela::registrar_classe(c);
         }
         let central = janela::criar_central(w!("CaisCentral"))?;
@@ -248,7 +261,44 @@ impl Cais {
             avisa,
             ouve_bandeja: None,
             ignora_barra_ate: Instant::now(),
+            oficina: cristal::Oficina::nova().inspect_err(|e| log!("sem vidro de verdade: {e}")).ok(),
+            teclas_som: false,
         })
+    }
+
+    /// Liga o vidro de verdade quando o Windows está com os efeitos de transparência ligados.
+    fn rever_vidro(&mut self) {
+        let quer = self.est.cfg.dock && self.est.cfg.dock_vidro && sistema::transparencia();
+        if quer == self.dock.cristal.is_some() {
+            return;
+        }
+        self.dock.cristal = match (&self.oficina, quer) {
+            (Some(o), true) => {
+                cristal::Cristal::novo(o, w!("Cais - vidro")).inspect_err(|e| log!("vidro da dock: {e}")).ok()
+            }
+            _ => None,
+        };
+        self.dock.sujo = true;
+    }
+
+    /// Pega as teclas de volume, para o aviso ser o da ilha e não o do Windows.
+    fn rever_teclas(&mut self) {
+        let quer = self.est.cfg.teclas_som;
+        if quer == self.teclas_som {
+            return;
+        }
+        self.teclas_som = quer;
+        for (i, k) in TECLAS_SOM.iter().enumerate() {
+            for (j, m) in JUNTO.iter().enumerate() {
+                let id = (i + j * 4) as i32 + 1;
+                unsafe {
+                    match quer {
+                        true => _ = RegisterHotKey(Some(self.central), id, *m, k.0 as u32),
+                        false => _ = UnregisterHotKey(Some(self.central), id),
+                    }
+                }
+            }
+        }
     }
 
     fn rodar(&mut self) {
@@ -304,6 +354,9 @@ impl Cais {
                 self.conferir_telas();
             }
 
+            let quer = self.ilha.quer_teclado();
+            self.ilha.cam.focar(quer);
+
             // estes dois só ficam ligados enquanto alguém precisa deles
             let quer = self.ilha.painel.is_some() || self.menu.aberto();
             if quer != ouvindo {
@@ -336,6 +389,9 @@ impl Cais {
                 m_dock = self.dock.quadro(est, tipos, mon, dt);
                 let some = self.dock.escondida();
                 self.dock.cam.mostrar(!some);
+                if let Some(c) = &mut self.dock.cristal {
+                    c.mostrar(!some && est.cfg.dock_vidro, self.dock.cam.h);
+                }
                 self.dock.ajeitar_gatilho(mon, some && !self.dock.cheia);
             } else {
                 m_dock = false;
@@ -379,6 +435,8 @@ impl Cais {
 
     /// Liga, desliga e arruma a dock conforme os ajustes.
     fn aplicar_dock(&mut self) {
+        self.rever_vidro();
+        self.rever_teclas();
         let cfg = &self.est.cfg;
         let sem_barra = cfg.dock && cfg.sem_barra;
         match (sem_barra, self.barra) {
@@ -428,6 +486,7 @@ impl Cais {
         }
         if !cfg.dock {
             self.dock.cam.mostrar(false);
+            self.dock.cristal = None;
             self.dock.gatilho.mostrar(false);
         }
         self.dock.sujo = true;
@@ -437,11 +496,13 @@ impl Cais {
     /// Tela cheia, janelas por cima, barra do Windows que voltou sozinha.
     fn conferir_telas(&mut self) {
         let cheia = janelas_abertas::tela_cheia(self.mon.tudo);
-        if self.ilha.cam.visivel() == cheia {
-            if cheia {
+        // um aviso de volume aparece mesmo por cima de um jogo ou vídeo
+        let some = cheia && !self.ilha.avisando();
+        if self.ilha.cam.visivel() == some {
+            if some {
                 self.ilha.fechar();
             }
-            self.ilha.cam.mostrar(!cheia);
+            self.ilha.cam.mostrar(!some);
             self.ilha.sujo = true;
         }
         if self.dock.cheia != cheia {
@@ -512,6 +573,14 @@ impl Cais {
                 }
             }
 
+            Ev::Letra(c) => self.ilha.letra(c),
+            Ev::Tecla(k) => self.ilha.tecla(k, serv),
+            Ev::SemFoco(h) if h == ilha => {
+                if self.ilha.quer_teclado() {
+                    self.ilha.fechar();
+                }
+            }
+
             Ev::Relogio(PULSO) => self.pulso(),
             Ev::Relogio(BATIDA) => self.ilha.batida(est, serv),
             Ev::Relogio(LISTA) => {
@@ -555,6 +624,7 @@ impl Cais {
                 est.hora.clear();
                 est.atualizar_relogio();
                 let _ = serv.casca.send(Pedido::Vidro(self.mon.tudo));
+                self.rever_vidro();
                 self.rever_monitor();
             }
             // o Explorer reiniciou e trouxe uma barra nova
@@ -569,6 +639,14 @@ impl Cais {
                 }
                 self.reservado = 0;
                 est.dock_mudou = true;
+            }
+            Ev::Atalho(n) => {
+                match (n - 1) % 4 {
+                    0 => self.ilha.mudar_volume(1.0, est, serv),
+                    1 => self.ilha.mudar_volume(-1.0, est, serv),
+                    _ => self.ilha.meio(est, serv),
+                }
+                self.conferir = true;
             }
             Ev::Aviso(AVISO_SOM) => {
                 est.som = serv.audio.nivel();
@@ -609,6 +687,16 @@ impl Cais {
         if self.segundos % 30 == 0 {
             let _ = self.serv.trabalho.send(Tarefa::Rede);
         }
+        // com a lista aberta: relê de 2 em 2 segundos e procura de novo a cada 10
+        match self.ilha.painel {
+            Some(Painel::Wifi) if self.segundos % 2 == 0 => {
+                let _ = self.serv.trabalho.send(Tarefa::Redes(self.segundos % 10 == 0));
+            }
+            Some(Painel::Bluetooth) if self.segundos % 2 == 0 => {
+                let _ = self.serv.trabalho.send(Tarefa::Aparelhos);
+            }
+            _ => {}
+        }
     }
 
     fn novidades(&mut self) {
@@ -625,6 +713,12 @@ impl Cais {
                 Nova::Rede(r) => est.rede = r,
                 Nova::Radios { wifi, bluetooth } => (est.wifi, est.bluetooth) = (wifi, bluetooth),
                 Nova::Brilho(b) => est.brilho = b,
+                Nova::Redes(l) => self.ilha.redes.chegou_wifi(l),
+                Nova::Aparelhos(v) => self.ilha.redes.chegaram_aparelhos(v),
+                Nova::Conexao { rede, erro } => {
+                    self.ilha.redes.terminou(rede, erro);
+                    let _ = self.serv.trabalho.send(Tarefa::Redes(false));
+                }
                 Nova::Detalhe { chave, ficha } => {
                     self.dock.detalhe(chave, ficha);
                     continue;

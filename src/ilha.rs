@@ -1,6 +1,11 @@
 //! A ilha: uma pílula preta no alto da tela que cresce e vira painel.
-use std::time::{Duration, Instant};
+mod redes;
 
+use std::time::{Duration, Instant};
+use tiny_skia::Color;
+use windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY;
+
+use self::redes::Redes;
 use crate::anim::*;
 use crate::audio::Saida;
 use crate::config::{Esconder, Titulo};
@@ -28,6 +33,8 @@ pub enum Painel {
     Controle,
     Som,
     Bandeja,
+    Wifi,
+    Bluetooth,
     Ajustes,
 }
 
@@ -40,6 +47,7 @@ pub enum Ajuste {
     Barrinhas,
     Inicio,
     Bandeja,
+    TeclasSom,
     Titulo(Titulo),
     Tamanho,
     Dock,
@@ -65,9 +73,16 @@ pub enum A {
     Mes(i32),
     Hoje,
     Wifi,
-    WifiLista,
+    MaisRede,
+    Localizacao,
+    RedeWifi(usize),
+    ConectarWifi,
+    SoltarWifi,
+    Campo,
+    VerSenha,
     Bluetooth,
-    BluetoothLista,
+    MaisBluetooth,
+    Aparelho(usize),
     Escuro,
     Captura,
     Bloquear,
@@ -126,7 +141,8 @@ pub struct Ilha {
     titulo_ate: Option<Instant>,
     barras: [f32; 4],
     saidas: Vec<Saida>,
-    chaves: [Suave; 10],
+    pub redes: Redes,
+    chaves: [Suave; 11],
     /// Aba aberta nos ajustes: `true` é a da dock.
     pub aba_dock: bool,
     tempo_arrasto: Option<f32>,
@@ -192,7 +208,8 @@ impl Ilha {
             titulo_ate: None,
             barras: [0.16; 4],
             saidas: vec![],
-            chaves: [Suave::nova(0.0, 18.0); 10],
+            redes: Redes::default(),
+            chaves: [Suave::nova(0.0, 18.0); 11],
             aba_dock: false,
             tempo_arrasto: None,
             aberta_em: Instant::now(),
@@ -249,8 +266,10 @@ impl Ilha {
                 let n = est.bandeja.iter().filter(|i| !i.oculto).count().max(1);
                 (28.0 + 46.0 * COLUNAS as f32, 62.0 + 46.0 * n.div_ceil(COLUNAS) as f32)
             }
+            Painel::Wifi => (340.0, self.redes.altura_wifi(est)),
+            Painel::Bluetooth => (340.0, self.redes.altura_bluetooth(est)),
             Painel::Som => (340.0, 102.0 + 40.0 * self.saidas.len().max(1) as f32),
-            Painel::Ajustes => (392.0, if self.aba_dock { 486.0 } else { 550.0 }),
+            Painel::Ajustes => (392.0, if self.aba_dock { 498.0 } else { 604.0 }),
         }
     }
 
@@ -291,6 +310,14 @@ impl Ilha {
                 let _ = serv.trabalho.send(Tarefa::LerBrilho(est.monitor));
             }
             Painel::Som => self.saidas = serv.audio.saidas(),
+            Painel::Wifi => {
+                self.redes.abrir();
+                let _ = serv.trabalho.send(Tarefa::Redes(true));
+            }
+            Painel::Bluetooth => {
+                self.redes.abrir();
+                let _ = serv.trabalho.send(Tarefa::Aparelhos);
+            }
             _ => {}
         }
         if self.aberto.v < 0.02 {
@@ -339,9 +366,9 @@ impl Ilha {
         self.saidas = v;
     }
 
-    fn valores_chaves(&self, est: &Estado) -> [bool; 10] {
+    fn valores_chaves(&self, est: &Estado) -> [bool; 11] {
         let c = &est.cfg;
-        [c.recolher, c.data, c.segundos, c.barrinhas, est.inicio, c.dock, c.sem_barra, c.dock_vidro, c.lixeira, c.bandeja]
+        [c.recolher, c.data, c.segundos, c.barrinhas, est.inicio, c.dock, c.sem_barra, c.dock_vidro, c.lixeira, c.bandeja, c.teclas_som]
     }
 
     // ------------------------------------------------------------ o que muda sozinho
@@ -352,6 +379,8 @@ impl Ilha {
                 || self.confirma.is_some()
                 || (self.painel == Some(Painel::Musica) && est.midia.tocando)
                 || self.titulo_ate.is_some()
+                || self.redes.esperando()
+                || self.quer_teclado()
                 || (est.cfg.barrinhas && self.linha.alvo < 0.5 && (est.midia.tocando || self.barras[0] > 0.17)))
     }
 
@@ -393,6 +422,28 @@ impl Ilha {
         if self.painel == Some(Painel::Musica) && est.midia.tocando {
             self.sujo = true;
         }
+        // cursor piscando e pontinhos de espera
+        self.sujo |= self.redes.esperando() || self.quer_teclado();
+    }
+
+    /// Há um campo de texto na tela esperando digitação.
+    pub fn quer_teclado(&self) -> bool {
+        self.painel == Some(Painel::Wifi) && self.redes.quer_teclado()
+    }
+
+    pub fn letra(&mut self, c: char) {
+        if self.quer_teclado() {
+            self.redes.letra(c);
+            self.aberta_em = Instant::now();
+            self.sujo = true;
+        }
+    }
+
+    pub fn tecla(&mut self, k: VIRTUAL_KEY, serv: &Servicos) {
+        if self.quer_teclado() && self.redes.tecla(k, serv) {
+            self.fechar();
+        }
+        self.sujo = true;
     }
 
     /// Clicar fora fecha o painel.
@@ -481,14 +532,32 @@ impl Ilha {
         }
     }
 
-    pub fn roda(&mut self, delta: i32, est: &Estado, serv: &Servicos) {
+    pub fn roda(&mut self, delta: i32, est: &mut Estado, serv: &Servicos) {
         let passos = delta as f32 / 120.0;
         if self.painel == Some(Painel::Calendario) {
             self.mudar_mes(if passos > 0.0 { -1 } else { 1 });
-        } else if let Some((v, _)) = est.som {
-            serv.audio.definir(((v + passos * 0.02) * 100.0).round() / 100.0);
+        } else if let Some(p @ (Painel::Wifi | Painel::Bluetooth)) = self.painel {
+            self.redes.rolar(passos, p == Painel::Wifi);
+            self.sujo = true;
+        } else {
+            self.mudar_volume(passos, est, serv);
+        }
+    }
+
+    /// Sobe ou desce de 2 em 2, como o Windows faz.
+    pub fn mudar_volume(&mut self, passos: f32, est: &mut Estado, serv: &Servicos) {
+        if let Some((v, mudo)) = est.som {
+            let novo = (((v + passos * 0.02) * 100.0).round() / 100.0).clamp(0.0, 1.0);
+            serv.audio.definir(novo);
+            // guarda já: várias teclas seguidas chegam antes do aviso do Windows
+            est.som = Some((novo, mudo && novo == 0.0));
             self.avisar_volume();
         }
+    }
+
+    /// Mostrando um aviso rápido agora.
+    pub fn avisando(&self) -> bool {
+        self.aviso_ate.is_some()
     }
 
     fn mudar_mes(&mut self, n: i32) {
@@ -535,14 +604,28 @@ impl Ilha {
         match a {
             A::Abrir(p) => self.abrir(p, est, serv),
             A::MaisSom => self.abrir(Painel::Som, est, serv),
-            A::Rede | A::WifiLista => {
+            A::Rede => match est.wifi {
+                Some(_) => self.abrir(Painel::Wifi, est, serv),
+                None => sistema::abrir("ms-settings:network", ""),
+            },
+            A::MaisRede => {
                 self.fechar();
-                sistema::abrir("ms-availablenetworks:", "");
+                sistema::abrir("ms-settings:network-wifi", "");
             }
-            A::BluetoothLista => {
+            A::Localizacao => {
+                self.fechar();
+                sistema::abrir("ms-settings:privacy-location", "");
+            }
+            A::MaisBluetooth => {
                 self.fechar();
                 sistema::abrir("ms-settings:bluetooth", "");
             }
+            A::RedeWifi(i) => self.redes.clicou_rede(i),
+            A::ConectarWifi => self.redes.conectar(serv),
+            A::SoltarWifi => self.redes.desconectar(serv),
+            A::VerSenha => self.redes.senha.oculto ^= true,
+            A::Campo => {}
+            A::Aparelho(i) => self.redes.clicou_aparelho(i, serv),
             A::Mudo => {
                 if let Some((_, m)) = est.som {
                     serv.audio.calar(!m);
@@ -570,14 +653,14 @@ impl Ilha {
                     est.wifi = Some(!l);
                     let _ = serv.trabalho.send(Tarefa::Wifi(!l));
                 }
-                None => return self.agir(A::WifiLista, est, serv),
+                None => return self.agir(A::MaisRede, est, serv),
             },
             A::Bluetooth => match est.bluetooth {
                 Some(l) => {
                     est.bluetooth = Some(!l);
                     let _ = serv.trabalho.send(Tarefa::Bluetooth(!l));
                 }
-                None => return self.agir(A::BluetoothLista, est, serv),
+                None => return self.agir(A::MaisBluetooth, est, serv),
             },
             A::Escuro => {
                 est.escuro = !est.escuro;
@@ -625,6 +708,7 @@ impl Ilha {
                     Ajuste::SemBarra => est.cfg.sem_barra ^= true,
                     Ajuste::Vidro => est.cfg.dock_vidro ^= true,
                     Ajuste::Bandeja => est.cfg.bandeja ^= true,
+                    Ajuste::TeclasSom => est.cfg.teclas_som ^= true,
                     Ajuste::Lixeira => est.cfg.lixeira ^= true,
                     Ajuste::DockModo(m) => est.cfg.dock_modo = m,
                     Ajuste::DockTam | Ajuste::DockZoom => {}
@@ -680,7 +764,8 @@ impl Ilha {
             mexe |= self.chaves[i].passo(dt);
         }
         mexe |= self.linha.passo(dt) | self.aberto.passo(dt) | self.pw.passo(dt) | self.ph.passo(dt);
-        mexe |= self.aviso.passo(dt) | self.troca.passo(dt);
+        mexe |= self.aviso.passo(dt) | self.troca.passo(dt) | self.redes.passo(dt);
+        let pisca = self.aberta_em.elapsed().as_millis() % 1060 < 560;
         let recortar = mexe;
 
         // a forma, entre linha, pílula, aviso e painel
@@ -764,6 +849,8 @@ impl Ilha {
                     Painel::Musica => self.musica(&mut ui, est),
                     Painel::Controle => self.controle(&mut ui, est),
                     Painel::Som => self.som(&mut ui, est),
+                    Painel::Wifi => self.wifi(&mut ui, est, pisca),
+                    Painel::Bluetooth => self.bluetooth(&mut ui, est),
                     Painel::Bandeja => self.bandeja(&mut ui, est),
                     Painel::Ajustes => self.ajustes(&mut ui, est),
                 }
@@ -1013,17 +1100,17 @@ impl Ilha {
         let r1 = Ret::novo(x1, 14.0, lt, 60.0);
         match est.rede.tipo {
             TipoRede::Cabo => {
-                self.quadradinho(ui, r1, Ico::Cabo, "Rede", "Por cabo", true, A::WifiLista, A::WifiLista, ac)
+                self.quadradinho(ui, r1, Ico::Cabo, "Rede", "Por cabo", true, A::MaisRede, A::MaisRede, ac)
             }
             _ => {
                 let nome = if est.rede.tipo == TipoRede::Wifi { est.rede.nome.as_str() } else { sim_nao(est.wifi) };
                 let l = est.wifi.unwrap_or(est.rede.tipo == TipoRede::Wifi);
-                self.quadradinho(ui, r1, if l { Ico::WifiCheio } else { Ico::WifiSem }, "Wi-Fi", nome, l, A::Wifi, A::WifiLista, ac)
+                self.quadradinho(ui, r1, if l { Ico::WifiCheio } else { Ico::WifiSem }, "Wi-Fi", nome, l, A::Wifi, A::Abrir(Painel::Wifi), ac)
             }
         }
         let bt = est.bluetooth;
         let r2 = Ret::novo(x2, 14.0, lt, 60.0);
-        self.quadradinho(ui, r2, Ico::Bluetooth, "Bluetooth", sim_nao(bt), bt == Some(true), A::Bluetooth, A::BluetoothLista, ac);
+        self.quadradinho(ui, r2, Ico::Bluetooth, "Bluetooth", sim_nao(bt), bt == Some(true), A::Bluetooth, A::Abrir(Painel::Bluetooth), ac);
         let r3 = Ret::novo(x1, 84.0, lt, 60.0);
         let (i, t) = if est.escuro { (Ico::Lua, "Ligado") } else { (Ico::Sol, "Desligado") };
         self.quadradinho(ui, r3, i, "Modo escuro", t, est.escuro, A::Escuro, A::Escuro, ac);
@@ -1128,7 +1215,7 @@ impl Ilha {
             &[
                 (5, Ajuste::Dock, "Mostrar a dock", ""),
                 (6, Ajuste::SemBarra, "Esconder a barra do Windows", "Ela volta sozinha quando o Cais fecha"),
-                (7, Ajuste::Vidro, "Vidro fosco", ""),
+                (7, Ajuste::Vidro, "Vidro", "Mostra o que está atrás, desfocado"),
                 (8, Ajuste::Lixeira, "Lixeira na dock", ""),
             ]
         } else {
@@ -1138,6 +1225,7 @@ impl Ilha {
                 (2, Ajuste::Segundos, "Mostrar os segundos", ""),
                 (3, Ajuste::Barrinhas, "Barrinhas da música", "Seguem o som que está saindo agora"),
                 (9, Ajuste::Bandeja, "Ícones da bandeja", ""),
+                (10, Ajuste::TeclasSom, "Aviso de volume na ilha", "No lugar do aviso do Windows, nas teclas de volume"),
                 (4, Ajuste::Inicio, "Abrir junto com o Windows", ""),
             ]
         };

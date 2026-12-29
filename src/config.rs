@@ -28,6 +28,8 @@ pub struct Config {
     pub tamanho: f32,
     /// Ícones da bandeja do Windows dentro da ilha.
     pub bandeja: bool,
+    /// As teclas de volume mostram a barra da ilha em vez do aviso do Windows.
+    pub teclas_som: bool,
     pub dock: bool,
     pub dock_modo: Esconder,
     pub dock_tam: f32,
@@ -51,6 +53,7 @@ impl Default for Config {
             titulo: Titulo::AoTrocar,
             tamanho: 1.0,
             bandeja: true,
+            teclas_som: true,
             dock: true,
             dock_modo: Esconder::SobJanelas,
             dock_tam: 50.0,
@@ -90,6 +93,7 @@ impl Config {
                 }
                 "tamanho" => c.tamanho = v.parse::<f32>().unwrap_or(1.0).clamp(0.8, 1.6),
                 "bandeja" => c.bandeja = sim,
+                "teclas_som" => c.teclas_som = sim,
                 "dock" => c.dock = sim,
                 "dock_esconder" => {
                     c.dock_modo = match v {
@@ -133,8 +137,9 @@ impl Config {
             self.tamanho,
         );
         s += &format!(
-            "bandeja = {}\ndock = {}\ndock_esconder = {}\ndock_tamanho = {:.0}\ndock_zoom = {:.2}\ndock_vidro = {}\nlixeira = {}\nsem_barra = {}\nimportou = {}\n",
+            "bandeja = {}\nteclas_som = {}\ndock = {}\ndock_esconder = {}\ndock_tamanho = {:.0}\ndock_zoom = {:.2}\ndock_vidro = {}\nlixeira = {}\nsem_barra = {}\nimportou = {}\n",
             b(self.bandeja),
+            b(self.teclas_som),
             b(self.dock),
             d,
             self.dock_tam,

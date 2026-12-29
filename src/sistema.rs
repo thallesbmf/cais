@@ -21,6 +21,13 @@ pub fn texto_da_propriedade(v: &windows::Win32::System::Com::StructuredStorage::
     }
 }
 
+pub fn guid_da_propriedade(v: &windows::Win32::System::Com::StructuredStorage::PROPVARIANT) -> Option<GUID> {
+    unsafe {
+        let d = &v.Anonymous.Anonymous;
+        (d.vt == windows::Win32::System::Variant::VT_CLSID && !d.Anonymous.puuid.is_null()).then(|| *d.Anonymous.puuid)
+    }
+}
+
 fn ate_zero(b: &[u16]) -> String {
     String::from_utf16_lossy(&b[..b.iter().position(|c| *c == 0).unwrap_or(b.len())])
 }
@@ -126,6 +133,11 @@ pub fn acento() -> u32 {
 
 pub fn modo_escuro() -> bool {
     ler_numero(TEMA, w!("AppsUseLightTheme")) == Some(0)
+}
+
+/// "Efeitos de transparência", nas configurações do Windows.
+pub fn transparencia() -> bool {
+    ler_numero(TEMA, w!("EnableTransparency")) != Some(0)
 }
 
 pub fn definir_modo_escuro(sim: bool) {
