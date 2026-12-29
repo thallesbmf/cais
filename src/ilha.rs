@@ -27,6 +27,7 @@ pub enum Painel {
     Musica,
     Controle,
     Som,
+    Bandeja,
     Ajustes,
 }
 
@@ -38,6 +39,7 @@ pub enum Ajuste {
     Segundos,
     Barrinhas,
     Inicio,
+    Bandeja,
     Titulo(Titulo),
     Tamanho,
     Dock,
@@ -74,6 +76,7 @@ pub enum A {
     Desligar,
     Saida(usize),
     MaisSom,
+    Icone(usize),
     Ajuste(Ajuste),
     Sair,
 }
@@ -86,13 +89,18 @@ enum Item {
     Relogio,
     Bateria,
     Musica,
+    Bandeja,
 }
 
-const ORDEM: [Item; 6] = [Item::Controle, Item::Rede, Item::Volume, Item::Relogio, Item::Bateria, Item::Musica];
+const ITENS: usize = 7;
+const ORDEM: [Item; ITENS] =
+    [Item::Controle, Item::Rede, Item::Volume, Item::Relogio, Item::Bateria, Item::Musica, Item::Bandeja];
+/// Ícones por linha no painel da bandeja.
+const COLUNAS: usize = 6;
 
 pub struct Ilha {
     pub cam: Camada,
-    larguras: [Mola; 6],
+    larguras: [Mola; ITENS],
     aberto: Mola,
     pw: Mola,
     ph: Mola,
@@ -116,7 +124,7 @@ pub struct Ilha {
     titulo_ate: Option<Instant>,
     barras: [f32; 4],
     saidas: Vec<Saida>,
-    chaves: [Suave; 9],
+    chaves: [Suave; 10],
     /// Aba aberta nos ajustes: `true` é a da dock.
     pub aba_dock: bool,
     tempo_arrasto: Option<f32>,
@@ -159,7 +167,7 @@ impl Ilha {
         let t = sistema::agora();
         Ilha {
             cam,
-            larguras: [mola_forma(0.0); 6],
+            larguras: [mola_forma(0.0); ITENS],
             aberto: Mola::nova(0.0, 340.0, 27.0).fina(),
             pw: mola_forma(320.0),
             ph: mola_forma(200.0),
@@ -181,7 +189,7 @@ impl Ilha {
             titulo_ate: None,
             barras: [0.16; 4],
             saidas: vec![],
-            chaves: [Suave::nova(0.0, 18.0); 9],
+            chaves: [Suave::nova(0.0, 18.0); 10],
             aba_dock: false,
             tempo_arrasto: None,
             aberta_em: Instant::now(),
@@ -215,6 +223,8 @@ impl Ilha {
                 30.0 + t + if est.cfg.barrinhas { 22.0 } else { 0.0 }
             }
             Item::Musica => 0.0,
+            Item::Bandeja if est.cfg.bandeja && est.bandeja.iter().any(|i| !i.oculto) => 26.0,
+            Item::Bandeja => 0.0,
         }
     }
 
@@ -232,8 +242,12 @@ impl Ilha {
             Painel::Musica if !est.midia.ativa => (320.0, 96.0),
             Painel::Musica => (372.0, if est.midia.dur > 0.0 { 180.0 } else { 152.0 }),
             Painel::Controle => (340.0, if est.brilho.is_some() { 292.0 } else { 244.0 }),
+            Painel::Bandeja => {
+                let n = est.bandeja.iter().filter(|i| !i.oculto).count().max(1);
+                (28.0 + 46.0 * COLUNAS as f32, 62.0 + 46.0 * n.div_ceil(COLUNAS) as f32)
+            }
             Painel::Som => (340.0, 102.0 + 40.0 * self.saidas.len().max(1) as f32),
-            Painel::Ajustes => (392.0, if self.aba_dock { 486.0 } else { 508.0 }),
+            Painel::Ajustes => (392.0, if self.aba_dock { 486.0 } else { 550.0 }),
         }
     }
 
@@ -317,9 +331,9 @@ impl Ilha {
         self.sujo = true;
     }
 
-    fn valores_chaves(&self, est: &Estado) -> [bool; 9] {
+    fn valores_chaves(&self, est: &Estado) -> [bool; 10] {
         let c = &est.cfg;
-        [c.recolher, c.data, c.segundos, c.barrinhas, est.inicio, c.dock, c.sem_barra, c.dock_vidro, c.lixeira]
+        [c.recolher, c.data, c.segundos, c.barrinhas, est.inicio, c.dock, c.sem_barra, c.dock_vidro, c.lixeira, c.bandeja]
     }
 
     // ------------------------------------------------------------ o que muda sozinho
@@ -431,6 +445,18 @@ impl Ilha {
         match self.zona_em(p) {
             Some(q) if q.acao == z.acao => self.agir(z.acao, est, serv),
             _ => false,
+        }
+    }
+
+    /// Botão direito: o menu do ícone da bandeja, ou os ajustes.
+    pub fn direito(&mut self, x: i32, y: i32, est: &Estado, serv: &Servicos) {
+        match self.zona_em(self.em_pontos(x, y)) {
+            Some(Zona { acao: A::Icone(i), .. }) => {
+                if let Some(x) = est.bandeja.get(i) {
+                    x.clicar(true);
+                }
+            }
+            _ => self.abrir(Painel::Ajustes, est, serv),
         }
     }
 
@@ -561,6 +587,12 @@ impl Ilha {
                     sistema::desligar(a == A::Reiniciar);
                 }
             }
+            A::Icone(i) => {
+                if let Some(x) = est.bandeja.get(i) {
+                    x.clicar(false);
+                }
+                self.fechar();
+            }
             A::Saida(i) => {
                 if let Some(s) = self.saidas.get(i) {
                     serv.audio.usar(&s.id);
@@ -578,6 +610,7 @@ impl Ilha {
                     Ajuste::Dock => est.cfg.dock ^= true,
                     Ajuste::SemBarra => est.cfg.sem_barra ^= true,
                     Ajuste::Vidro => est.cfg.dock_vidro ^= true,
+                    Ajuste::Bandeja => est.cfg.bandeja ^= true,
                     Ajuste::Lixeira => est.cfg.lixeira ^= true,
                     Ajuste::DockModo(m) => est.cfg.dock_modo = m,
                     Ajuste::DockTam | Ajuste::DockZoom => {}
@@ -717,6 +750,7 @@ impl Ilha {
                     Painel::Musica => self.musica(&mut ui, est),
                     Painel::Controle => self.controle(&mut ui, est),
                     Painel::Som => self.som(&mut ui, est),
+                    Painel::Bandeja => self.bandeja(&mut ui, est),
                     Painel::Ajustes => self.ajustes(&mut ui, est),
                 }
             }
@@ -780,6 +814,10 @@ impl Ilha {
                         ui.texto(&porcento(b.carga), x + 27.0, cy, 12.0, MEDIO, branco(0.85), f32::MAX);
                     }
                 }
+                Item::Bandeja => {
+                    ui.zona(r, A::Abrir(Painel::Bandeja));
+                    ui.icone(Ico::SetaBaixo, cx, cy, 13.0, branco(0.80));
+                }
                 Item::Musica => {
                     ui.zona(r, A::Abrir(Painel::Musica));
                     self.capa(ui, est, Ret::novo(x + 4.0, cy - 11.0, 22.0, 22.0), 6.0);
@@ -795,6 +833,27 @@ impl Ilha {
             x += w;
         }
         ui.alfa = a;
+    }
+
+    fn bandeja(&self, ui: &mut Ui<A>, est: &Estado) {
+        let w = self.pw.alvo;
+        let mut nome = "Ícones da bandeja".to_string();
+        let mut n = 0;
+        for (k, i) in est.bandeja.iter().enumerate().filter(|(_, i)| !i.oculto) {
+            let r = Ret::novo(14.0 + 46.0 * (n % COLUNAS) as f32, 48.0 + 46.0 * (n / COLUNAS) as f32, 46.0, 46.0);
+            n += 1;
+            if ui.zona(r, A::Icone(k)) {
+                ui.caixa(r.folga(-2.0), 12.0, branco(0.16));
+                if let Some(l) = i.dica.lines().find(|l| !l.trim().is_empty()) {
+                    nome = l.trim().to_string();
+                }
+            }
+            match &i.icone {
+                Some(p) => ui.imagem(p, Ret::novo(r.cx() - 11.0, r.cy() - 11.0, 22.0, 22.0), 0.0),
+                None => ui.icone(Ico::Janela, r.cx(), r.cy(), 20.0, branco(0.7)),
+            }
+        }
+        ui.texto_meio(&nome, w / 2.0, 28.0, 13.0, MEDIO, branco(0.85), w - 40.0);
     }
 
     fn icone_rede(&self, ui: &mut Ui<A>, est: &Estado, cx: f32, cy: f32, tam: f32) {
@@ -1060,6 +1119,7 @@ impl Ilha {
                 (1, Ajuste::Data, "Mostrar a data", ""),
                 (2, Ajuste::Segundos, "Mostrar os segundos", ""),
                 (3, Ajuste::Barrinhas, "Barrinhas da música", "Seguem o som que está saindo agora"),
+                (9, Ajuste::Bandeja, "Ícones da bandeja", ""),
                 (4, Ajuste::Inicio, "Abrir junto com o Windows", ""),
             ]
         };
