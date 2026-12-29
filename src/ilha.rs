@@ -8,7 +8,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY;
 use self::redes::Redes;
 use crate::anim::*;
 use crate::audio::Saida;
-use crate::config::{Esconder, Titulo};
+use crate::config::{CorCursor, Esconder, Titulo};
 use crate::grafico::*;
 use crate::icones::Ico;
 use crate::janela::{self, Camada, Monitor};
@@ -44,6 +44,7 @@ pub enum Aba {
     Ilha,
     Dock,
     Janelas,
+    Mouse,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -70,6 +71,13 @@ pub enum Ajuste {
     BotoesOrdem(bool),
     BotoesCinza(bool),
     BotoesTam,
+    Cursor,
+    CursorCor(CorCursor),
+    CursorTam,
+    CursorBalanco,
+    CursorClique,
+    CursorBeirada,
+    CursorSacudir,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -155,7 +163,7 @@ pub struct Ilha {
     barras: [f32; 4],
     saidas: Vec<Saida>,
     pub redes: Redes,
-    chaves: [Suave; 13],
+    chaves: [Suave; 17],
     /// Aba aberta nos ajustes.
     pub aba: Aba,
     tempo_arrasto: Option<f32>,
@@ -226,7 +234,7 @@ impl Ilha {
             barras: [0.16; 4],
             saidas: vec![],
             redes: Redes::default(),
-            chaves: [Suave::nova(0.0, 18.0); 13],
+            chaves: [Suave::nova(0.0, 18.0); 17],
             aba: Aba::Ilha,
             tempo_arrasto: None,
             aberta_em: Instant::now(),
@@ -294,6 +302,7 @@ impl Ilha {
                     Aba::Ilha => 604.0,
                     Aba::Dock => 552.0,
                     Aba::Janelas => 408.0,
+                    Aba::Mouse => 500.0,
                 },
             ),
         }
@@ -397,9 +406,27 @@ impl Ilha {
         self.saidas = v;
     }
 
-    fn valores_chaves(&self, est: &Estado) -> [bool; 13] {
+    fn valores_chaves(&self, est: &Estado) -> [bool; 17] {
         let c = &est.cfg;
-        [c.recolher, c.data, c.segundos, c.barrinhas, est.inicio, c.dock, c.sem_barra, c.dock_vidro, c.lixeira, c.bandeja, c.teclas_som, c.inicio, c.botoes]
+        [
+            c.recolher,
+            c.data,
+            c.segundos,
+            c.barrinhas,
+            est.inicio,
+            c.dock,
+            c.sem_barra,
+            c.dock_vidro,
+            c.lixeira,
+            c.bandeja,
+            c.teclas_som,
+            c.inicio,
+            c.botoes,
+            c.cursor,
+            c.cursor_clique,
+            c.cursor_beirada,
+            c.cursor_sacudir,
+        ]
     }
 
     // ------------------------------------------------------------ o que muda sozinho
@@ -616,10 +643,12 @@ impl Ilha {
             A::Ajuste(Ajuste::Tamanho) => est.cfg.tamanho = ((0.8 + v * 0.8) * 20.0).round() / 20.0,
             A::Ajuste(Ajuste::DockTam) => est.cfg.dock_tam = (34.0 + v * 42.0).round(),
             A::Ajuste(Ajuste::BotoesTam) => est.cfg.botoes_tam = (9.0 + v * 11.0).round(),
+            A::Ajuste(Ajuste::CursorTam) => est.cfg.cursor_tam = ((0.8 + v * 1.6) * 20.0).round() / 20.0,
+            A::Ajuste(Ajuste::CursorBalanco) => est.cfg.cursor_balanco = (v * 1.6 * 20.0).round() / 20.0,
             A::Ajuste(Ajuste::DockZoom) => est.cfg.dock_zoom = ((1.0 + v) * 20.0).round() / 20.0,
             _ => {}
         }
-        est.dock_mudou |= matches!(z.acao, A::Ajuste(Ajuste::DockTam | Ajuste::DockZoom | Ajuste::BotoesTam));
+        est.dock_mudou |= matches!(z.acao, A::Ajuste(Ajuste::DockTam | Ajuste::DockZoom | Ajuste::BotoesTam | Ajuste::CursorTam | Ajuste::CursorBalanco));
     }
 
     /// Ações sem volta pedem um segundo clique.
@@ -740,7 +769,12 @@ impl Ilha {
                     Ajuste::Botoes => est.cfg.botoes ^= true,
                     Ajuste::BotoesOrdem(mac) => est.cfg.botoes_mac = mac,
                     Ajuste::BotoesCinza(c) => est.cfg.botoes_cinza = c,
-                    Ajuste::BotoesTam => {}
+                    Ajuste::Cursor => est.cfg.cursor ^= true,
+                    Ajuste::CursorCor(c) => est.cfg.cursor_cor = c,
+                    Ajuste::CursorClique => est.cfg.cursor_clique ^= true,
+                    Ajuste::CursorBeirada => est.cfg.cursor_beirada ^= true,
+                    Ajuste::CursorSacudir => est.cfg.cursor_sacudir ^= true,
+                    Ajuste::BotoesTam | Ajuste::CursorTam | Ajuste::CursorBalanco => {}
                     Ajuste::Dock => est.cfg.dock ^= true,
                     Ajuste::SemBarra => est.cfg.sem_barra ^= true,
                     Ajuste::Vidro => est.cfg.dock_vidro ^= true,
@@ -1278,8 +1312,14 @@ impl Ilha {
         let (w, c) = (self.pw.alvo, &est.cfg);
         ui.texto("Ajustes", 22.0, 32.0, 18.0, FORTE, branco(1.0), 200.0);
         ui.texto_dir(concat!("Cais ", env!("CARGO_PKG_VERSION")), w - 22.0, 33.0, 12.0, NORMAL, branco(0.38), 160.0);
-        self.escolha(ui, 54.0, &[(Aba::Ilha, "Ilha"), (Aba::Dock, "Dock"), (Aba::Janelas, "Janelas")].map(|(a, n)| (Ajuste::Aba(a), n, self.aba == a)));
+        self.escolha(ui, 54.0, &[(Aba::Ilha, "Ilha"), (Aba::Dock, "Dock"), (Aba::Janelas, "Janelas"), (Aba::Mouse, "Mouse")].map(|(a, n)| (Ajuste::Aba(a), n, self.aba == a)));
         let linhas: &[(usize, Ajuste, &str, &str)] = match self.aba {
+            Aba::Mouse => &[
+                (13, Ajuste::Cursor, "Cursor do Cais", "Balança com o movimento, sem atrasar"),
+                (14, Ajuste::CursorClique, "Encolher no clique", ""),
+                (15, Ajuste::CursorBeirada, "Amassar na beirada da tela", ""),
+                (16, Ajuste::CursorSacudir, "Crescer ao sacudir", "Para achar o cursor na tela"),
+            ],
             Aba::Janelas => &[(12, Ajuste::Botoes, "Bolinhas nas janelas", "No lugar de minimizar, maximizar e fechar")],
             Aba::Dock => &[
                 (5, Ajuste::Dock, "Mostrar a dock", ""),
@@ -1323,6 +1363,13 @@ impl Ilha {
             let o = [(Ajuste::BotoesCinza(false), "Sempre coloridas", !c.botoes_cinza), (Ajuste::BotoesCinza(true), "Só com o mouse", c.botoes_cinza)];
             self.escolha(ui, y + 96.0, &o);
             self.deslizante(ui, y + 154.0, "Tamanho", (c.botoes_tam - 9.0) / 11.0, &format!("{:.0}", c.botoes_tam), Ajuste::BotoesTam);
+        } else if self.aba == Aba::Mouse {
+            ui.texto("Cor", 22.0, y, 13.5, MEDIO, branco(0.96), 200.0);
+            let m = |k: CorCursor| (Ajuste::CursorCor(k), c.cursor_cor == k);
+            let (a, b, d) = (m(CorCursor::Preto), m(CorCursor::Branco), m(CorCursor::Destaque));
+            self.escolha(ui, y + 18.0, &[(a.0, "Preto", a.1), (b.0, "Branco", b.1), (d.0, "Destaque", d.1)]);
+            self.deslizante(ui, y + 76.0, "Tamanho", (c.cursor_tam - 0.8) / 1.6, &porcento(c.cursor_tam), Ajuste::CursorTam);
+            self.deslizante(ui, y + 110.0, "Balanço", c.cursor_balanco / 1.6, &porcento(c.cursor_balanco), Ajuste::CursorBalanco);
         } else if self.aba == Aba::Dock {
             ui.texto("Esconder a dock", 22.0, y, 13.5, MEDIO, branco(0.96), 200.0);
             let m = |e: Esconder| (Ajuste::DockModo(e), c.dock_modo == e);

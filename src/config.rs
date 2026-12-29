@@ -2,6 +2,28 @@
 use crate::apps::Fixado;
 use std::path::PathBuf;
 
+/// Cor do ponteiro do mouse.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum CorCursor {
+    Preto,
+    Branco,
+    /// A cor de destaque do Windows.
+    Destaque,
+}
+
+impl CorCursor {
+    fn nome(self) -> &'static str {
+        match self {
+            CorCursor::Preto => "preto",
+            CorCursor::Branco => "branco",
+            CorCursor::Destaque => "destaque",
+        }
+    }
+    fn ler(s: &str) -> CorCursor {
+        [CorCursor::Branco, CorCursor::Destaque].into_iter().find(|c| c.nome() == s).unwrap_or(CorCursor::Preto)
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Titulo {
     AoTrocar,
@@ -47,6 +69,16 @@ pub struct Config {
     /// Cinza até o mouse chegar perto.
     pub botoes_cinza: bool,
     pub botoes_tam: f32,
+    /// Ponteiro do mouse próprio, com movimento.
+    pub cursor: bool,
+    pub cursor_cor: CorCursor,
+    /// 1 é o tamanho do ponteiro do Windows.
+    pub cursor_tam: f32,
+    /// 0 não balança; 1 é o normal.
+    pub cursor_balanco: f32,
+    pub cursor_clique: bool,
+    pub cursor_beirada: bool,
+    pub cursor_sacudir: bool,
     pub fixados: Vec<Fixado>,
     /// Os apps presos na barra do Windows já foram trazidos uma vez.
     pub importou: bool,
@@ -75,6 +107,13 @@ impl Default for Config {
             botoes_mac: false,
             botoes_cinza: false,
             botoes_tam: 13.0,
+            cursor: true,
+            cursor_cor: CorCursor::Preto,
+            cursor_tam: 1.0,
+            cursor_balanco: 1.0,
+            cursor_clique: true,
+            cursor_beirada: true,
+            cursor_sacudir: true,
             fixados: vec![],
             importou: false,
         }
@@ -126,6 +165,13 @@ impl Config {
                 "botoes_ordem" => c.botoes_mac = v == "mac",
                 "botoes_cinza" => c.botoes_cinza = sim,
                 "botoes_tamanho" => c.botoes_tam = v.parse::<f32>().unwrap_or(13.0).clamp(9.0, 20.0),
+                "cursor" => c.cursor = sim,
+                "cursor_cor" => c.cursor_cor = CorCursor::ler(v),
+                "cursor_tamanho" => c.cursor_tam = v.parse::<f32>().unwrap_or(1.0).clamp(0.8, 2.4),
+                "cursor_balanco" => c.cursor_balanco = v.parse::<f32>().unwrap_or(1.0).clamp(0.0, 1.6),
+                "cursor_clique" => c.cursor_clique = sim,
+                "cursor_beirada" => c.cursor_beirada = sim,
+                "cursor_sacudir" => c.cursor_sacudir = sim,
                 "importou" => c.importou = sim,
                 "fixado" => c.fixados.extend(Fixado::ler(v)),
                 _ => {}
@@ -175,6 +221,16 @@ impl Config {
             if self.botoes_mac { "mac" } else { "windows" },
             b(self.botoes_cinza),
             self.botoes_tam,
+        );
+        s += &format!(
+            "cursor = {}\ncursor_cor = {}\ncursor_tamanho = {:.2}\ncursor_balanco = {:.2}\ncursor_clique = {}\ncursor_beirada = {}\ncursor_sacudir = {}\n",
+            b(self.cursor),
+            self.cursor_cor.nome(),
+            self.cursor_tam,
+            self.cursor_balanco,
+            b(self.cursor_clique),
+            b(self.cursor_beirada),
+            b(self.cursor_sacudir),
         );
         for f in &self.fixados {
             s += &format!("fixado = {}\n", f.texto());

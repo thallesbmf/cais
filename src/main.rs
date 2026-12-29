@@ -13,6 +13,7 @@ mod campo;
 mod casca;
 mod config;
 mod cristal;
+mod cursor;
 mod dock;
 mod grafico;
 mod icones;
@@ -51,7 +52,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::audio::Audio;
 use crate::casca::Pedido;
-use crate::config::{Config, Esconder};
+use crate::config::{Config, CorCursor, Esconder};
 use crate::dock::{Dock, Gesto, Tipo};
 use crate::icones::Ico;
 use crate::ilha::{Ilha, Painel};
@@ -156,12 +157,10 @@ unsafe extern "system" fn janelas_mudaram(_: HWINEVENTHOOK, e: u32, h: HWND, o: 
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    if let [_, modo, pid, estado] = &args[..] {
-        if modo == "--vigia" {
-            return barra_windows::vigiar(pid.parse().unwrap_or(0), estado.parse().unwrap_or(0));
-        }
-    }
     if let [_, modo, pid] = &args[..] {
+        if modo == "--vigia" {
+            return barra_windows::vigiar(pid.parse().unwrap_or(0));
+        }
         if modo == "--troca" {
             // a versão anterior está saindo; esta entra quando ela terminar
             unsafe {
@@ -254,6 +253,9 @@ struct Cais {
     /// Fio que cuida da tecla Windows, quando ligado.
     tecla_inicio: Option<u32>,
     botoes: botoes::Botoes,
+    cursor: Option<cursor::Cursor>,
+    /// Já há um vigia esperando este processo.
+    vigia: bool,
     janelas: apps::Janelas,
     /// Como a barra do Windows estava antes de ser escondida.
     barra: Option<u32>,
@@ -321,6 +323,8 @@ impl Cais {
             inicio: inicio::Inicio::novo(Camada::nova(w!("CaisInicio"), w!("Cais - iniciar"))?, avisa.clone()),
             tecla_inicio: None,
             botoes: Default::default(),
+            cursor: None,
+            vigia: false,
             janelas: Default::default(),
             barra: None,
             reservado: 0,
@@ -454,6 +458,42 @@ impl Cais {
         self.menu.abrir(v, x, y + (6.0 * self.mon.escala) as i32, &self.tipos);
         self.menu.cam.mostrar(true);
         self.menu.cam.para_cima();
+    }
+
+    fn chamar_vigia(&mut self) {
+        if !std::mem::replace(&mut self.vigia, true) {
+            barra_windows::chamar_vigia();
+        }
+    }
+
+    /// Liga, desliga ou ajusta o ponteiro do mouse.
+    fn rever_cursor(&mut self) {
+        let c = &self.est.cfg;
+        if !c.cursor {
+            self.cursor = None;
+            return;
+        }
+        let (miolo, borda) = match c.cursor_cor {
+            CorCursor::Preto => (0x000000, 0xFFFFFF),
+            CorCursor::Branco => (0xFFFFFF, 0x1A1A1A),
+            CorCursor::Destaque => (self.est.acento, 0xFFFFFF),
+        };
+        let a = cursor::Ajustes {
+            miolo,
+            borda,
+            escala: cursor::tamanho_do_windows(self.mon.escala) * c.cursor_tam,
+            balanco: c.cursor_balanco,
+            clique: c.cursor_clique,
+            beirada: c.cursor_beirada,
+            sacudir: c.cursor_sacudir,
+        };
+        match &self.cursor {
+            Some(x) => x.ajustar(a),
+            None => {
+                self.chamar_vigia();
+                self.cursor = Some(cursor::Cursor::novo(a));
+            }
+        }
     }
 
     /// Pega as teclas de volume, para o aviso ser o da ilha e não o do Windows.
@@ -629,6 +669,7 @@ impl Cais {
         if let Some(f) = self.tecla_inicio.take() {
             teclado::parar(f);
         }
+        self.cursor = None;
         if self.reservado != 0 {
             barra_windows::liberar(self.central);
         }
@@ -643,12 +684,12 @@ impl Cais {
         self.rever_vidro();
         self.rever_teclas();
         self.botoes.redesenhar();
-        let cfg = &self.est.cfg;
-        let sem_barra = cfg.dock && cfg.sem_barra;
+        self.rever_cursor();
+        let sem_barra = self.est.cfg.dock && self.est.cfg.sem_barra;
         match (sem_barra, self.barra) {
             (true, None) => {
                 let e = barra_windows::estado();
-                barra_windows::chamar_vigia(e);
+                self.chamar_vigia();
                 barra_windows::esconder();
                 self.barra = Some(e);
                 log!("barra do Windows escondida (estado {e})");
@@ -660,6 +701,7 @@ impl Cais {
             }
             _ => {}
         }
+        let cfg = &self.est.cfg;
         let alt = match cfg.dock && cfg.dock_modo == Esconder::Nunca {
             true => ((cfg.dock_tam + 26.0) * self.mon.escala) as i32,
             false => 0,
@@ -710,6 +752,9 @@ impl Cais {
             }
             self.ilha.cam.mostrar(!some);
             self.ilha.sujo = true;
+        }
+        if let Some(c) = &self.cursor {
+            c.pausar(cheia);
         }
         if self.dock.cheia != cheia {
             (self.dock.cheia, self.dock.sujo) = (cheia, true);
@@ -909,6 +954,11 @@ impl Cais {
                 est.atualizar_relogio();
                 let _ = serv.casca.send(Pedido::Vidro(self.mon.tudo));
                 self.botoes.cores();
+                self.rever_cursor();
+                if let Some(c) = &self.cursor {
+                    // trocar de tema recarrega os ponteiros do Windows por cima dos nossos
+                    c.revestir();
+                }
                 self.rever_vidro();
                 self.rever_monitor();
             }
