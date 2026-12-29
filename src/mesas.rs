@@ -194,6 +194,11 @@ impl Gerente {
 
     /// Faz o que uma linha pede. As áreas vêm pela identidade, e a janela, pelo número dela.
     fn atender(&self, linha: &str) -> Result<()> {
+        // um Windows em que a ordem dos métodos mudou
+        #[cfg(feature = "demo")]
+        if std::env::var_os("CAIS_AJUDANTE_CAI").is_some() {
+            unsafe { std::ptr::null_mut::<u8>().write_volatile(1) };
+        }
         let id = |s: &str| u128::from_str_radix(s, 16).map(GUID::from_u128).map_err(|_| Error::from(E_INVALIDARG));
         let janela = |s: &str| s.parse::<isize>().map(|h| HWND(h as *mut _)).map_err(|_| Error::from(E_INVALIDARG));
         match linha.split_whitespace().collect::<Vec<_>>()[..] {
@@ -420,12 +425,14 @@ impl Mudanca {
             return self.acabou.get_or_insert_with(Instant::now).elapsed() >= espera;
         };
         self.acabou = None;
+        // o ajudante pode ainda estar abrindo
+        let limite = Duration::from_millis(if matches!(p, Passo::Ir(_) | Passo::Voltar | Passo::ApertarCriar | Passo::ApertarFechar(_)) { 1500 } else { 3000 });
         let erro = match self.pedido {
             None => {
                 self.pedido = Some((Instant::now(), ids.len()));
                 self.pedir(p, &ids, atual, ajudante).err()
             }
-            Some((t, _)) if t.elapsed() > Duration::from_millis(1500) => Some(ERROR_TIMEOUT.into()),
+            Some((t, _)) if t.elapsed() > limite => Some(ERROR_TIMEOUT.into()),
             Some(_) => ajudante.as_ref().and_then(Ajudante::erro).map(Error::from),
         };
         if let Some(e) = erro {
@@ -433,7 +440,11 @@ impl Mudanca {
             (self.pedido, *ajudante) = (None, None);
             match p {
                 // ainda dá para tentar de outro jeito
-                Passo::Criar | Passo::Fechar(_) | Passo::Levar(_, None) if e.code() != NAO_VAI => SO_ATALHOS.store(true, Ordering::Relaxed),
+                Passo::Criar | Passo::Fechar(_) | Passo::Levar(_, None) if e.code() != NAO_VAI => {
+                    // se ele só demorou, da próxima vez vale chamar de novo
+                    SO_ATALHOS.fetch_or(e.code() != ERROR_TIMEOUT.to_hresult(), Ordering::Relaxed);
+                    self.destrinchar();
+                }
                 Passo::Ir(_) | Passo::ApertarCriar | Passo::ApertarFechar(_) => self.passos = [Passo::Voltar].into(),
                 _ => _ = self.passos.pop_front(),
             }
