@@ -115,6 +115,8 @@ pub enum Ajuste {
     Visao,
     ClaudeLuz,
     ClaudeIlha,
+    /// Instala no app do Claude o complemento com que ele avisa sozinho.
+    ClaudeConectar,
     Notas,
     NotasTexto,
     NotasTempo,
@@ -142,7 +144,7 @@ impl Ajuste {
     /// Uma opção entre outras, ou um botão. O resto liga e desliga.
     fn opcao(self) -> bool {
         use Ajuste::*;
-        matches!(self, Aba(_) | Titulo(_) | DockLado(_) | DockModo(_) | BotoesOrdem(_) | BotoesCinza(_) | CursorCor(_) | TrocaJeito(_) | BateriaMedio(_) | MareEspera(_) | MareVer)
+        matches!(self, Aba(_) | Titulo(_) | DockLado(_) | DockModo(_) | BotoesOrdem(_) | BotoesCinza(_) | CursorCor(_) | TrocaJeito(_) | BateriaMedio(_) | MareEspera(_) | MareVer | ClaudeConectar)
     }
 }
 
@@ -258,6 +260,8 @@ pub struct Ilha {
     mes: (i32, u32),
     confirma: Option<(A, Instant)>,
     titulo_ate: Option<Instant>,
+    /// O complemento do app do Claude foi aberto agora há pouco.
+    conectou: bool,
     /// O Claude começou ou terminou: até quando a ilha aparece mesmo com uma janela em cima.
     espia_ate: Option<Instant>,
     /// 1 = encostada no alto da tela.
@@ -345,6 +349,7 @@ impl Ilha {
             confirma: None,
             titulo_ate: None,
             espia_ate: None,
+            conectou: false,
             grude: Suave::nova(0.0, 14.0),
             topo: VAO,
             barras: [0.16; 4],
@@ -443,8 +448,8 @@ impl Ilha {
                     Aba::Sons if est.cfg.sons => 264.0 + LINHA_SOM * sons::QUANTOS as f32,
                     Aba::Sons => 210.0,
                     Aba::Bloqueio => 622.0,
-                    Aba::Ia if est.cfg.faro => 669.0,
-                    Aba::Ia => 545.0,
+                    Aba::Ia if est.cfg.faro => 723.0,
+                    Aba::Ia => 599.0,
                 },
             ),
         }
@@ -1043,6 +1048,14 @@ impl Ilha {
                     Ajuste::ClaudeLuz => {
                         est.cfg.claude_luz ^= true;
                         est.ver_claude |= est.cfg.claude_luz;
+                    }
+                    Ajuste::ClaudeConectar => {
+                        match crate::ponte::conectar() {
+                            Ok(()) => self.conectou = true,
+                            Err(e) => crate::log!("complemento do Claude: {e}"),
+                        }
+                        self.sujo = true;
+                        return false;
                     }
                     Ajuste::ClaudeIlha => {
                         est.cfg.claude_ilha ^= true;
@@ -1644,6 +1657,7 @@ impl Ilha {
             Aba::Ia if c.faro => &[
                 (40, Ajuste::ClaudeLuz, "Luz quando o Claude trabalha", "Corre pela beirada da tela enquanto ele mexe neste PC"),
                 (41, Ajuste::ClaudeIlha, "Claude na ilha", "O ícone do app, e o que ele está fazendo"),
+                (0, Ajuste::ClaudeConectar, "Ligar ao app do Claude", if self.conectou { "Agora clique em Instalar, na janela que o Claude abriu" } else { "Para ele avisar sozinho quando mexer neste PC" }),
                 (30, Ajuste::Ia, "Assistente", "Ctrl+Shift+Espaço abre de qualquer lugar"),
                 (31, Ajuste::Faro, "Faro na tela", "Clique nele para conversar; arraste para onde quiser"),
                 (32, Ajuste::FaroGracas, "Fazer graça de vez em quando", ""),
@@ -1652,6 +1666,7 @@ impl Ilha {
             Aba::Ia => &[
                 (40, Ajuste::ClaudeLuz, "Luz quando o Claude trabalha", "Corre pela beirada da tela enquanto ele mexe neste PC"),
                 (41, Ajuste::ClaudeIlha, "Claude na ilha", "O ícone do app, e o que ele está fazendo"),
+                (0, Ajuste::ClaudeConectar, "Ligar ao app do Claude", if self.conectou { "Agora clique em Instalar, na janela que o Claude abriu" } else { "Para ele avisar sozinho quando mexer neste PC" }),
                 (30, Ajuste::Ia, "Assistente", "Ctrl+Shift+Espaço abre de qualquer lugar"),
                 (31, Ajuste::Faro, "Faro na tela", "Um farolzinho que conversa e ajuda"),
             ],
@@ -1723,7 +1738,13 @@ impl Ilha {
             if !det.is_empty() {
                 ui.texto(det, 22.0, cy + 17.0, 11.5, NORMAL, branco(0.48), w - 90.0);
             }
-            ui.chave(w - 20.0, r.cy(), self.chaves[*n].v, est.acento);
+            if *a == Ajuste::ClaudeConectar {
+                let b = Ret::novo(w - 20.0 - 92.0, r.cy() - 15.0, 92.0, 30.0);
+                ui.caixa(b, 15.0, branco(0.16));
+                ui.texto_meio("Conectar", b.cx(), b.cy(), 12.5, MEDIO, branco(0.96), b.w);
+            } else {
+                ui.chave(w - 20.0, r.cy(), self.chaves[*n].v, est.acento);
+            }
             y += h;
         }
         y += 24.0;

@@ -41,6 +41,7 @@ mod mesas;
 mod midia;
 mod notas;
 mod numeros;
+mod ponte;
 mod registro;
 mod sistema;
 mod sons;
@@ -284,6 +285,12 @@ fn main() {
     if args.get(1).is_some_and(|m| m == "--arquivos") {
         return arquivos::abrir(args.get(2).map(|s| s.as_str()), args.get(3).map(|s| s.as_str()));
     }
+    if args.get(1).is_some_and(|m| m == "--claude") {
+        return ponte::servir();
+    }
+    if args.get(1).is_some_and(|m| m == "--areas") {
+        std::process::exit(mesas::ajudar());
+    }
     if args.get(1).is_some_and(|m| m == "--mare") {
         std::process::exit(bloqueio::rodar(&args[2..]));
     }
@@ -335,6 +342,10 @@ fn main() {
     registro::abrir("cais.log");
     std::panic::set_hook(Box::new(|p| log!("parou: {p}")));
     log!("cais {} abriu", env!("CARGO_PKG_VERSION"));
+    registro::detalhar(|| {
+        let v = notas::do_registro(windows::Win32::System::Registry::HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", "CurrentBuildNumber");
+        format!("cais {} no Windows {}", env!("CARGO_PKG_VERSION"), v.unwrap_or_default())
+    });
     match Cais::novo() {
         Ok(mut c) => c.rodar(),
         Err(e) => log!("não abriu: {e}"),
@@ -485,6 +496,9 @@ struct Cais {
     sem_visao: bool,
     expediente: expediente::Expediente,
     luz: luz::Luz,
+    /// O que está mudando nas áreas de trabalho, com a visão geral na frente.
+    mudanca: Option<mesas::Mudanca>,
+    ajudante: Option<mesas::Ajudante>,
     /// O que abrir para chegar ao app do Claude, quando ele não está na dock.
     app_do_claude: Option<String>,
 }
@@ -598,6 +612,8 @@ impl Cais {
             sem_visao: false,
             expediente: expediente::Expediente::novo(),
             luz: luz::Luz::default(),
+            mudanca: None,
+            ajudante: None,
             app_do_claude: None,
             ouvido: Ouvido { visao: false, painel: false, inicio: false, conversa: false, marcada: (None, None), janela: HWND::default(), maximizada: false, minimizada: false, desde: Instant::now() },
         })
@@ -742,6 +758,11 @@ impl Cais {
         self.ilha.fechar();
         self.menu.fechar();
         self.troca.fechar();
+        self.montar_visao(false);
+    }
+
+    /// Com `ja`, as janelas aparecem espalhadas de uma vez, no lugar da visão que estava aberta.
+    fn montar_visao(&mut self, ja: bool) {
         let desde = Instant::now();
         // na ordem da tela, da de cima para a de baixo
         let v = self.janelas.abertas();
@@ -757,7 +778,7 @@ impl Cais {
             Lado::Esquerda => visao::Beiradas { esquerda: l, ..Default::default() },
             Lado::Direita => visao::Beiradas { direita: l, ..Default::default() },
         };
-        match self.visao.abrir(v, mesas, &outras, self.dock.vidro.clone(), &self.mon, self.est.acento, !c.botoes_mac, b, &self.tipos) {
+        match self.visao.abrir(v, mesas, &outras, self.dock.vidro.clone(), &self.mon, self.est.acento, !c.botoes_mac, b, ja, &self.tipos) {
             Ok(()) => {
                 registro::detalhar(|| format!("visão geral: {n} janelas em {} ms", desde.elapsed().as_millis()));
                 // a ilha e a dock aparecem por cima, como no Mac
@@ -767,6 +788,7 @@ impl Cais {
             }
             Err(e) => {
                 log!("sem a visão geral: {e}");
+                self.visao.largar();
                 self.sem_visao = true;
                 teclado::VISAO.store(false, Ordering::Relaxed);
                 janela::teclas(&[VK_LWIN, VK_TAB]);
@@ -864,11 +886,14 @@ impl Cais {
                 self.visao.largar();
                 mesas::andar(n);
             }
-            Pedido::CriarMesa | Pedido::FecharMesa => {
-                sons::tocar(Quando::Botao);
-                mesas::largar_a_vez();
-                self.visao.largar();
-                if p == Pedido::CriarMesa { mesas::criar() } else { mesas::fechar() }
+            Pedido::CriarMesa | Pedido::FecharMesa(_) | Pedido::Levar(..) => {
+                sons::tocar(if let Pedido::Levar(..) = p { Quando::Escolher } else { Quando::Botao });
+                let m = self.mudanca.get_or_insert_with(mesas::Mudanca::nova);
+                match p {
+                    Pedido::FecharMesa(g) => m.fechar(g),
+                    Pedido::Levar(h, g) => m.levar(h, g),
+                    _ => m.criar(),
+                }
             }
         }
         self.conferir = true;
@@ -990,6 +1015,7 @@ impl Cais {
         self.menu.fechar();
         self.troca.fechar();
         self.visao.largar();
+        self.luz.largar();
         self.est.cfg.salvar();
         let mut filho = match bloqueio::chamar(if tranca { "tela" } else { "ver" }, self.central) {
             Ok(f) => f,
@@ -1220,7 +1246,7 @@ impl Cais {
 
         let (mut batendo, mut ouvindo) = (false, false);
         let (mut m_ilha, mut m_dock, mut m_menu, mut m_inicio, mut m_botoes, mut m_troca, mut m_widget) = (false, false, false, false, false, false, false);
-        let mut m_faro = false;
+        let (mut m_faro, mut m_visao, mut m_luz) = (false, false, false);
         let mut antes = Instant::now();
         loop {
             teclado::estou_vivo();
@@ -1264,6 +1290,14 @@ impl Cais {
                 self.conferir_telas();
             }
             self.fazer_barulho();
+            if let Some(m) = &mut self.mudanca {
+                if m.batida(&mut self.ajudante) && !self.visao.ocupada() {
+                    self.mudanca = None;
+                    if self.visao.aberta() {
+                        self.montar_visao(true);
+                    }
+                }
+            }
 
             let quer = self.ilha.quer_teclado();
             self.ilha.cam.focar(quer);
@@ -1278,7 +1312,7 @@ impl Cais {
                 ouvindo = quer;
                 janela::ouvir_cliques(self.central, quer);
             }
-            let quer = !self.dormindo() && (self.ilha.precisa_batida(&self.est) || self.inicio.aberto || self.botoes.ocupado() || self.dock.precisa_batida() || self.troca.aberta || self.visao.aberta() || self.canto.esperando() || self.faro.as_ref().is_some_and(|f| f.precisa_batida()));
+            let quer = !self.dormindo() && (self.ilha.precisa_batida(&self.est) || self.inicio.aberto || self.botoes.ocupado() || self.dock.precisa_batida() || self.troca.aberta || self.visao.aberta() || self.mudanca.is_some() || self.canto.esperando() || self.faro.as_ref().is_some_and(|f| f.precisa_batida()));
             if quer != batendo {
                 batendo = quer;
                 unsafe {
@@ -1290,7 +1324,7 @@ impl Cais {
             }
 
             if self.dormindo() {
-                (m_ilha, m_dock, m_menu, m_inicio, m_botoes, m_troca, m_widget, m_faro) = Default::default();
+                (m_ilha, m_dock, m_menu, m_inicio, m_botoes, m_troca, m_visao, m_luz, m_widget, m_faro) = Default::default();
                 unsafe {
                     let _ = WaitMessage();
                 }
@@ -1298,7 +1332,7 @@ impl Cais {
             }
 
             let agora = Instant::now();
-            let andando = m_ilha || m_dock || m_menu || m_inicio || m_botoes || m_troca || m_widget || m_faro;
+            let andando = m_ilha || m_dock || m_menu || m_inicio || m_botoes || m_troca || m_visao || m_luz || m_widget || m_faro;
             let dt = if andando { agora.duration_since(antes).as_secs_f32().min(0.05) } else { 0.016 };
             antes = agora;
             if std::mem::take(&mut self.ilha.ia.mudou) {
@@ -1343,13 +1377,19 @@ impl Cais {
 
             m_botoes = est.cfg.botoes && self.botoes.quadro(&est.cfg, tipos, dt);
             m_troca = (m_troca || self.troca.sujo) && self.troca.quadro(est.acento, est.escuro, tipos, mon, dt);
-            let m_luz = self.luz.quadro(dt);
+            m_luz = self.luz.quadro(dt);
             let gira = est.cfg.claude_ilha && est.claude.as_ref().is_some_and(|o| o.fim.is_none()) && !self.dock.cheia;
             self.luz.rodar(gira.then(|| self.ilha.meio_do_claude(mon)).flatten(), self.ilha.escala(), self.ilha.cam.h);
             let havia = self.visao.na_tela();
-            let m_visao = havia && self.visao.quadro(dt);
+            // com algo mudando nas áreas, cada quadro olha se já aconteceu
+            m_visao = havia && self.visao.quadro(dt) || self.mudanca.is_some();
             // as janelas voltaram: a dock e a ilha olham de novo se há algo em cima delas
-            self.conferir |= havia && !self.visao.na_tela();
+            if havia && !self.visao.na_tela() {
+                self.conferir = true;
+            }
+            if self.ajudante.is_some() && self.mudanca.is_none() && !self.visao.na_tela() {
+                self.ajudante = None;
+            }
             if m_widget || self.widgets.sujo() {
                 m_widget = self.widgets.quadro(est, tipos, &self.area, dt);
             }
@@ -1686,17 +1726,30 @@ impl Cais {
             Ev::Roda(h, d) if self.troca.e_minha(h) => self.troca.andar(if d < 0 { troca::Passo::Proxima } else { troca::Passo::Anterior }),
             Ev::Aviso(m @ janela::AVISO_TROCA..=janela::AVISO_TROCA_FECHA) => self.trocar(m),
 
+            Ev::Recado => {
+                self.expediente.recebeu(&janela::recado());
+                self.conferir_claude();
+            }
+
             Ev::Aviso(janela::AVISO_VISAO) => self.alternar_visao(),
-            Ev::Move(h, ..) if self.visao.e_minha(h) => self.visao.moveu(&self.tipos),
+            Ev::Move(h, ..) if self.visao.e_minha(h) => {
+                self.visao.moveu(&self.tipos);
+                // ele leva um instante para abrir: melhor já estar pronto na hora do pedido
+                if self.ajudante.is_none() && self.visao.nas_areas() && !mesas::so_atalhos() {
+                    self.ajudante = mesas::Ajudante::novo().ok();
+                }
+            }
             Ev::Baixo(h, ..) if self.visao.e_minha(h) => self.visao.baixo(),
             Ev::Cima(h, ..) if self.visao.e_minha(h) => {
-                let p = self.visao.cima();
+                let p = self.visao.cima(&self.tipos);
                 self.pediu_na_visao(p);
             }
             Ev::Meio(h, ..) if self.visao.e_minha(h) => {
                 let p = self.visao.meio();
                 self.pediu_na_visao(p);
             }
+            // no meio de uma mudança nas áreas, a vez passa de janela em janela
+            Ev::SemFoco(h) if self.visao.e_minha(h) && self.mudanca.is_some() => {}
             Ev::SemFoco(h) if self.visao.e_minha(h) => {
                 // outra janela tomou a vez: pela dock, pelo menu Iniciar ou por conta própria
                 let f = unsafe { GetForegroundWindow() };
@@ -1806,9 +1859,6 @@ impl Cais {
             Ev::Relogio(PULSO) => {
                 self.pulso();
                 self.conferir_claude();
-                if self.segundos % 2 == 0 && !self.dormindo() {
-                    self.expediente.medir();
-                }
                 return self.segundos % 3 == 0 && self.mare.is_none() && trocar_versao();
             }
             Ev::Canto(h, e) => {
@@ -1829,9 +1879,16 @@ impl Cais {
                 if self.troca.aberta {
                     self.batida_da_troca();
                 }
-                if let Some(h) = self.visao.batida() {
-                    self.visao.fechar(Some(h));
-                    apps::trazer(h);
+                if self.mudanca.is_none() {
+                    if let Some(h) = self.visao.batida() {
+                        self.visao.fechar(Some(h));
+                        apps::trazer(h);
+                    }
+                }
+                let itens = &self.dock.itens;
+                let chegou = |h: HWND| itens.iter().find(|i| i.janelas.contains(&h)).and_then(|i| Some((h, i.nome.clone(), i.icone.clone()?)));
+                for (h, nome, icone) in self.visao.sem_icone().filter_map(chegou).collect::<Vec<_>>() {
+                    self.visao.chegou_icone(h, nome, icone, &self.tipos);
                 }
             }
             Ev::Relogio(RESTAUROU) => {

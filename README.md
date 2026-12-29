@@ -16,7 +16,7 @@ Uma ilha no alto da tela e uma dock embaixo ou em um dos lados, para o Windows 1
 - **Arquivos**: uma janela própria, com favoritos, discos, busca e as mesmas bolinhas. Mostra o que ocupa espaço no disco, da maior pasta para a menor. Abre pela dock e por Windows+E.
 - **Ponteiro do mouse** próprio, que balança no movimento, encolhe no clique e cresce quando você sacode. Parado, ele brinca: dança, pesca, solta pipa, dorme... são 32 números.
 - **Alt+Tab** próprio, com a miniatura viva de cada janela, só os ícones, ou em 3D: as janelas saem voando do lugar e ficam em pé, viradas para a escolhida.
-- **Windows+Tab** próprio: todas as janelas se espalham na tela, vivas, sem uma cobrir a outra. Clique em uma, ou digite parte do nome. As áreas de trabalho ficam no alto, e as minimizadas, embaixo.
+- **Windows+Tab** próprio: todas as janelas se espalham na tela, vivas, sem uma cobrir a outra. Clique em uma, ou digite parte do nome. As áreas de trabalho ficam no alto, e as minimizadas, embaixo: arraste uma janela até uma área para levá-la para lá, ou até o "+" para criar uma área só para ela. As miniaturas também se arrastam, de uma área para a outra ou de volta para esta.
 - **Volume de cada programa**: no painel de som, ou girando a roda do mouse em cima do ícone na dock.
 - **Notificações** saindo da própria ilha, com foto, texto e botão para copiar códigos. Um sininho guarda as que chegaram, com o *Não incomodar* do Windows junto.
 - **Widgets** na área de trabalho: bateria (notebook, fones, mouse, controles e até o iPhone), relógio, calendário e música.
@@ -43,7 +43,9 @@ A tela de bloqueio do Cais é um enfeite por cima de um computador ainda ligado 
 
 ## Quando o Claude trabalha no seu PC
 
-Para o Cais saber, basta o Claude escrever uma linha no arquivo `claude.txt`, na mesma pasta do `Cais.exe`: esse texto aparece na ilha, e a luz acende. O arquivo vazio quer dizer que ele terminou. Um recado sem novidade vale por 3 minutos, para a luz não ficar acesa à toa.
+Nos ajustes do Cais, aba **IA**, clique em **Conectar**. O app do Claude abre uma janela para instalar um complemento: clique em **Instalar**. A partir daí o próprio Claude avisa o Cais quando começa a mexer no seu PC, o que está fazendo e quando termina. O complemento só entrega essa linha de texto: não lê nada do computador e não usa a internet.
+
+Quem não usa o app pode avisar por um arquivo: uma linha em `claude.txt`, na mesma pasta do `Cais.exe`, aparece na ilha e acende a luz, e o arquivo vazio apaga. Um recado sem novidade vale por 3 minutos, para a luz não ficar acesa à toa.
 
 Claude é uma marca da Anthropic, que não faz nem apoia o Cais. O ícone que aparece na ilha é o do app instalado no seu computador, o mesmo da barra de tarefas; ele não vai junto com o Cais.
 

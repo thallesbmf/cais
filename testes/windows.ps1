@@ -202,6 +202,8 @@ public static class N {
   [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out R r);
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint p);
   [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int a, out int v, int n);
+  // o Windows a esconde, por exemplo por estar em outra area de trabalho
+  public static bool Escondida(IntPtr h) { int c; DwmGetWindowAttribute(h, 14, out c, 4); return c != 0; }
   // as janelas do Windows que sao de aviso, central e companhia: onde estao, e se estao a vista
   public static string Janelas() {
     var v = new List<string>(); IntPtr h = IntPtr.Zero;
@@ -341,7 +343,7 @@ $f1 = DoFaro "Faro"; Arrasta $f1.x $f1.y -260 -70; do { $antes = (DoFaro "Faro")
 if ([math]::Abs($f2.l - $f1.l + 260) -gt 4 -or [math]::Abs($f2.b - $f1.b) -gt 3) { $falhas += "o Faro nao foi para onde foi levado, ou nao caiu no chao" }
 Clique $f2.x $f2.y "d"; Foto "zw-faro-menu"; Clique 60 200
 Remove-Item $cofre -ErrorAction SilentlyContinue
-[M]::GetWindowRect($ilha, [ref]$r) | Out-Null; Clique ($cx + 40) $cy "d"; Clique ($cx + 236) ($r.t + 70); Clique ($cx + 190) ($r.t + 285); Clique 60 200
+[M]::GetWindowRect($ilha, [ref]$r) | Out-Null; Clique ($cx + 40) $cy "d"; Clique ($cx + 236) ($r.t + 70); Clique ($cx + 190) ($r.t + 339); Clique 60 200
 "Faro desligado: $((DoFaro 'Faro').h -eq 0)"; if ((DoFaro "Faro").h -ne 0) { $falhas += "o Faro nao saiu da tela ao desligar" }
 
 # bolinhas no lugar dos botoes das janelas
@@ -529,7 +531,18 @@ if ((Visao) -or (TituloDaFrente) -ne $t5) { $falhas += "Esc nao devolveu as jane
 WinTab; Start-Sleep 1; foreach ($c in "conversa".ToUpper().ToCharArray()) { Tecla ([byte][char]$c) 30 }; Start-Sleep 1; Foto "gn-visao-busca"; Tecla 0x0D 40; Start-Sleep 2
 "procurou e escolheu: '$(TituloDaFrente)', na tela $(Visao)"; if ((TituloDaFrente) -notlike "*Conversa de teste*" -or (Visao)) { $falhas += "a busca do Windows+Tab nao trouxe a janela" }
 WinTab; Start-Sleep 1; WinTab; Start-Sleep 2; "abriu e fechou no atalho: na tela $(Visao)"; if (Visao) { $falhas += "o segundo Windows+Tab nao fechou" }
-Get-Content $dia -Encoding utf8 | Where-Object { $_ -match "vis.o geral" } | Select-Object -Last 8
+# as areas de trabalho: criar, levar uma janela arrastando e fechar, sem sair do Windows+Tab
+function Quantas { $v = (Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\VirtualDesktops").VirtualDesktopIDs; if ($v) { $v.Length / 16 } else { 1 } }
+WinTab; Start-Sleep 1; Clique ($tela.Width - 93) 67; Start-Sleep 2; "nova area: $(Quantas), na tela $(Visao)"
+if ((Quantas) -ne 2 -or -not (Visao)) { $falhas += "o botao Nova area nao criou uma area, ou fechou o Windows+Tab" }
+foreach ($c in "conversa".ToUpper().ToCharArray()) { Tecla ([byte][char]$c) 30 }; Start-Sleep 1; [M]::SetCursorPos(960, 590) | Out-Null; Start-Sleep -Milliseconds 300; [M]::mouse_event(2, 0, 0, 0, 0)
+1..25 | ForEach-Object { [M]::SetCursorPos(960 + [int](85 * $_ / 25), 590 - [int](445 * $_ / 25)) | Out-Null; Start-Sleep -Milliseconds 15 }; Start-Sleep -Milliseconds 400; Foto "gq-visao-arrastando"
+[M]::mouse_event(4, 0, 0, 0, 0); Start-Sleep 2; "arrastou a conversa: fora daqui $([N]::Escondida($fm.Handle)), na tela $(Visao)"
+if (-not [N]::Escondida($fm.Handle) -or -not (Visao)) { $falhas += "arrastar nao levou a janela para a outra area" }
+Tecla 0x1B 40; Start-Sleep 1; Foto "gr-visao-areas"; Clique 1108 115; Start-Sleep 2; "fechou a area: $(Quantas), conversa fora daqui $([N]::Escondida($fm.Handle)), na tela $(Visao)"
+if ((Quantas) -ne 1 -or [N]::Escondida($fm.Handle) -or -not (Visao)) { $falhas += "o x nao fechou a outra area, ou a janela dela nao voltou" }
+Tecla 0x1B 40; Start-Sleep 2; if (Visao) { $falhas += "o Windows+Tab nao fechou depois de mexer nas areas" }
+Get-Content $dia -Encoding utf8 | Where-Object { $_ -match "vis.o geral|reas de trab" } | Select-Object -Last 16
 # a luz em volta da tela enquanto o Claude trabalha: ele deixa um recado ao lado do Cais
 function Luz { $h = [M]::FindWindow("CaisLuz", "Cais - luz"); $h -ne 0 -and [M]::IsWindowVisible($h) }
 $recado = "$(Split-Path (Resolve-Path $Exe))\claude.txt"; [IO.File]::WriteAllText($recado, "Instalando o Cais"); Start-Sleep 5; "luz do Claude: $(Luz)"; Foto "go-luz"

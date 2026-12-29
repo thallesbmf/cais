@@ -414,7 +414,7 @@ pub fn agora() -> i64 {
 
 // ------------------------------------------------------------------ nome, ícone e foto
 
-fn do_registro(raiz: HKEY, chave: &str, nome: &str) -> Option<String> {
+pub fn do_registro(raiz: HKEY, chave: &str, nome: &str) -> Option<String> {
     let mut b = [0u16; 1024];
     let mut n = size_of_val(&b) as u32;
     unsafe {

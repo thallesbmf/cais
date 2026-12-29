@@ -1,8 +1,10 @@
 //! A visão geral, no Windows+Tab: as janelas saem de onde estão e se espalham pela tela, cada uma
 //! viva e inteira, sem que uma cubra a outra, como no Mission Control do Mac. As minimizadas ficam em
-//! uma fileira embaixo, e as outras áreas de trabalho, no alto. Digitar deixa só as que combinam.
+//! uma fileira embaixo, e as outras áreas de trabalho, no alto. Digitar deixa só as que combinam, e
+//! arrastar uma janela até uma área a leva para lá.
 //!
 //! Quem desenha é o Windows, na placa de vídeo (veja `composicao`). Daqui sai só onde cada coisa fica.
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tiny_skia::Pixmap;
@@ -15,11 +17,12 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use crate::anim::{degrau, mistura, Mola, Suave};
 use crate::apps;
 use crate::busca::simples;
-use crate::composicao::{cartaz, papel, tela, Motor, Peca, Tablado, PASSO};
+use crate::composicao::{cartaz, papel, pintar_cartaz, tela, Motor, Peca, Tablado, PASSO};
 use crate::grafico::*;
 use crate::icones::Ico;
+use crate::imagens::Icone;
 use crate::janela::{self, Camada, Monitor};
-use crate::janelas_abertas::moldura;
+use crate::janelas_abertas::{escondida_pelo_sistema, moldura};
 use crate::mesas::Mesa;
 use crate::registro;
 use crate::texto::*;
@@ -66,8 +69,10 @@ pub enum Pedido {
     /// Quantas áreas de trabalho para a direita; negativo, para a esquerda.
     Andar(i32),
     CriarMesa,
-    /// Fecha a área que está na tela; as janelas dela passam para a vizinha.
-    FecharMesa,
+    /// Fecha esta área; as janelas dela passam para a vizinha.
+    FecharMesa(GUID),
+    /// Leva uma janela para esta área ou, sem nenhuma, para uma nova.
+    Levar(HWND, Option<GUID>),
 }
 
 /// O que está embaixo do mouse.
@@ -77,8 +82,8 @@ enum Alvo {
     Bola(usize),
     Mesa(usize),
     MaisMesa,
-    /// O "x" da área que está na tela: o Windows só deixa fechar essa.
-    FimDaMesa,
+    /// O "x" no canto de uma área.
+    FimDaMesa(usize),
 }
 
 // ------------------------------------------------------------------ onde cada janela fica
@@ -171,6 +176,8 @@ fn em_ret(r: RECT) -> Ret {
 
 struct Carta {
     h: HWND,
+    nome: String,
+    icone: Option<Arc<Icone>>,
     /// Título e nome do app, do jeito que a busca compara.
     achar: String,
     minimizada: bool,
@@ -184,11 +191,15 @@ struct Carta {
     sombra: Peca,
     rotulo: Peca,
     larg_rotulo: f32,
-    _cartaz: Option<Camada>,
+    /// A linha do nome dela na tela dos nomes.
+    linha: usize,
+    cartaz: Option<Camada>,
     /// O meio e a largura dela agora, em pixels da tela.
     lugar: [Mola; 3],
     marca: Suave,
     alfa: Suave,
+    /// 1: na mão, ou a caminho de outra área.
+    solta: Suave,
 }
 
 impl Carta {
@@ -207,9 +218,60 @@ impl Carta {
         }
     }
 
-    fn clicavel(&self) -> bool {
-        self.alfa.alvo > 0.5
+    /// Para onde ela vai, ou onde já está.
+    fn casa(&self) -> Ret {
+        let [cx, cy, w] = self.lugar.map(|m| m.alvo);
+        let h = w * self.tam.1 / self.tam.0;
+        Ret::novo(cx - w / 2.0, cy - h / 2.0, w, h)
     }
+
+    fn clicavel(&self) -> bool {
+        self.alfa.alvo > 0.5 && self.solta.alvo < 0.5
+    }
+}
+
+/// Uma janela em miniatura, dentro da área dela.
+struct Mini {
+    h: HWND,
+    area: usize,
+    peca: Peca,
+    /// A mesma janela em uma imagem maior, que aguenta crescer na mão, e quantas vezes maior.
+    grande: Option<(Peca, f32)>,
+    casa: Ret,
+    /// O meio e o tamanho dela agora, em pixels da tela e em vezes o lugar.
+    lugar: [Mola; 3],
+    solta: bool,
+}
+
+impl Mini {
+    fn agora(&self) -> Ret {
+        let [cx, cy, z] = self.lugar.map(|m| m.v);
+        Ret::novo(cx - self.casa.w * z / 2.0, cy - self.casa.h * z / 2.0, self.casa.w * z, self.casa.h * z)
+    }
+
+    fn vai(&mut self, r: Ret) {
+        self.lugar.iter_mut().zip([r.cx(), r.cy(), r.w / self.casa.w]).for_each(|(m, v)| m.ir(v));
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Pega {
+    Carta(usize),
+    /// Uma das miniaturas nas áreas.
+    Mini(usize),
+}
+
+/// A janela que o mouse está levando.
+struct Mao {
+    qual: Pega,
+    /// Em que parte dela o mouse pegou, de 0 a 1.
+    ponto: (f32, f32),
+    /// De onde ela saiu.
+    casa: Ret,
+    /// A área em que ela cairia, se fosse solta agora.
+    onde: Option<Alvo>,
+    /// O mouse saiu da faixa das áreas.
+    fora: bool,
 }
 
 /// As áreas de trabalho no alto, com as janelas de cada uma em miniatura.
@@ -218,16 +280,23 @@ struct Faixa {
     atual: usize,
     tela: Camada,
     peca: Peca,
+    /// O que fica por cima das janelas em miniatura: os contornos e os botões de fechar.
+    marcas: Camada,
+    marcas_peca: Peca,
     /// O canto da faixa na tela, em pixels, e cada área e o botão de mais, em pontos, a partir dele.
     canto: (f32, f32),
     cels: Vec<Ret>,
     mais: Ret,
-    minis: Vec<(Peca, f32, f32)>,
+    /// De baixo para cima.
+    minis: Vec<Mini>,
     sob: Option<Alvo>,
+    /// Há uma janela na mão, procurando uma área.
+    na_mao: bool,
 }
 
 struct Cena {
-    motor: Motor,
+    motor: Rc<Motor>,
+    raiz: IDCompositionVisual2,
     mon: Monitor,
     acento: u32,
     fundo: Peca,
@@ -255,11 +324,18 @@ struct Cena {
     mouse: (i32, i32),
     andou: bool,
     apertada: Option<Alvo>,
+    /// Onde o botão do mouse desceu.
+    desceu: (i32, i32),
+    mao: Option<Mao>,
+    /// A última que esteve na mão passa por cima das outras.
+    por_cima: Option<usize>,
     fechando: Option<Option<HWND>>,
     /// Quantos quadros o voo levou, em quanto tempo, e o mais demorado. Vai para o diário.
     conta: (u32, f32, f32),
+    /// Os nomes de todas, um embaixo do outro, e o tamanho dessa tela.
+    nomes: Option<(Camada, i32, i32)>,
     _telas: Vec<Camada>,
-    tablado: Tablado,
+    tablado: Rc<Tablado>,
 }
 
 fn mola(v: f32) -> Mola {
@@ -267,12 +343,19 @@ fn mola(v: f32) -> Mola {
 }
 
 impl Cena {
+    /// Com uma cena `velha`, a nova entra no lugar dela, na mesma janela.
     #[allow(clippy::too_many_arguments)]
-    fn nova(js: Vec<Janela>, (mesas, atual): (Vec<Mesa>, usize), outras: &[(usize, HWND)], vidro: Option<&Pixmap>, mon: &Monitor, acento: u32, direita: bool, b: Beiradas, tipos: &Tipos) -> Result<Cena> {
+    fn nova(velha: Option<&Cena>, js: Vec<Janela>, (mesas, atual): (Vec<Mesa>, usize), outras: &[(usize, HWND)], vidro: Option<&Pixmap>, mon: &Monitor, acento: u32, direita: bool, b: Beiradas, tipos: &Tipos) -> Result<Cena> {
         let (t, e) = (mon.tudo, mon.escala);
         let (w, h) = (t.right - t.left, t.bottom - t.top);
-        let motor = Motor::novo()?;
-        let tablado = Tablado::novo(&motor, CLASSE, w!("Cais - janelas"), t)?;
+        let (motor, tablado) = match velha {
+            Some(v) => (v.motor.clone(), v.tablado.clone()),
+            None => {
+                let m = Motor::novo()?;
+                let t = Tablado::novo(&m, CLASSE, w!("Cais - janelas"), t)?;
+                (Rc::new(m), Rc::new(t))
+            }
+        };
         let inteira = |c: &Camada, lw: i32, lh: i32, tam: (f32, f32)| Peca::de_tela(&motor, tablado.h, c, RECT { left: 0, top: 0, right: lw, bottom: lh }, tam);
 
         // um pouco mais escuro nas pontas, onde ficam a ilha e a dock
@@ -285,27 +368,28 @@ impl Cena {
         let mut bola = inteira(&bola_tela, lado as i32, lado as i32, (lado, lado))?;
         bola.plana(0.0, 0.0, 1.0, 0.0)?;
         let (lb, ab) = ((BUSCA.0 * e).ceil(), (BUSCA.1 * e).ceil());
-        let campo_tela = tela(CLASSE, lb as i32, ab as i32, |p| pintar_busca(p, e, "", acento, tipos))?;
+        let campo_tela = tela(CLASSE, lb as i32, ab as i32, |p| pintar_busca(p, e, "", DICA, acento, tipos))?;
         let campo = inteira(&campo_tela, lb as i32, ab as i32, (lb, ab))?;
         let faixa = Faixa::nova(&motor, &tablado, mesas, atual, outras, &js, vidro, mon, acento, tipos)?;
 
-        let corpos = unsafe {
-            let corpos = motor.comp.CreateVisual()?;
-            let r = &tablado.raiz;
+        let (raiz, corpos) = unsafe {
+            let (r, corpos) = (motor.comp.CreateVisual()?, motor.comp.CreateVisual()?);
             r.AddVisual(&fundo.visual, false, None)?;
             r.AddVisual(&faixa.peca.visual, true, &fundo.visual)?;
             let mut antes = &faixa.peca.visual;
-            for (m, ..) in &faixa.minis {
-                r.AddVisual(&m.visual, true, antes)?;
-                antes = &m.visual;
+            for m in &faixa.minis {
+                r.AddVisual(&m.peca.visual, true, antes)?;
+                antes = &m.peca.visual;
             }
-            r.AddVisual(&campo.visual, true, antes)?;
+            r.AddVisual(&faixa.marcas_peca.visual, true, antes)?;
+            r.AddVisual(&campo.visual, true, &faixa.marcas_peca.visual)?;
             r.AddVisual(&corpos, true, &campo.visual)?;
             r.AddVisual(&bola.visual, true, &corpos)?;
-            corpos
+            (r, corpos)
         };
         let mut cena = Cena {
             motor,
+            raiz,
             mon: *mon,
             acento,
             fundo,
@@ -327,8 +411,12 @@ impl Cena {
             mouse: janela::mouse(),
             andou: false,
             apertada: None,
+            desceu: (0, 0),
+            mao: None,
+            por_cima: None,
             fechando: None,
             conta: (0, 0.0, 0.0),
+            nomes: None,
             _telas: vec![parede, tinta],
             tablado,
         };
@@ -364,12 +452,8 @@ impl Cena {
                 y += s.1;
             }
         })?;
-        let textos = tela(CLASSE, nomes.iter().fold(1.0, |a: f32, b| a.max(*b)) as i32, (an * js.len() as i32).max(1), |p| {
-            let mut ui: Ui<()> = Ui::nova(p, e, 0.0, 0.0, None, tipos);
-            for (i, j) in js.iter().enumerate() {
-                pintar_nome(&mut ui, j, Ret::novo(0.0, (an * i as i32) as f32 / e, nomes[i] / e, NOME));
-            }
-        })?;
+        let (larg, alt) = (nomes.iter().fold(1.0, |a: f32, b| a.max(*b)) as i32, (an * js.len() as i32).max(1));
+        let textos = tela(CLASSE, larg, alt, |_| {})?;
 
         let dona = self.tablado.h;
         let mut y = 0;
@@ -399,6 +483,8 @@ impl Cena {
             let mut c = Carta {
                 h: j.h,
                 achar: simples(&format!("{} {}", apps::titulo(j.h), j.nome)),
+                nome: j.nome,
+                icone: j.icone,
                 minimizada: mini,
                 real,
                 raio: if unsafe { IsZoomed(j.h) }.as_bool() { 0.0 } else { 8.0 * e },
@@ -408,10 +494,12 @@ impl Cena {
                 sombra,
                 rotulo,
                 larg_rotulo: nomes[i],
-                _cartaz: cartaz,
+                linha: i,
+                cartaz,
                 lugar: [mola(0.0); 3],
                 marca: Suave::nova(0.0, 20.0),
                 alfa: Suave::nova(if mini { 0.0 } else { 1.0 }, 14.0),
+                solta: Suave::nova(0.0, 16.0),
             };
             // as vivas saem de onde estão; as minimizadas sobem um pouco no lugar delas
             c.vai(if mini { Ret { y: lugar.y + 26.0 * e, ..lugar } } else { real }, true);
@@ -419,9 +507,190 @@ impl Cena {
             c.alfa.ir(1.0);
             self.cartas.push(c);
         }
-        self._telas.extend([atlas, textos]);
+        self._telas.push(atlas);
+        self.nomes = Some((textos, larg, alt));
+        self.pintar_nomes(tipos);
         self.voo.ir(1.0);
         Ok(())
+    }
+
+    fn pintar_nomes(&mut self, tipos: &Tipos) {
+        let (e, cartas) = (self.mon.escala, &self.cartas);
+        let Some((c, larg, alt)) = &mut self.nomes else { return };
+        c.quadro(0, 0, *larg, *alt, |p| {
+            let mut ui: Ui<()> = Ui::nova(p, e, 0.0, 0.0, None, tipos);
+            for c in cartas {
+                let y = (NOME * e).ceil() * c.linha as f32 / e;
+                pintar_nome(&mut ui, c, Ret::novo(0.0, y, c.larg_rotulo / e, NOME));
+            }
+        });
+    }
+
+    /// Continua de onde outra cena parou: cada janela sai do ponto em que estava nela, e quem chegou
+    /// agora aparece já no lugar.
+    fn suceder(&mut self, a: &Cena) {
+        self.voo.saltar(1.0);
+        for c in &mut self.cartas {
+            let casa = c.casa();
+            let mini = a.faixa.minis.iter().find(|m| m.h == c.h && m.solta).map(Mini::agora);
+            let (de, alfa, solta, marca) = match (a.cartas.iter().find(|k| k.h == c.h), mini) {
+                (Some(k), _) => (k.agora(), k.alfa.v, k.solta.v, k.marca.v),
+                (_, Some(r)) => (r, 1.0, 1.0, 0.0),
+                _ => (casa.folga(-0.04 * casa.w), 0.0, 0.0, 0.0),
+            };
+            c.vai(de, true);
+            c.vai(casa, false);
+            (c.alfa.v, c.solta.v, c.marca.v) = (alfa, solta, marca);
+        }
+        (self.mouse, self.andou) = (a.mouse, a.andou);
+        self.marcar(a.marcada.and_then(|i| self.cartas.iter().position(|c| c.h == a.cartas[i].h)));
+    }
+
+    /// Para os testes saberem onde clicar.
+    #[cfg(feature = "demo")]
+    fn dizer_lugares(&self) {
+        let (f, e) = (&self.faixa, self.mon.escala);
+        let meio = |r: &Ret| format!("{:.0},{:.0}", f.canto.0 + r.cx() * e, f.canto.1 + r.cy() * e);
+        let cartas: Vec<String> = self.cartas.iter().map(|c| (c.h.0 as usize, c.casa())).map(|(h, r)| format!("{h}={:.0},{:.0}", r.cx(), r.cy())).collect();
+        let areas: Vec<String> = f.cels.iter().map(meio).collect();
+        registro::detalhar(|| format!("lugares: cartas {}; areas {}; mais {}", cartas.join(" "), areas.join(" "), meio(&f.mais)));
+    }
+
+    // ---------------------------------------------------------- na mão
+
+    /// A janela que estava embaixo do mouse sai do lugar e passa a ir com ele.
+    fn pegar(&mut self) {
+        let p = (self.desceu.0 as f32, self.desceu.1 as f32);
+        let (qual, r, casa) = match self.apertada {
+            Some(Alvo::Carta(i)) => {
+                let c = &mut self.cartas[i];
+                c.solta.ir(1.0);
+                self.por_cima = Some(i);
+                (Pega::Carta(i), self.cartas[i].agora(), self.cartas[i].casa())
+            }
+            Some(Alvo::Mesa(k)) => {
+                let Some(i) = self.faixa.minis.iter().rposition(|m| m.area == k && m.casa.tem(p)) else { return };
+                let _ = self.levantar(i);
+                (Pega::Mini(i), self.faixa.minis[i].agora(), self.faixa.minis[i].casa)
+            }
+            _ => return,
+        };
+        let ponto = ((p.0 - r.x) / r.w, (p.1 - r.y) / r.h);
+        self.mao = Some(Mao { qual, ponto: (ponto.0.clamp(0.0, 1.0), ponto.1.clamp(0.0, 1.0)), casa, onde: None, fora: false });
+        self.marcar(None);
+    }
+
+    /// Uma miniatura vai para a frente de tudo. A imagem maior leva alguns quadros para aparecer: a
+    /// pequena continua embaixo dela.
+    fn levantar(&mut self, i: usize) -> Result<()> {
+        const N: f32 = 3.0;
+        let m = &mut self.faixa.minis[i];
+        m.solta = true;
+        unsafe {
+            self.raiz.RemoveVisual(&m.peca.visual)?;
+            self.raiz.AddVisual(&m.peca.visual, true, &self.corpos)?;
+            if let (None, Some(c)) = (&m.grande, parte_visivel(m.h)) {
+                let p = Peca::nova(&self.motor, self.tablado.h, m.h, c, (m.casa.w * N, m.casa.h * N), 2.5 * N * self.mon.escala)?;
+                self.raiz.AddVisual(&p.visual, true, &m.peca.visual)?;
+                m.grande = Some((p, N));
+            }
+        }
+        Ok(())
+    }
+
+    /// Perto das áreas ela encolhe até caber em uma. Devolve a área em que cairia.
+    fn levar(&mut self, x: i32, y: i32) -> Option<Alvo> {
+        let (f, e) = (&mut self.faixa, self.mon.escala);
+        let m = self.mao.as_mut()?;
+        let p = (x as f32, y as f32);
+        let z = f.zona(e);
+        let fora = |p: f32, a: f32, b: f32| (a - p).max(p - b).max(0.0);
+        let longe = fora(p.0, z.x, z.x + z.w).hypot(fora(p.1, z.y, z.y + z.h));
+        let perto = degrau(200.0 * e, 20.0 * e, longe);
+        m.fora = longe > 40.0 * e;
+        let de = match m.qual {
+            Pega::Carta(i) => {
+                let c = &mut self.cartas[i];
+                let cel = f.cels.first().map_or(MESA.0, |c| c.w) * e;
+                let mini = (c.real.w * cel / (self.mon.tudo.right - self.mon.tudo.left) as f32).clamp(64.0 * e, cel).min(c.tam.0);
+                c.lugar[2].ir(mistura(c.tam.0, mini, perto));
+                f.atual
+            }
+            Pega::Mini(i) => {
+                f.minis[i].lugar[2].ir(mistura(3.0, 1.0, perto));
+                f.minis[i].area
+            }
+        };
+        let q = ((p.0 - f.canto.0) / e, (p.1 - f.canto.1) / e);
+        m.onde = if f.mais.folga(9.0).tem(q) {
+            Some(Alvo::MaisMesa)
+        } else {
+            let cel = f.cels.iter().position(|c| c.folga(VAO_MESA / 2.0 - 1.0).tem(q));
+            // fora da faixa, uma janela de outra área cai nesta
+            cel.or(m.fora.then_some(f.atual)).filter(|i| *i != de).map(Alvo::Mesa)
+        };
+        m.onde
+    }
+
+    /// Solta a janela: ela entra na área, se houver uma embaixo, ou volta para o lugar.
+    fn soltar(&mut self) -> Pedido {
+        self.apertada = None;
+        let Some(m) = self.mao.take() else { return Pedido::Nada };
+        let (f, e) = (&mut self.faixa, self.mon.escala);
+        let area = |f: &Faixa| if let Some(Alvo::Mesa(k)) = m.onde { Some(f.mesas[k].id) } else { None };
+        let no_mais = Ret::novo(f.canto.0 + (f.mais.cx() - 12.0) * e, f.canto.1 + f.mais.cy() * e, 24.0 * e, 0.0);
+        match m.qual {
+            Pega::Carta(i) => {
+                let c = &mut self.cartas[i];
+                match m.onde {
+                    None => {
+                        c.solta.ir(0.0);
+                        c.vai(m.casa, false);
+                        return Pedido::Nada;
+                    }
+                    Some(Alvo::Mesa(k)) => c.vai(mini_em(f.canto, f.cels[k], c.real, &self.mon), false),
+                    Some(_) => c.vai(no_mais, false),
+                }
+                // as minimizadas não aparecem nas áreas
+                if area(f).is_none() || c.minimizada {
+                    c.alfa.ir(0.0);
+                }
+                Pedido::Levar(c.h, area(f))
+            }
+            Pega::Mini(i) => {
+                let destino = match m.onde {
+                    None => Some(m.casa),
+                    // solta no meio da tela, ela cresce dali mesmo até o lugar que vai ter nesta área
+                    Some(Alvo::Mesa(_)) if m.fora => None,
+                    Some(Alvo::Mesa(k)) => Some(mini_em(f.canto, f.cels[k], em_ret(moldura(f.minis[i].h)), &self.mon)),
+                    Some(_) => Some(no_mais),
+                };
+                let (a, k) = (area(f), &mut f.minis[i]);
+                k.solta = m.onde.is_some();
+                destino.into_iter().for_each(|r| k.vai(r));
+                if k.solta { Pedido::Levar(k.h, a) } else { Pedido::Nada }
+            }
+        }
+    }
+
+    /// Acende o que está embaixo do mouse na faixa das áreas.
+    fn apontar(&mut self, sob: Option<Alvo>, vidro: Option<&Pixmap>, tipos: &Tipos) {
+        let na_mao = self.mao.is_some();
+        let f = &mut self.faixa;
+        if (sob, na_mao) == (f.sob, f.na_mao) {
+            return;
+        }
+        let (e, a) = (self.mon.escala, self.acento);
+        if na_mao != f.na_mao {
+            let dica = match na_mao {
+                true if f.cels.is_empty() => "Solte em Nova área para levar a janela",
+                true => "Solte em uma área para levar a janela",
+                false => DICA,
+            };
+            self.campo_tela.quadro(0, 0, (BUSCA.0 * e).ceil() as i32, (BUSCA.1 * e).ceil() as i32, |p| pintar_busca(p, e, if na_mao { "" } else { &self.busca }, dica, a, tipos));
+        }
+        (f.sob, f.na_mao) = (sob, na_mao);
+        f.pintar(vidro, a, e, tipos);
     }
 
     /// Dá um lugar novo às que combinam com a busca; as outras somem.
@@ -478,8 +747,8 @@ impl Cena {
         if f.mais.tem(q) {
             return Some(Alvo::MaisMesa);
         }
-        if f.cels.get(f.atual).is_some_and(|c| fim_da_mesa(*c).folga(2.0).tem(q)) {
-            return Some(Alvo::FimDaMesa);
+        if let Some(i) = f.cels.iter().position(|c| fim_da_mesa(*c).folga(-3.0).tem(q)) {
+            return Some(Alvo::FimDaMesa(i));
         }
         f.cels.iter().position(|c| c.tem(q)).map(Alvo::Mesa)
     }
@@ -504,18 +773,34 @@ impl Cena {
             for m in &mut c.lugar {
                 mexe |= m.passo(dt);
             }
-            mexe |= c.marca.passo(dt) | c.alfa.passo(dt);
+            mexe |= c.marca.passo(dt) | c.alfa.passo(dt) | c.solta.passo(dt);
+        }
+        for m in &mut self.faixa.minis {
+            mexe |= m.lugar.iter_mut().fold(false, |a, k| k.passo(dt) | a);
+        }
+        if let Some(m) = &self.mao {
+            let (x, y) = janela::mouse();
+            let (r, lugar) = match m.qual {
+                Pega::Carta(i) => (self.cartas[i].agora(), &mut self.cartas[i].lugar),
+                Pega::Mini(i) => (self.faixa.minis[i].agora(), &mut self.faixa.minis[i].lugar),
+            };
+            lugar[0].saltar(x as f32 + (0.5 - m.ponto.0) * r.w);
+            lugar[1].saltar(y as f32 + (0.5 - m.ponto.1) * r.h);
+        }
+        for c in &mut self.cartas {
             let r = c.agora();
             // a marcada boia um pouco
             let s = r.w / c.tam.0 * (1.0 + 0.022 * c.marca.v);
             let (w, h) = (c.tam.0 * s, c.tam.1 * s);
             let (x, y) = (r.cx() - w / 2.0 - ox, r.cy() - h / 2.0 - oy);
             let a = c.alfa.v * if c.minimizada && fechando && self.fechando != Some(Some(c.h)) { degrau(0.2, 0.9, v) } else { 1.0 };
-            c.corpo.recortar(c.tam.0, c.tam.1, mistura(c.raio, RAIO * e, v) / s)?;
+            // em miniatura, um canto do mesmo tamanho pareceria redondo demais
+            let miuda = degrau(1.0, 0.2, r.w / c.tam.0);
+            c.corpo.recortar(c.tam.0, c.tam.1, mistura(mistura(c.raio, RAIO * e, v), 3.0 * e, miuda) / s)?;
             c.corpo.plana(x, y, s, a)?;
             let m = SOMBRA * e * s;
             c.sombra.plana(x - m, y - m + 3.0 * e * c.marca.v, s, a * degrau(0.1, 0.9, v))?;
-            c.rotulo.plana((r.cx() - ox - c.larg_rotulo / 2.0).round(), (r.y + r.h - oy + (VAO_NOME + 3.0 * c.marca.v) * e).round(), 1.0, a * tarde)?;
+            c.rotulo.plana((r.cx() - ox - c.larg_rotulo / 2.0).round(), (r.y + r.h - oy + (VAO_NOME + 3.0 * c.marca.v) * e).round(), 1.0, a * tarde * (1.0 - c.solta.v))?;
         }
         if let Some(i) = self.marcada {
             if self.anel_em != Some(i) {
@@ -538,12 +823,18 @@ impl Cena {
         let lb = (BUSCA.0 * e).ceil();
         self.campo.plana(((t.right - t.left) as f32 / 2.0 - lb / 2.0).round(), (ALTO * e - sobe).round(), 1.0, tarde)?;
         let f = &mut self.faixa;
-        f.peca.plana((f.canto.0 - ox).round(), (f.canto.1 - oy - sobe).round(), 1.0, tarde)?;
-        for (p, x, y) in &mut f.minis {
-            p.plana(*x - ox, *y - oy - sobe, 1.0, tarde)?;
+        for p in [&mut f.peca, &mut f.marcas_peca] {
+            p.plana((f.canto.0 - ox).round(), (f.canto.1 - oy - sobe).round(), 1.0, tarde)?;
         }
-        // a de trás primeiro; por cima de todas, a escolhida
-        let escolhida = self.fechando.flatten().and_then(|h| self.cartas.iter().position(|c| c.h == h));
+        for m in &mut f.minis {
+            let (r, z) = (m.agora(), m.lugar[2].v);
+            m.peca.plana(r.x - ox, r.y - oy - sobe, z, tarde)?;
+            if let Some((p, n)) = &mut m.grande {
+                p.plana(r.x - ox, r.y - oy - sobe, z / *n, tarde)?;
+            }
+        }
+        // a de trás primeiro; por cima de todas, a escolhida, ou a que está na mão
+        let escolhida = self.fechando.flatten().and_then(|h| self.cartas.iter().position(|c| c.h == h)).or(self.por_cima);
         let mut ordem: Vec<usize> = (0..self.cartas.len()).rev().filter(|i| Some(*i) != escolhida).collect();
         ordem.extend(escolhida);
         unsafe {
@@ -630,7 +921,7 @@ fn lugares(js: &[(Ret, bool)], quais: &[usize], mon: &Monitor, tem_mesas: bool, 
 
 // ------------------------------------------------------------------ o que é pintado
 
-fn pintar_nome(ui: &mut Ui<()>, j: &Janela, r: Ret) {
+fn pintar_nome(ui: &mut Ui<()>, j: &Carta, r: Ret) {
     let t = apps::titulo(j.h);
     let t = if t.is_empty() { &j.nome } else { &t };
     let (lado, vao) = (18.0, 7.0);
@@ -652,17 +943,19 @@ fn pintar_bola(mut p: tiny_skia::PixmapMut, e: f32, sob: bool, tipos: &Tipos) {
     ui.icone(Ico::Fechar, c, c, 11.5, cor(0x4A0A06, if sob { 1.0 } else { 0.85 }));
 }
 
-fn pintar_busca(p: tiny_skia::PixmapMut, e: f32, texto: &str, acento: u32, tipos: &Tipos) {
+fn pintar_busca(p: tiny_skia::PixmapMut, e: f32, texto: &str, dica: &str, acento: u32, tipos: &Tipos) {
     let mut ui: Ui<()> = Ui::nova(p, e, 0.0, 0.0, None, tipos);
     let r = Ret::novo(0.0, 0.0, BUSCA.0, BUSCA.1);
     let vazio = texto.is_empty();
     ui.caixa(r, r.h / 2.0, branco(if vazio { 0.10 } else { 0.20 }));
     if vazio {
-        let (t, l) = ("Digite para achar uma janela", 16.0 + 7.0);
-        let lt = ui.tipos.linha(t, 12.5, NORMAL, r.w).larg;
+        let l = if dica == DICA { 16.0 + 7.0 } else { 0.0 };
+        let lt = ui.tipos.linha(dica, 12.5, NORMAL, r.w).larg;
         let x = r.cx() - (lt + l) / 2.0;
-        ui.icone(Ico::Lupa, x + 8.0, r.cy(), 14.0, branco(0.62));
-        ui.texto(t, x + l, r.cy(), 12.5, NORMAL, branco(0.66), r.w);
+        if l > 0.0 {
+            ui.icone(Ico::Lupa, x + 8.0, r.cy(), 14.0, branco(0.62));
+        }
+        ui.texto(dica, x + l, r.cy(), 12.5, NORMAL, branco(if l > 0.0 { 0.66 } else { 0.92 }), r.w);
         return;
     }
     ui.icone(Ico::Lupa, 20.0, r.cy(), 15.0, branco(0.92));
@@ -670,9 +963,16 @@ fn pintar_busca(p: tiny_skia::PixmapMut, e: f32, texto: &str, acento: u32, tipos
     ui.caixa(Ret::novo(38.0 + l, r.cy() - 9.0, 1.8, 18.0), 0.9, cor(acento, 1.0));
 }
 
-/// O "x" que fecha a área que está na tela, no canto dela.
+/// O "x" que fecha uma área, no canto dela.
 fn fim_da_mesa(c: Ret) -> Ret {
     Ret::novo(c.x + c.w - 21.0, c.y + 4.0, 17.0, 17.0)
+}
+
+/// Onde uma janela aparece na miniatura da área `c`, em pixels da tela.
+fn mini_em(canto: (f32, f32), c: Ret, real: Ret, mon: &Monitor) -> Ret {
+    let (t, e) = (mon.tudo, mon.escala);
+    let z = c.w * e / (t.right - t.left) as f32;
+    Ret::novo(canto.0 + c.x * e + (real.x - t.left as f32) * z, canto.1 + c.y * e + (real.y - t.top as f32) * z, real.w * z, real.h * z)
 }
 
 impl Faixa {
@@ -695,70 +995,120 @@ impl Faixa {
             ((x, t.top as f32 + (ALTO + BUSCA.1 + 14.0) * e), cels, Ret::novo(fim, 4.0 + h / 2.0 - 18.0, 36.0, 36.0), tam)
         };
         let (lw, lh) = ((tam.0 * e).ceil(), (tam.1 * e).ceil());
-        let mut f_tela = tela(CLASSE, lw as i32, lh as i32, |_| {})?;
-        pintar_faixa(&mut f_tela, &mesas, atual, &cels, mais, None, vidro, acento, e, tipos);
-        let peca = Peca::de_tela(motor, tablado.h, &f_tela, RECT { left: 0, top: 0, right: lw as i32, bottom: lh as i32 }, (lw, lh))?;
+        let camada = || -> Result<(Camada, Peca)> {
+            let c = tela(CLASSE, lw as i32, lh as i32, |_| {})?;
+            let p = Peca::de_tela(motor, tablado.h, &c, RECT { left: 0, top: 0, right: lw as i32, bottom: lh as i32 }, (lw, lh))?;
+            Ok((c, p))
+        };
+        let ((f_tela, peca), (marcas, marcas_peca)) = (camada()?, camada()?);
         // as janelas de cada área, de baixo para cima
         let mut minis = vec![];
         let minhas = js.iter().filter(|j| !unsafe { IsIconic(j.h) }.as_bool()).map(|j| (atual, j.h));
         let todas: Vec<(usize, HWND)> = if n < 2 { vec![] } else { minhas.chain(outras.iter().copied().filter(|o| !unsafe { IsIconic(o.1) }.as_bool())).collect() };
         for (k, h) in todas.into_iter().rev() {
             let (Some(c), Some(corte)) = (cels.get(k), parte_visivel(h)) else { continue };
-            let (r, z) = (em_ret(moldura(h)), c.w * e / tw);
-            let m = (r.w * z, r.h * z);
+            let m = mini_em(canto, *c, em_ret(moldura(h)), mon);
             // o que passa da área fica de fora
-            let (x, y) = (canto.0 + c.x * e + (r.x - t.left as f32) * z, canto.1 + c.y * e + (r.y - t.top as f32) * z);
             let cabe = Ret::novo(canto.0 + c.x * e - 1.0, canto.1 + c.y * e - 1.0, c.w * e + 2.0, c.h * e + 2.0);
-            if m.0 < 3.0 || m.1 < 3.0 || !cabe.tem((x, y)) || !cabe.tem((x + m.0 - 0.5, y + m.1 - 0.5)) {
+            if m.w < 3.0 || m.h < 3.0 || !cabe.tem((m.x, m.y)) || !cabe.tem((m.x + m.w - 0.5, m.y + m.h - 0.5)) {
                 continue;
             }
-            if let Ok(p) = Peca::nova(motor, tablado.h, h, corte, m, 2.5 * e) {
-                minis.push((p, x, y));
+            if let Ok(peca) = Peca::nova(motor, tablado.h, h, corte, (m.w, m.h), 2.5 * e) {
+                minis.push(Mini { h, area: k, peca, grande: None, casa: m, lugar: [mola(m.cx()), mola(m.cy()), mola(1.0).fina()], solta: false });
             }
         }
-        Ok(Faixa { mesas, atual, tela: f_tela, peca, canto, cels, mais, minis, sob: None })
+        let mut f = Faixa { mesas, atual, tela: f_tela, peca, marcas, marcas_peca, canto, cels, mais, minis, sob: None, na_mao: false };
+        f.pintar(vidro, acento, e, tipos);
+        Ok(f)
     }
-}
 
-#[allow(clippy::too_many_arguments)]
-fn pintar_faixa(c: &mut Camada, mesas: &[Mesa], atual: usize, cels: &[Ret], mais: Ret, sob: Option<Alvo>, vidro: Option<&Pixmap>, acento: u32, e: f32, tipos: &Tipos) {
-    let q = cels.first().map_or((mais.w, mais.h), |c| (mais.x + 44.0, c.h + 34.0));
-    c.quadro(0, 0, (q.0 * e).ceil() as i32, (q.1 * e).ceil() as i32, |p| {
-        let mut ui: Ui<()> = Ui::nova(p, e, 0.0, 0.0, None, tipos);
-        for (i, r) in cels.iter().enumerate() {
-            match vidro {
-                Some(v) => ui.imagem(v, *r, 8.0),
-                None => ui.caixa(*r, 8.0, cor(0x3A3E4A, 1.0)),
+    /// A parte da tela em que as áreas estão.
+    fn zona(&self, e: f32) -> Ret {
+        let (a, b) = self.cels.first().map_or((self.mais, self.mais.h), |c| (*c, c.h));
+        Ret::novo(self.canto.0 + a.x * e, self.canto.1 + a.y * e, (self.mais.x + self.mais.w - a.x) * e, b * e)
+    }
+
+    fn pintar(&mut self, vidro: Option<&Pixmap>, acento: u32, e: f32, tipos: &Tipos) {
+        let Faixa { mesas, atual, tela, marcas, cels, mais, sob, na_mao, .. } = self;
+        let (atual, mais, sob, na_mao) = (*atual, *mais, *sob, *na_mao);
+        let q = cels.first().map_or((mais.w, mais.h), |c| (mais.x + 44.0, c.h + 34.0));
+        let (w, h) = ((q.0 * e).ceil() as i32, (q.1 * e).ceil() as i32);
+        tela.quadro(0, 0, w, h, |p| {
+            let mut ui: Ui<()> = Ui::nova(p, e, 0.0, 0.0, None, tipos);
+            for (i, r) in cels.iter().enumerate() {
+                match vidro {
+                    Some(v) => ui.imagem(v, *r, 8.0),
+                    None => ui.caixa(*r, 8.0, cor(0x3A3E4A, 1.0)),
+                }
+                let forte = i == atual || sob == Some(Alvo::Mesa(i));
+                ui.texto_meio(&mesas[i].nome, r.cx(), r.y + r.h + 16.0, 12.5, if i == atual { FORTE } else { MEDIO }, branco(if forte { 1.0 } else { 0.76 }), r.w);
             }
-            let marcada = sob == Some(Alvo::Mesa(i));
-            if i == atual {
-                ui.contorno(r.folga(3.0), 11.0, 2.4 * e, cor(acento, 1.0));
+            let s = sob == Some(Alvo::MaisMesa);
+            ui.caixa(mais, mais.h / 2.0, if s && na_mao { cor(acento, 1.0) } else { branco(if s || na_mao { 0.28 } else { 0.13 }) });
+            if cels.is_empty() {
+                ui.icone(Ico::Mais, 21.0, mais.cy(), 13.0, branco(0.9));
+                ui.texto("Nova área", 34.0, mais.cy(), 12.5, MEDIO, branco(0.9), 90.0);
             } else {
-                ui.contorno(*r, 8.0, 1.0 * e, branco(if marcada { 0.9 } else { 0.28 }));
+                ui.icone(Ico::Mais, mais.cx(), mais.cy(), 16.0, branco(0.92));
             }
-            if i == atual && (marcada || sob == Some(Alvo::FimDaMesa)) {
-                let b = fim_da_mesa(*r);
-                ui.circulo(b.cx(), b.cy(), b.w / 2.0, branco(0.92));
-                ui.circulo(b.cx(), b.cy(), b.w / 2.0 - 1.2, cor(if sob == Some(Alvo::FimDaMesa) { 0xE0443E } else { 0x55585F }, 1.0));
+        });
+        marcas.quadro(0, 0, w, h, |p| {
+            let mut ui: Ui<()> = Ui::nova(p, e, 0.0, 0.0, None, tipos);
+            for (i, r) in cels.iter().enumerate() {
+                let marcada = sob == Some(Alvo::Mesa(i));
+                if marcada && na_mao {
+                    ui.caixa(*r, 8.0, branco(0.24));
+                }
+                if i == atual || marcada && na_mao {
+                    ui.contorno(r.folga(3.0), 11.0, 2.4 * e, if na_mao && !marcada { branco(0.4) } else { cor(acento, 1.0) });
+                } else {
+                    ui.contorno(*r, 8.0, 1.0 * e, branco(if marcada { 0.9 } else { 0.28 }));
+                }
+                if na_mao {
+                    continue;
+                }
+                // sempre à vista: escondido, ninguém acha
+                let (b, fim) = (fim_da_mesa(*r), sob == Some(Alvo::FimDaMesa(i)));
+                ui.circulo(b.cx(), b.cy(), b.w / 2.0, branco(if fim || marcada { 0.95 } else { 0.8 }));
+                ui.circulo(b.cx(), b.cy(), b.w / 2.0 - 1.2, cor(if fim { 0xE0443E } else { 0x55585F }, 1.0));
                 ui.icone(Ico::Fechar, b.cx(), b.cy(), 9.0, branco(1.0));
             }
-            ui.texto_meio(&mesas[i].nome, r.cx(), r.y + r.h + 16.0, 12.5, if i == atual { FORTE } else { MEDIO }, branco(if i == atual || marcada { 1.0 } else { 0.76 }), r.w);
-        }
-        let s = sob == Some(Alvo::MaisMesa);
-        ui.caixa(mais, mais.h / 2.0, branco(if s { 0.28 } else { 0.13 }));
-        if cels.is_empty() {
-            ui.icone(Ico::Mais, 21.0, mais.cy(), 13.0, branco(0.9));
-            ui.texto("Nova área", 34.0, mais.cy(), 12.5, MEDIO, branco(0.9), 90.0);
-        } else {
-            ui.icone(Ico::Mais, mais.cx(), mais.cy(), 16.0, branco(0.92));
-        }
-    });
+        });
+    }
 }
 
 // ------------------------------------------------------------------ a visão
 
+const DICA: &str = "Digite para achar uma janela";
+
+/// Uma cena que está dando lugar a outra. As imagens de uma cena nova levam alguns quadros para
+/// aparecer: até lá, esta continua na frente, parada.
+struct Velha {
+    cena: Cena,
+    quadros: u32,
+    desde: Instant,
+    /// Já saiu da frente. As imagens dela ainda duram um pouco: sumir junto faria a tela piscar.
+    saiu: bool,
+}
+
+impl Velha {
+    fn sair(&mut self) {
+        if !std::mem::replace(&mut self.saiu, true) {
+            self.desde = Instant::now();
+            let _ = unsafe { self.cena.tablado.raiz.RemoveVisual(&self.cena.raiz) };
+        }
+    }
+}
+
+impl Drop for Velha {
+    fn drop(&mut self) {
+        self.sair();
+    }
+}
+
 pub struct Visao {
     cena: Option<Cena>,
+    velha: Option<Velha>,
     /// Quem tinha o teclado antes.
     antes: Option<HWND>,
     beiradas: Beiradas,
@@ -769,7 +1119,7 @@ pub struct Visao {
 
 impl Visao {
     pub fn nova() -> Visao {
-        Visao { cena: None, antes: None, beiradas: Beiradas::default(), vidro: None, pedi: None }
+        Visao { cena: None, velha: None, antes: None, beiradas: Beiradas::default(), vidro: None, pedi: None }
     }
 
     /// Aberta de verdade: não conta a volta das janelas ao lugar.
@@ -785,20 +1135,81 @@ impl Visao {
         self.cena.as_ref().is_some_and(|c| c.tablado.h == h)
     }
 
+    /// As que apareceram sem ícone, porque ele ainda não tinha chegado.
+    pub fn sem_icone(&self) -> impl Iterator<Item = HWND> + '_ {
+        self.cena.iter().filter(|c| c.fechando.is_none()).flat_map(|c| &c.cartas).filter(|c| c.icone.is_none()).map(|c| c.h)
+    }
+
+    pub fn chegou_icone(&mut self, h: HWND, nome: String, icone: Arc<Icone>, tipos: &Tipos) {
+        let Some(c) = &mut self.cena else { return };
+        let Some(k) = c.cartas.iter_mut().find(|k| k.h == h) else { return };
+        if let Some(t) = &mut k.cartaz {
+            t.quadro(0, 0, k.tam.0 as i32, k.tam.1 as i32, |p| pintar_cartaz(p, &nome, Some(&icone), k.tam, c.mon.escala, tipos));
+        }
+        (k.nome, k.icone) = (nome, Some(icone));
+        c.pintar_nomes(tipos);
+    }
+
+    /// O mouse está nas áreas, ou leva uma janela: logo vem um pedido para mexer nelas.
+    pub fn nas_areas(&self) -> bool {
+        self.cena.as_ref().is_some_and(|c| c.fechando.is_none() && (c.mao.is_some() || c.faixa.sob.is_some()))
+    }
+
+    /// Há uma janela na mão, ou entrando em outra área: ainda não é hora de refazer tudo.
+    pub fn ocupada(&self) -> bool {
+        let voam = |c: &Cena| {
+            let voa = |l: &[Mola; 3]| l.iter().any(|m| (m.v - m.alvo).abs() > 5.0 * c.mon.escala);
+            c.cartas.iter().any(|k| k.solta.alvo > 0.5 && k.alfa.v > 0.15 && voa(&k.lugar)) || c.faixa.minis.iter().any(|m| m.solta && voa(&m.lugar))
+        };
+        let entrando = self.velha.as_ref().is_some_and(|v| !v.saiu);
+        self.cena.as_ref().is_some_and(|c| c.fechando.is_none() && (entrando || c.mao.is_some() || voam(c)))
+    }
+
     /// A janela com o anel em volta.
     pub fn marcada(&self) -> Option<HWND> {
         self.cena.as_ref().filter(|c| c.fechando.is_none()).and_then(|c| Some(c.cartas.get(c.marcada?)?.h))
     }
 
-    /// `js` vem na ordem em que elas estão na tela, da de cima para a de baixo.
+    /// `js` vem na ordem em que elas estão na tela, da de cima para a de baixo. Com `ja`, tudo aparece
+    /// direto no lugar: é a mesma visão, refeita.
     #[allow(clippy::too_many_arguments)]
-    pub fn abrir(&mut self, js: Vec<Janela>, mesas: (Vec<Mesa>, usize), outras: &[(usize, HWND)], vidro: Option<Arc<Pixmap>>, mon: &Monitor, acento: u32, direita: bool, b: Beiradas, tipos: &Tipos) -> Result<()> {
-        let mut c = Cena::nova(js, mesas, outras, vidro.as_deref(), mon, acento, direita, b, tipos)?;
+    pub fn abrir(&mut self, mut js: Vec<Janela>, mesas: (Vec<Mesa>, usize), outras: &[(usize, HWND)], vidro: Option<Arc<Pixmap>>, mon: &Monitor, acento: u32, direita: bool, b: Beiradas, ja: bool, tipos: &Tipos) -> Result<()> {
+        let primeira = js.first().map(|j| j.h);
+        let velha = self.cena.take().filter(|_| ja);
+        // quem mudou de área fica um instante sem ícone na dock
+        for j in js.iter_mut().filter(|j| j.icone.is_none()) {
+            if let Some(c) = velha.iter().flat_map(|v| &v.cartas).find(|c| c.h == j.h) {
+                (j.nome, j.icone) = (c.nome.clone(), c.icone.clone());
+            }
+        }
+        let mut c = Cena::nova(velha.as_ref(), js, mesas, outras, vidro.as_deref(), mon, acento, direita, b, tipos)?;
+        if let Some(a) = &velha {
+            c.suceder(a);
+        }
+        // sem vizinha, isto quer dizer embaixo de todas: a que está na tela continua na frente
+        unsafe { c.tablado.raiz.AddVisual(&c.raiz, true, None)? };
         c.quadro(0.0)?;
-        c.tablado.mostrar();
         (self.beiradas, self.vidro, self.pedi) = (b, vidro, None);
-        janela::tomar_teclado(c.tablado.h, &mut self.antes, true);
+        #[cfg(feature = "demo")]
+        c.dizer_lugares();
+        let h = c.tablado.h;
         self.cena = Some(c);
+        let Some(mut velha) = velha else {
+            self.cena.iter().for_each(|c| c.tablado.mostrar());
+            janela::tomar_teclado(h, &mut self.antes, true);
+            return Ok(());
+        };
+        let busca = std::mem::take(&mut velha.busca);
+        self.velha = Some(Velha { cena: velha, quadros: 0, desde: Instant::now(), saiu: false });
+        if let Some(c) = self.cena.as_mut().filter(|_| !busca.is_empty()) {
+            c.busca = busca;
+            self.buscou(tipos);
+        }
+        // o Windows pode ter passado a vez para uma janela da outra área
+        let antes = self.antes.take();
+        janela::tomar_teclado(h, &mut self.antes, true);
+        let vale = |h: &HWND| unsafe { IsWindow(Some(*h)) }.as_bool() && !escondida_pelo_sistema(*h);
+        self.antes = antes.filter(vale).or(primeira).or(Some(unsafe { GetShellWindow() }));
         Ok(())
     }
 
@@ -807,7 +1218,9 @@ impl Visao {
     pub fn fechar(&mut self, escolhida: Option<HWND>) {
         let Some(c) = self.cena.as_mut().filter(|c| c.fechando.is_none()) else { return };
         c.fechando = Some(escolhida);
+        c.mao = None;
         for k in &mut c.cartas {
+            k.solta.ir(0.0);
             if escolhida == Some(k.h) {
                 k.alfa.ir(1.0);
             }
@@ -832,7 +1245,7 @@ impl Visao {
         if let Some(c) = self.cena.take() {
             janela::soltar_teclado(c.tablado.h, &mut self.antes);
         }
-        self.vidro = None;
+        (self.vidro, self.velha) = (None, None);
     }
 
     // -------------------------------------------------------- mouse e teclado
@@ -840,6 +1253,14 @@ impl Visao {
     pub fn moveu(&mut self, tipos: &Tipos) {
         let Some(c) = self.cena.as_mut().filter(|c| c.fechando.is_none()) else { return };
         let (x, y) = janela::mouse();
+        let longe = (x - c.desceu.0).abs().max((y - c.desceu.1).abs()) as f32 > 6.0 * c.mon.escala;
+        if longe && c.mao.is_none() {
+            c.pegar();
+        }
+        if c.mao.is_some() {
+            let a = c.levar(x, y);
+            return c.apontar(a, self.vidro.as_deref(), tipos);
+        }
         if !c.andou && (x - c.mouse.0).abs().max((y - c.mouse.1).abs()) < 4 {
             return;
         }
@@ -859,23 +1280,24 @@ impl Visao {
             let l = (BOLA * e).ceil() as i32;
             c.bola_tela.quadro(0, 0, l, l, |p| pintar_bola(p, e, na_bola, tipos));
         }
-        let f = a.filter(|a| matches!(a, Alvo::Mesa(_) | Alvo::MaisMesa | Alvo::FimDaMesa));
-        if f != c.faixa.sob {
-            let x = &mut c.faixa;
-            x.sob = f;
-            pintar_faixa(&mut x.tela, &x.mesas, x.atual, &x.cels, x.mais, f, self.vidro.as_deref(), c.acento, e, tipos);
-        }
+        let f = a.filter(|a| matches!(a, Alvo::Mesa(_) | Alvo::MaisMesa | Alvo::FimDaMesa(_)));
+        c.apontar(f, self.vidro.as_deref(), tipos);
     }
 
     pub fn baixo(&mut self) {
         if let Some(c) = &mut self.cena {
-            let (x, y) = janela::mouse();
-            c.apertada = c.sob(x, y);
+            c.desceu = janela::mouse();
+            c.apertada = c.sob(c.desceu.0, c.desceu.1);
         }
     }
 
-    pub fn cima(&mut self) -> Pedido {
+    pub fn cima(&mut self, tipos: &Tipos) -> Pedido {
         let Some(c) = self.cena.as_mut().filter(|c| c.fechando.is_none()) else { return Pedido::Nada };
+        if c.mao.is_some() {
+            let p = c.soltar();
+            c.apontar(None, self.vidro.as_deref(), tipos);
+            return p;
+        }
         let (x, y) = janela::mouse();
         let (antes, a) = (c.apertada.take(), c.sob(x, y));
         match a {
@@ -888,7 +1310,7 @@ impl Visao {
             }
             Some(Alvo::Mesa(i)) => Pedido::Andar(i as i32 - c.faixa.atual as i32),
             Some(Alvo::MaisMesa) => Pedido::CriarMesa,
-            Some(Alvo::FimDaMesa) => Pedido::FecharMesa,
+            Some(Alvo::FimDaMesa(i)) => Pedido::FecharMesa(c.faixa.mesas[i].id),
             // em volta das janelas não há nada: volta tudo como estava
             None if c.voo.v > 0.55 => {
                 self.fechar(None);
@@ -915,6 +1337,15 @@ impl Visao {
 
     pub fn tecla(&mut self, k: VIRTUAL_KEY, tipos: &Tipos) -> Pedido {
         let Some(c) = self.cena.as_mut().filter(|c| c.fechando.is_none()) else { return Pedido::Nada };
+        if let Some(m) = &mut c.mao {
+            // com uma janela na mão, só dá para desistir
+            if k == VK_ESCAPE {
+                m.onde = None;
+                c.soltar();
+                c.apontar(None, self.vidro.as_deref(), tipos);
+            }
+            return Pedido::Nada;
+        }
         let vistas: Vec<(usize, Ret)> = c.cartas.iter().enumerate().filter(|(_, k)| k.clicavel()).map(|(i, k)| (i, Ret::novo(k.lugar[0].alvo, k.lugar[1].alvo, 0.0, 0.0))).collect();
         let lado = match k {
             VK_LEFT => (-1.0, 0.0),
@@ -968,7 +1399,7 @@ impl Visao {
     }
 
     pub fn letra(&mut self, l: char, tipos: &Tipos) {
-        if let Some(c) = self.cena.as_mut().filter(|c| c.fechando.is_none() && c.busca.chars().count() < 40) {
+        if let Some(c) = self.cena.as_mut().filter(|c| c.fechando.is_none() && c.mao.is_none() && c.busca.chars().count() < 40) {
             if l != ' ' || !c.busca.is_empty() {
                 c.busca.push(l);
                 self.buscou(tipos);
@@ -979,7 +1410,7 @@ impl Visao {
     fn buscou(&mut self, tipos: &Tipos) {
         let Some(c) = &mut self.cena else { return };
         let (e, a) = (c.mon.escala, c.acento);
-        c.campo_tela.quadro(0, 0, (BUSCA.0 * e).ceil() as i32, (BUSCA.1 * e).ceil() as i32, |p| pintar_busca(p, e, &c.busca, a, tipos));
+        c.campo_tela.quadro(0, 0, (BUSCA.0 * e).ceil() as i32, (BUSCA.1 * e).ceil() as i32, |p| pintar_busca(p, e, &c.busca, DICA, a, tipos));
         c.arrumar(self.beiradas);
     }
 
@@ -989,6 +1420,7 @@ impl Visao {
     /// e que continua ali: ela está perguntando algo ("Salvar antes de sair?"), e a pergunta fica
     /// embaixo da visão, onde ninguém a veria.
     pub fn batida(&mut self) -> Option<HWND> {
+        self.largar_a_velha();
         let c = self.cena.as_mut().filter(|c| c.fechando.is_none())?;
         let some = |k: &Carta| unsafe { !IsWindow(Some(k.h)).as_bool() || !IsWindowVisible(k.h).as_bool() };
         if c.cartas.iter().any(some) {
@@ -999,8 +1431,12 @@ impl Visao {
             }
             c.ordem.clear();
             c.cartas.retain(|k| !some(k));
-            c.apertada = None;
-            c.marcada = None;
+            (c.apertada, c.marcada, c.mao, c.por_cima) = (None, None, None, None);
+            c.cartas.iter_mut().for_each(|k| k.solta.ir(0.0));
+            for m in &mut c.faixa.minis {
+                m.solta = false;
+                m.vai(m.casa);
+            }
             c.arrumar(self.beiradas);
             if let Some(i) = c.cartas.iter().position(|k| Some(k.h) == marcada) {
                 c.marcar(Some(i));
@@ -1017,7 +1453,22 @@ impl Visao {
         (quando.elapsed() > espera).then_some(h).inspect(|_| self.pedi = None)
     }
 
-    pub fn quadro(&mut self, dt: f32) -> bool {
+    fn largar_a_velha(&mut self) {
+        self.velha = self.velha.take().filter(|v| !v.saiu || v.desde.elapsed() < Duration::from_millis(120));
+    }
+
+    pub fn quadro(&mut self, mut dt: f32) -> bool {
+        self.largar_a_velha();
+        let mut espera = false;
+        if let Some(v) = self.velha.as_mut().filter(|v| !v.saiu) {
+            v.quadros += 1;
+            espera = v.quadros < 5 || v.desde.elapsed() < Duration::from_millis(60);
+            if espera {
+                dt = 0.0;
+            } else {
+                v.sair();
+            }
+        }
         let Some(c) = &mut self.cena else { return false };
         let r = c.quadro(dt);
         if let Err(e) = &r {
@@ -1028,7 +1479,7 @@ impl Visao {
             self.largar();
             return false;
         }
-        r.unwrap_or(false) || self.cena.as_ref().is_some_and(|c| c.fechando.is_some())
+        espera || r.unwrap_or(false) || self.cena.as_ref().is_some_and(|c| c.fechando.is_some())
     }
 }
 
