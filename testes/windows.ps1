@@ -84,6 +84,9 @@ Clique 60 200
 Clique ($cx + 40) $cy "d"; Clique ($cx + 80) ($r.t + 76); Foto "8-ajustes-dock"
 Clique 60 200
 
+Mover 60 300; Start-Sleep 3
+$q = Get-Process -Id $p.Id; $antes = $q.TotalProcessorTime.TotalMilliseconds; Start-Sleep 10; $q.Refresh()
+"processador parado, antes de tudo, em 10 s: $([math]::Round($q.TotalProcessorTime.TotalMilliseconds - $antes)) ms"
 # bandeja: um programa de verdade poe um icone
 $ni = New-Object System.Windows.Forms.NotifyIcon
 $ni.Icon = [System.Drawing.SystemIcons]::Shield; $ni.Text = "Programa de teste"; $ni.Visible = $true

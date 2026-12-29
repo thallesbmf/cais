@@ -60,10 +60,28 @@ pub fn cenas(c: &mut Cais) {
     ilha.fechar();
     assentar(ilha, est, "09_meio_do_caminho", 9);
     assentar(ilha, est, "10_fechada", 400);
+    let t = Instant::now();
+    for _ in 0..500 {
+        ilha.quadro(est, tipos, mon, 0.0);
+    }
+    log!("pílula com música: {:.3} ms por quadro", t.elapsed().as_secs_f64() * 2.0);
     ilha.coberta = true;
     assentar(ilha, est, "11_linha", 400);
     ilha.coberta = false;
     ilha.aba_dock = true;
     ilha.abrir(Painel::Ajustes, est, serv);
     assentar(ilha, est, "12_ajustes_dock", 400);
+    let t = Instant::now();
+    for _ in 0..200 {
+        ilha.quadro(est, tipos, mon, 0.0);
+    }
+    log!("painel grande: {:.3} ms por quadro", t.elapsed().as_secs_f64() * 5.0);
+    let d = &mut c.dock;
+    d.montar(&c.est.cfg, &c.serv);
+    d.atualizar(c.janelas.abertas(), &c.serv);
+    let t = Instant::now();
+    for _ in 0..200 {
+        d.quadro(&c.est, &c.tipos, &c.mon, 0.016);
+    }
+    log!("dock: {:.3} ms por quadro", t.elapsed().as_secs_f64() * 5.0);
 }

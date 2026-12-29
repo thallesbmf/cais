@@ -108,6 +108,11 @@ fn pid_de(h: HWND) -> u32 {
     p
 }
 
+/// Caminho do programa dono da janela.
+pub fn programa_da(h: HWND) -> String {
+    processo(pid_de(h)).exe
+}
+
 fn quem(h: HWND) -> Quem {
     let pid = pid_de(h);
     let mut q = processo(pid);

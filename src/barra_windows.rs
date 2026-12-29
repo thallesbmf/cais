@@ -34,9 +34,19 @@ fn recado(m: u32, estado: u32) -> usize {
     unsafe { SHAppBarMessage(m, &mut d) }
 }
 
-/// Se a barra estava fixa ou se já se escondia sozinha.
+fn lembrete() -> std::path::PathBuf {
+    crate::registro::pasta().join("barra.txt")
+}
+
+/// Se a barra estava fixa ou se já se escondia sozinha. Fica anotado em disco até ela voltar:
+/// se o computador desligar no meio, a próxima abertura ainda sabe como era.
 pub fn estado() -> u32 {
-    recado(ABM_GETSTATE, 0) as u32
+    if let Some(e) = std::fs::read_to_string(lembrete()).ok().and_then(|s| s.trim().parse().ok()) {
+        return e;
+    }
+    let e = recado(ABM_GETSTATE, 0) as u32;
+    let _ = std::fs::write(lembrete(), e.to_string());
+    e
 }
 
 pub fn esconder() {
@@ -56,17 +66,14 @@ pub fn calar() {
     }
 }
 
-pub fn espiar() {
+pub fn devolver(estado: u32) {
+    recado(ABM_SETSTATE, estado);
     for h in barras() {
         unsafe {
             let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
         }
     }
-}
-
-pub fn devolver(estado: u32) {
-    recado(ABM_SETSTATE, estado);
-    espiar();
+    let _ = std::fs::remove_file(lembrete());
 }
 
 /// Abre o vigia: outra cópia do app que só espera esta terminar para devolver a barra.

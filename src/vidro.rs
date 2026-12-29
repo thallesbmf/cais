@@ -56,10 +56,26 @@ fn borrar(o: &[f32], d: &mut [f32], n: usize, linhas: usize, passo: usize, salto
     }
 }
 
-pub fn preparar(tela: RECT) -> Option<Arc<Pixmap>> {
+/// De qual imagem e tela o vidro atual foi feito.
+pub type Origem = (String, Option<std::time::SystemTime>, RECT);
+
+/// Refaz o vidro só se o papel de parede ou a tela mudaram. `None` quando não há nada novo.
+pub fn atualizar(tela: RECT, ultima: &mut Option<Origem>) -> Option<Option<Arc<Pixmap>>> {
+    let nome = arquivo(tela).unwrap_or_default();
+    let quando = std::fs::metadata(&nome).and_then(|m| m.modified()).ok();
+    let agora = Some((nome, quando, tela));
+    if agora == *ultima {
+        return None;
+    }
+    let v = preparar(tela, &agora.as_ref()?.0);
+    *ultima = agora;
+    Some(v)
+}
+
+fn preparar(tela: RECT, nome: &str) -> Option<Arc<Pixmap>> {
     let (tw, th) = ((tela.right - tela.left) as u32, (tela.bottom - tela.top) as u32);
     let (w, h) = (tw.div_ceil(PASSO), th.div_ceil(PASSO));
-    let img = crate::imagens::do_arquivo(&arquivo(tela)?, w.max(h) * 2).ok()?;
+    let img = crate::imagens::do_arquivo(nome, w.max(h) * 2).ok()?;
     // preenche a tela sem esticar, cortando o que sobra (o modo padrão do Windows)
     let k = (w as f32 / img.width() as f32).max(h as f32 / img.height() as f32);
     let (sx, sy) = ((img.width() as f32 - w as f32 / k) / 2.0, (img.height() as f32 - h as f32 / k) / 2.0);
