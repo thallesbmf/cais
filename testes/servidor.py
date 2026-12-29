@@ -14,6 +14,7 @@ USOS = [
     ("fecha", "janela", {"nome": "notepad", "acao": "fechar"}),
     ("tela", "ver_tela", {}),
     ("lembra", "lembrete", {"minutos": 0.12, "texto": "beber agua"}),
+    ("ocupa", "ocupa_espaco", {"caminho": "C:\\Windows\\Logs"}),
 ]
 LONGA = "Um farol avisa os barcos onde fica a costa. A luz gira, e cada farol tem o seu ritmo. Assim quem navega sabe qual deles esta vendo, mesmo de noite e com chuva."
 

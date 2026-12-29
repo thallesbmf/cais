@@ -425,8 +425,13 @@ if ($arq -eq 0) { $falhas += "Windows+E nao abriu a janela de Arquivos" } else {
   Combina 0x12 0x25; Start-Sleep 2; "Alt+seta volta: '$([Q]::Titulo($arq))'"
   Clique ($q.l + 90) ($q.t + 12 + 30 + 75); Start-Sleep 1
   Clique ($q.l + 90) ($q.t + 12 + 210 + 30 + 45); Start-Sleep 1
-  Clique ($q.r - 8 - 386) ($q.t + 27); Start-Sleep 1; Foto "u-detalhes"
+  Clique ($q.r - 8 - 417) ($q.t + 27); Start-Sleep 1; Foto "u-detalhes"
   "disco: '$([Q]::Titulo($arq))'"
+  # o que ocupa espaco: primeiro contando, depois pronto; clicar na maior pasta entra nela
+  Clique ($q.r - 8 - 386) ($q.t + 27); Start-Sleep 1; Foto "gf-espaco-contando"; Start-Sleep 25; Foto "gg-espaco"
+  $t0 = [Q]::Titulo($arq); Clique ($q.l + 420) ($q.t + 54 + 92 + 10); Start-Sleep 6; $t1 = [Q]::Titulo($arq); "maior pasta do disco: '$t1'"; Foto "gh-espaco-dentro"
+  if ($t0 -eq $t1) { $falhas += "clicar na maior pasta nao entrou nela" }
+  Combina 0x12 0x25; Start-Sleep 2; Clique ($q.r - 8 - 417) ($q.t + 27); Start-Sleep 1; "de volta: '$([Q]::Titulo($arq))'"
   Combina 0x11 0x46; 0x48, 0x4F, 0x53, 0x54, 0x53 | ForEach-Object { Tecla $_ 40 }; Start-Sleep 6; "busca: '$([Q]::Titulo($arq))'"; Foto "v-busca"
   Tecla 0x1B; Start-Sleep 2; "Esc volta: '$([Q]::Titulo($arq))'"
   Clique ($q.r - 260) ($q.b - 90) "d"; Start-Sleep 1; Foto "w-menu"; Tecla 0x1B; Start-Sleep 1
@@ -555,6 +560,7 @@ if (-not (Get-Process | Where-Object { $_.ProcessName -like "*notepad*" })) { $f
 Permitir; Start-Sleep 5; Foto "zx-faro-4-fechou"
 if (Get-Process | Where-Object { $_.ProcessName -like "*notepad*" }) { $falhas += "o Faro nao fechou a janela depois do sim" }
 Pergunta "OLHA A TELA"; Start-Sleep 4; Permitir; Start-Sleep 6; Foto "zx-faro-5-tela"
+Pergunta "O QUE OCUPA ESPACO"; Start-Sleep 6; Foto "zx-faro-5-espaco"
 Pergunta "CONTA DO FAROL"; Start-Sleep -Milliseconds 500; Clique 60 200; Start-Sleep 4; Foto "zx-faro-6-recado"
 Pergunta "ME LEMBRA"; Start-Sleep 4; Clique 60 200; Start-Sleep 9; Foto "zx-faro-7-lembrete"
 # em tela cheia ele sai de vista
@@ -576,6 +582,7 @@ $j = $rg | ForEach-Object { $_ | ConvertFrom-Json }
 if (-not ($j | Where-Object { $_.fotos.Count -and $_.fotos[0] -gt 20000 })) { $falhas += "a foto da tela nao foi junto" } else {
   $b64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes("$reg.jpg")); for ($k = 0; $k -lt $b64.Length; $k += 4000) { Write-Host "FOTO|zz-o-que-o-claude-viu|$($b64.Substring($k, [math]::Min(4000, $b64.Length - $k)))" }
 }
+if (-not ($rg | Select-String "Total: ")) { $falhas += "o Faro nao mediu a pasta" }
 if ($j | Where-Object { $_.fotos.Count -gt 1 }) { $falhas += "uma foto antiga foi mandada de novo" }
 if (-not ($j | Where-Object { $_.tipos -contains "tool_result" -and $_.tipos -contains "thinking" })) { $falhas += "o pensamento nao voltou junto com o resultado da ferramenta" }
 if ($j | Where-Object { @($_.tipos | Where-Object { $_ -eq "thinking" }).Count -gt 1 }) { $falhas += "um pensamento antigo foi mandado de novo" }
