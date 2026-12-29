@@ -319,6 +319,46 @@ struct Ficha {
     desenhados: bool,
 }
 
+impl Ficha {
+    fn nova() -> Ficha {
+        Ficha { quando: Default::default(), medida: None, pedida: false, chances: 3, de_novo: None, procurar: None, desenhados: false }
+    }
+
+    /// É hora de perguntar à janela onde ficam os botões dela? `chegou`: ela acabou de vir para a
+    /// frente.
+    fn perguntar(&mut self, quando: (i32, bool, u32, u32), chegou: bool, agora: Instant) -> bool {
+        let mudou = self.quando != quando;
+        let vez = self.de_novo.is_some_and(|t| agora >= t) || (chegou && !self.desenhados);
+        if self.pedida || !(mudou || vez) {
+            return false;
+        }
+        if mudou {
+            (self.quando, self.desenhados) = (quando, false);
+            self.chances = self.chances.max(1);
+        }
+        (self.pedida, self.de_novo) = (true, None);
+        true
+    }
+
+    fn resposta(&mut self, a: Achado) {
+        self.pedida = false;
+        if let Achado::Botoes(m) = a {
+            (self.medida, self.chances, self.procurar, self.desenhados) = (Some(m), 0, None, false);
+            return;
+        }
+        // o que já foi achado olhando a tela continua valendo: sem isso as bolinhas piscariam a
+        // cada pergunta
+        if a == Achado::Nada && !self.desenhados {
+            self.medida = None;
+            self.procurar = Some((daqui(260), 7));
+        }
+        if self.chances > 0 {
+            self.chances -= 1;
+            self.de_novo = Some(daqui(1500));
+        }
+    }
+}
+
 /// O mouse desceu no espaço vazio ao lado das bolinhas: dali a janela é arrastada.
 #[derive(Clone, Copy)]
 struct Puxada {
@@ -482,20 +522,8 @@ impl Botoes {
     }
 
     pub fn medida_chegou(&mut self, h: isize, a: Achado) {
-        let Some(f) = self.fichas.get_mut(&h) else { return };
-        f.pedida = false;
-        match a {
-            Achado::Botoes(m) => (f.medida, f.chances, f.procurar, f.desenhados) = (Some(m), 0, None, false),
-            Achado::Nada | Achado::Ocupada => {
-                if a == Achado::Nada {
-                    f.medida = None;
-                    f.procurar = Some((daqui(260), 7));
-                }
-                if f.chances > 0 {
-                    f.chances -= 1;
-                    f.de_novo = Some(daqui(1500));
-                }
-            }
+        if let Some(f) = self.fichas.get_mut(&h) {
+            f.resposta(a);
         }
     }
 
@@ -521,14 +549,8 @@ impl Botoes {
             let borda = unsafe { GetWindowLongW(v.h, GWL_STYLE) } as u32 & (WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX).0;
             // a largura só importa para janelas estreitas, em que os botões podem se rearrumar
             let quando = ((v.r.right - v.r.left).min(420), maximizada, dpi, borda);
-            let nova = Ficha { quando: Default::default(), medida: None, pedida: false, chances: 3, de_novo: None, procurar: None, desenhados: false };
-            let f = self.fichas.entry(v.h.0 as isize).or_insert(nova);
-            let vez = f.de_novo.is_some_and(|t| agora >= t) || (trocou && v.h == frente && !f.desenhados);
-            if (f.quando != quando || vez) && !f.pedida && arrasto.is_none() {
-                if f.quando != quando {
-                    f.chances = f.chances.max(1);
-                }
-                (f.quando, f.pedida, f.de_novo, f.desenhados) = (quando, true, None, false);
+            let f = self.fichas.entry(v.h.0 as isize).or_insert_with(Ficha::nova);
+            if arrasto.is_none() && f.perguntar(quando, trocou && v.h == frente, agora) {
                 let _ = serv.trabalho.send(Tarefa::Botoes(v.h.0 as isize));
             }
             if trocou && v.h == frente && f.medida.is_none() && f.procurar.is_none() && !f.pedida {
@@ -541,7 +563,13 @@ impl Botoes {
                 if livre {
                     f.medida = copiar_da_tela(&c).and_then(|mut t| achar_desenhados(t.bytes(), c.right - c.left, c.bottom - c.top, dpi as f32 / 96.0));
                     f.desenhados = f.medida.is_some();
-                    f.procurar = (vezes > 1 && f.medida.is_none()).then(|| (daqui(1300), vezes - 1));
+                    // a janela pode ainda estar aparecendo: as primeiras tentativas vêm logo em seguida
+                    let espera = match vezes {
+                        7 => 300,
+                        6 => 450,
+                        _ => 1300,
+                    };
+                    f.procurar = (vezes > 1 && f.medida.is_none()).then(|| (daqui(espera), vezes - 1));
                     crate::registro::detalhar(|| format!("botões desenhados em {:?}: {:?}", classe(v.h), f.medida));
                 }
             }
@@ -633,7 +661,19 @@ impl Botoes {
 
     /// Há uma cor para olhar daqui a pouco, ou algo se mexendo.
     pub fn ocupado(&self) -> bool {
-        self.arrasto.is_some() || self.puxada.is_some() || self.lista.iter().any(|u| u.sujo || u.olhar.is_some())
+        self.arrasto.is_some() || self.puxada.is_some() || self.busca().is_some() || self.lista.iter().any(|u| u.sujo || u.olhar.is_some())
+    }
+
+    /// Quando procurar os botões da janela da frente, se for por agora. Passou muito da hora,
+    /// algo está na frente deles, e a volta de cada segundo dá conta.
+    fn busca(&self) -> Option<Instant> {
+        let f = self.fichas.get(&(self.frente.0 as isize)).filter(|f| f.medida.is_none())?;
+        let (agora, perto) = (Instant::now(), Duration::from_millis(500));
+        f.procurar.map(|p| p.0).filter(|t| *t < agora + perto && agora < *t + perto)
+    }
+
+    pub fn hora_de_procurar(&self) -> bool {
+        self.busca().is_some_and(|t| Instant::now() >= t)
     }
 
     // ------------------------------------------------------------ mouse
@@ -1016,6 +1056,37 @@ mod testes {
         let so_texto = pedaco(CANTO.0 as usize, CANTO.1 as usize, |x, y| if y > 10 && y < 22 && x % 5 < 2 { 0xFFFFFF } else { 0 });
         assert_eq!(achar_desenhados(&so_texto, CANTO.0 as i32, CANTO.1 as i32, 1.0), None);
         assert_eq!(achar_desenhados(&vec![30; (CANTO.0 * CANTO.1) as usize * 4], CANTO.0 as i32, CANTO.1 as i32, 1.0), None);
+    }
+
+    /// Uma janela que não sabe dizer onde estão os botões dela é perguntada mais vezes, e as
+    /// bolinhas achadas pelo desenho não somem no meio.
+    #[test]
+    fn bolinhas_nao_piscam() {
+        let m = Medida { esquerda: 108, direita: 0, alto: 32, minimiza: true, maximiza: true };
+        let (jeito, depois) = ((420, false, 96, 1), Instant::now() + Duration::from_secs(5));
+        let mut f = Ficha::nova();
+        assert!(f.perguntar(jeito, true, Instant::now()) && !f.perguntar(jeito, true, depois));
+        f.resposta(Achado::Nada);
+        assert!(f.medida.is_none() && f.procurar.is_some());
+        // achadas olhando a tela
+        (f.medida, f.desenhados, f.procurar) = (Some(m), true, None);
+        let mut vezes = 0;
+        while f.perguntar(jeito, true, depois) {
+            f.resposta(Achado::Nada);
+            assert!(f.medida == Some(m) && f.procurar.is_none());
+            vezes += 1;
+        }
+        assert_eq!(vezes, 3);
+        // maximizada, a janela é olhada de novo
+        assert!(f.perguntar((420, true, 96, 1), false, depois));
+        f.resposta(Achado::Nada);
+        assert!(f.medida.is_none() && f.procurar.is_some());
+        // e se ela souber responder, vale a resposta
+        (f.medida, f.desenhados, f.procurar) = (Some(m), true, None);
+        assert!(f.perguntar((420, true, 96, 1), false, depois));
+        let certa = Medida { esquerda: 139, ..m };
+        f.resposta(Achado::Botoes(certa));
+        assert!(f.medida == Some(certa) && !f.desenhados && !f.perguntar((420, true, 96, 1), false, depois));
     }
 
     /// Com `CAIS_CANTOS`, confere fotos de verdade: arquivos com largura, altura e os pixels.
