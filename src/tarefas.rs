@@ -51,6 +51,11 @@ pub fn ferramentas() -> J {
         ferramenta("abrir_site", "Abre um endereço no navegador. Para pesquisar, use https://www.google.com/search?q=...", vec![("endereco", texto("Endereço completo, com https://"), true)]),
         ferramenta("buscar_arquivos", "Procura arquivos e pastas da pessoa pelo nome. Devolve os caminhos.", vec![("texto", texto("Parte do nome"), true)]),
         ferramenta("abrir_arquivo", "Abre um arquivo ou pasta que buscar_arquivos encontrou.", vec![("caminho", texto("Caminho completo, igual ao que a busca devolveu"), true)]),
+        ferramenta(
+            "ocupa_espaco",
+            "Mede quanto cada pasta e arquivo dentro de um lugar ocupa no disco, do maior para o menor. Para achar o que enche o disco, comece por C:\\ e desça nas maiores. Não apaga nada.",
+            vec![("caminho", texto("Pasta ou disco, como C:\\. Sem ele, a pasta da pessoa"), false)],
+        ),
         ferramenta("volume", "Muda o volume do computador, ou tira e põe o som.", vec![("nivel", numero("De 0 a 100"), false), ("mudo", sim_ou_nao("true tira o som; false devolve"), false)]),
         ferramenta("brilho", "Muda o brilho da tela.", vec![("nivel", numero("De 0 a 100"), true)]),
         ferramenta("musica", "Controla a música ou o vídeo que está tocando.", vec![("acao", um_de(&["tocar_ou_pausar", "proxima", "anterior"]), true)]),
@@ -109,7 +114,7 @@ fn e_de_ler(caminho: &str) -> bool {
 /// senha do Windows ao outro lado. E dois-pontos no meio escondem um arquivo dentro de outro.
 fn caminho_daqui(c: &str) -> bool {
     let b = c.as_bytes();
-    b.len() > 3 && b[0].is_ascii_alphabetic() && &b[1..3] == b":\\" && !c[2..].contains(':')
+    b.len() >= 3 && b[0].is_ascii_alphabetic() && &b[1..3] == b":\\" && !c[2..].contains(':')
 }
 
 fn endereco_bom(s: &str) -> Option<String> {
@@ -306,6 +311,20 @@ impl Cais {
                 }
                 self.abrir_por_fora(c.to_string());
                 Feito(format!("Abriu {nome}"), "Aberto.".into())
+            }
+            "ocupa_espaco" => {
+                let c = if t("caminho").is_empty() { std::env::var("USERPROFILE").unwrap_or_default() } else { t("caminho").to_string() };
+                let p = std::path::PathBuf::from(&c);
+                if !caminho_daqui(&c) || !p.is_dir() {
+                    return Nao("Essa pasta não existe.".into());
+                }
+                self.ia_leu = true;
+                let (id, linha) = (id.to_string(), self.serv.recado_ao_claude());
+                std::thread::spawn(move || {
+                    let texto = tamanhos::relatorio(&p, Duration::from_secs(20));
+                    let _ = linha.send(Fala::Resultado { id, texto, erro: false, imagem: None });
+                });
+                Depois(format!("Mediu {c}"))
             }
             "volume" => {
                 if let Some(m) = a.em("mudo").b() {

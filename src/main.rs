@@ -36,6 +36,7 @@ mod midia;
 mod notas;
 mod registro;
 mod sistema;
+mod tamanhos;
 mod tarefas;
 mod teclado;
 mod texto;

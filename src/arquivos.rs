@@ -37,6 +37,10 @@ use crate::sistema;
 use crate::texto::*;
 use crate::ui::*;
 
+mod espaco;
+use crate::tamanhos::{legivel, Conta};
+use espaco::Espaco;
+
 pub const CLASSE: PCWSTR = w!("CaisArquivos");
 const CAIXA: PCWSTR = w!("CaisArquivosLista");
 const LADO: f32 = 212.0;
@@ -52,6 +56,9 @@ enum A {
     Avancar,
     Trilha(usize),
     Modo(Modo),
+    /// Mostra ou tira "o que ocupa espaço".
+    Espaco,
+    Linha(usize),
     Mais,
     PastaNova,
     Busca,
@@ -106,6 +113,7 @@ enum E {
     Dpi,
     Tema,
     Relogio,
+    Quadro,
     Voltar,
     Avancar,
 }
@@ -121,6 +129,8 @@ enum Depois {
     PastaNova,
     Focar,
     Marcar(String),
+    /// Mostra ou esconde a lista do Windows.
+    Lista(bool),
 }
 
 thread_local! {
@@ -351,6 +361,12 @@ struct Janela {
     apertada: Option<Zona<A>>,
     zonas: Vec<Zona<A>>,
     itens: (i32, i32),
+    espaco: Option<Espaco>,
+    /// O relógio rápido está ligado, e quando foi o último quadro.
+    animando: Option<Instant>,
+    /// O que está marcado na lista, desde quando, e quanto isso pesa.
+    marcados: (Vec<std::path::PathBuf>, Instant),
+    peso: Option<Conta>,
     /// Arquivo para marcar assim que a pasta abrir.
     marcar: Option<String>,
     na_frente: bool,
@@ -430,6 +446,10 @@ impl Janela {
                 apertada: None,
                 zonas: vec![],
                 itens: (0, 0),
+                espaco: None,
+                animando: None,
+                marcados: (vec![], Instant::now()),
+                peso: None,
                 marcar: None,
                 na_frente: true,
                 sujo: true,
@@ -488,8 +508,13 @@ impl Janela {
         let Some(v) = self.vista() else { return };
         let n = |q: _SVGIO| unsafe { v.ItemCount(q) }.unwrap_or(0);
         let novo = (n(SVGIO_ALLVIEW), n(SVGIO_SELECTION));
-        self.sujo |= novo != self.itens;
+        let mudou = novo != self.itens;
+        self.sujo |= mudou;
         self.itens = novo;
+        if self.espaco.is_some() {
+            return;
+        }
+        self.pesar(&v, mudou);
         // a roda do mouse com Ctrl muda o tamanho direto na lista
         let (mut m, mut t) = (FVM_ICON, 0);
         if unsafe { v.GetViewModeAndIconSize(&mut m, &mut t) }.is_ok() {
@@ -504,6 +529,55 @@ impl Janela {
                     self.icones = t;
                 }
                 self.guardar();
+            }
+        }
+    }
+
+    /// Soma o tamanho do que está marcado, pastas inclusive, sem pressa e sem incomodar o disco.
+    fn pesar(&mut self, v: &IFolderView2, mudou: bool) {
+        if self.itens.1 == 0 {
+            self.sujo |= self.peso.take().is_some();
+            self.marcados.0.clear();
+            return;
+        }
+        // com muita coisa marcada, só olha de novo quando a quantidade muda
+        if mudou || self.itens.1 <= 40 {
+            let agora = marcados(v);
+            if agora != self.marcados.0 {
+                (self.marcados, self.peso) = ((agora, Instant::now()), None);
+            }
+        }
+        match &self.peso {
+            Some(p) => self.sujo |= !p.pronta(),
+            None if !self.marcados.0.is_empty() && self.marcados.1.elapsed() > Duration::from_millis(300) => {
+                (self.peso, self.sujo) = (Some(Conta::nova(&self.marcados.0, true)), true);
+            }
+            None => {}
+        }
+    }
+
+    /// Liga e desliga "o que ocupa espaço" para a pasta aberta.
+    fn ver_espaco(&mut self, sim: bool) {
+        if sim {
+            let p = self.atual.as_ref().filter(|_| !self.buscando).map(|i| nome_de(i, SIGDN_FILESYSPATH)).filter(|p| !p.is_empty());
+            self.espaco = Some(Espaco::novo(p.map(Into::into)));
+            self.animar(true);
+        } else {
+            self.espaco = None;
+        }
+        depois(Depois::Lista(!sim));
+        self.sujo = true;
+    }
+
+    /// Liga o relógio rápido só enquanto há movimento.
+    fn animar(&mut self, sim: bool) {
+        if sim != self.animando.is_some() {
+            self.animando = sim.then(Instant::now);
+            unsafe {
+                match sim {
+                    true => _ = SetTimer(Some(self.h), 2, 15, None),
+                    false => _ = KillTimer(Some(self.h), 2),
+                }
             }
         }
     }
@@ -560,6 +634,9 @@ impl Janela {
                 if self.mouse.is_some_and(|m| m.0 < LADO) {
                     self.rolou -= d as f32 / 120.0 * 46.0;
                     self.sujo = true;
+                } else if let Some(x) = &mut self.espaco {
+                    x.rolar(d as f32 / 120.0, self.alt as f32 / self.e - TOPO - PE);
+                    self.animar(true);
                 }
             }
             E::Letra(c) if self.foco_busca => {
@@ -610,6 +687,12 @@ impl Janela {
                     self.contar();
                 }
                 self.sujo |= self.foco_busca;
+            }
+            E::Quadro => {
+                let dt = self.animando.replace(Instant::now()).map_or(0.016, |t| t.elapsed().as_secs_f32().min(0.05));
+                let (desenha, segue) = self.espaco.as_mut().map_or((false, false), |x| x.passo(dt));
+                self.sujo |= desenha;
+                self.animar(segue);
             }
             E::Voltar => self.viajar(-1),
             E::Avancar => self.viajar(1),
@@ -694,6 +777,9 @@ impl Janela {
         if let Some(m) = self.marcar.take() {
             depois(Depois::Marcar(m));
         }
+        if self.espaco.is_some() {
+            self.ver_espaco(true);
+        }
         self.contar();
         self.sujo = true;
     }
@@ -714,7 +800,26 @@ impl Janela {
             }
             A::Voltar => self.viajar(-1),
             A::Avancar => self.viajar(1),
+            A::Espaco => {
+                self.ver_espaco(self.espaco.is_none());
+                if self.espaco.is_none() {
+                    depois(Depois::Focar);
+                }
+            }
+            A::Linha(n) => match self.espaco.as_ref().and_then(|x| x.alvo(n)) {
+                Some((p, true)) => item_de(&p.to_string_lossy()).into_iter().for_each(|i| depois(Depois::Ir(i))),
+                // um arquivo: volta para a lista, com ele marcado
+                Some((p, false)) => {
+                    self.ver_espaco(false);
+                    depois(Depois::Marcar(p.to_string_lossy().into()));
+                    depois(Depois::Focar);
+                }
+                None => {}
+            },
             A::Modo(m) => {
+                if self.espaco.is_some() {
+                    self.ver_espaco(false);
+                }
                 self.modo = m;
                 self.guardar();
                 depois(Depois::Ajeitar(m, self.icones));
@@ -759,6 +864,9 @@ impl Janela {
             ui.caixa(Ret::novo(LADO, 0.0, 1.0 / e, h), 0.0, self.tinta(if self.escuro { 0.10 } else { 0.12 }));
             self.alto(&mut ui, w);
             self.pe(&mut ui, w, h);
+            if let Some(x) = &self.espaco {
+                x.desenhar(&mut ui, Ret::novo(LADO + 1.0, TOPO, w - LADO - 1.0, h - TOPO - PE), |a| self.tinta(a), self.acento);
+            }
             zonas = std::mem::take(&mut ui.zonas);
             if let Some(z) = zonas.iter().find(|z| z.acao == A::Maximizar) {
                 verde = em_pixels(&z.r, e);
@@ -855,15 +963,16 @@ impl Janela {
         self.botao(ui, Ico::PastaNova, x - 34.0, 17.0, A::PastaNova, !self.buscando);
         x -= 34.0 + 30.0;
 
-        let r = Ret::novo(x - 96.0, cy - 14.0, 96.0, 28.0);
+        let r = Ret::novo(x - 126.0, cy - 14.0, 126.0, 28.0);
         ui.caixa(r, 9.0, self.tinta(0.07));
-        for (n, (m, i)) in [(Modo::Icones, Ico::Grade), (Modo::Lista, Ico::Linhas), (Modo::Detalhes, Ico::Lista)].into_iter().enumerate() {
-            let q = Ret::novo(r.x + 2.0 + 30.66 * n as f32, r.y + 2.0, 30.66, 24.0);
-            let s = ui.zona(q, A::Modo(m));
-            if m == self.modo || s {
-                ui.caixa(q, 7.5, self.tinta(if m == self.modo { 0.17 } else { 0.06 }));
+        for (n, (a, i)) in [(A::Modo(Modo::Icones), Ico::Grade), (A::Modo(Modo::Lista), Ico::Linhas), (A::Modo(Modo::Detalhes), Ico::Lista), (A::Espaco, Ico::Barras)].into_iter().enumerate() {
+            let q = Ret::novo(r.x + 2.0 + 30.5 * n as f32, r.y + 2.0, 30.5, 24.0);
+            let s = ui.zona(q, a);
+            let este = if self.espaco.is_some() { a == A::Espaco } else { a == A::Modo(self.modo) };
+            if este || s {
+                ui.caixa(q, 7.5, self.tinta(if este { 0.17 } else { 0.06 }));
             }
-            ui.icone(i, q.cx(), cy, 14.0, self.tinta(if m == self.modo { 0.95 } else { 0.6 }));
+            ui.icone(i, q.cx(), cy, 14.0, self.tinta(if este { 0.95 } else { 0.6 }));
         }
         ui.texto(&self.nome, LADO + 80.0, cy, 15.0, FORTE, self.tinta(0.96), (r.x - LADO - 96.0).max(20.0));
     }
@@ -871,14 +980,17 @@ impl Janela {
     fn pe(&self, ui: &mut Ui<A>, w: f32, h: f32) {
         let cy = h - PE / 2.0;
         ui.caixa(Ret::novo(LADO + 1.0, h - PE, w - LADO, 1.0 / self.e), 0.0, self.tinta(0.08));
-        let (n, m) = self.itens;
-        let conta = match (n, m) {
+        let (n, m) = self.espaco.as_ref().map_or(self.itens, |x| (x.quantos() as i32, 0));
+        let mut conta = match (n, m) {
             (1, 0) => "1 item".to_string(),
             (n, 0) => format!("{n} itens"),
             (n, m) => format!("{m} de {n} marcados"),
         };
+        if let Some(t) = self.peso.as_ref().filter(|_| m > 0).map(|p| p.total()) {
+            conta += &format!(", {}{}", legivel(t.bytes), if t.pronto { "" } else { "..." });
+        }
         let mut x = w - 16.0;
-        if self.modo == Modo::Icones {
+        if self.modo == Modo::Icones && self.espaco.is_none() {
             let r = Ret::novo(x - 96.0, cy - 3.0, 96.0, 6.0);
             let v = (self.icones - 48) as f32 / 208.0;
             let sobre = ui.zona_arrasta(r.folga(7.0), A::Tamanho);
@@ -886,7 +998,7 @@ impl Janela {
             ui.circulo(r.x + r.w * v.clamp(0.0, 1.0), cy, if sobre { 6.5 } else { 5.5 }, self.tinta(0.85));
             x = r.x - 18.0;
         }
-        ui.texto_dir(&conta, x, cy, 11.5, NORMAL, self.tinta(0.6), 170.0);
+        ui.texto_dir(&conta, x, cy, 11.5, NORMAL, self.tinta(0.6), 260.0);
         let limite = x - self.tipos.larg(&conta, 11.5, NORMAL) - 24.0;
 
         // o caminho, com os primeiros pedaços sumindo se não couberem
@@ -1013,12 +1125,28 @@ fn fazer(d: Depois) {
             }
             Depois::Menu(x, y) => menu(h, &lista, pasta, x, y),
             Depois::Marcar(m) => marcar_item(&lista, std::path::Path::new(&m), false),
+            Depois::Lista(sim) => {
+                let _ = ShowWindow(caixa, if sim { SW_SHOWNA } else { SW_HIDE });
+                if !sim {
+                    let _ = SetFocus(Some(h));
+                }
+            }
+            Depois::Focar if !IsWindowVisible(caixa).as_bool() => {}
             Depois::Focar => {
                 if let Ok(v) = lista.GetCurrentView::<IShellView>() {
                     let _ = v.UIActivate(SVUIA_ACTIVATE_FOCUS.0 as u32);
                 }
             }
         }
+    }
+}
+
+/// Os caminhos do que está marcado na lista.
+fn marcados(v: &IFolderView2) -> Vec<std::path::PathBuf> {
+    unsafe {
+        let Ok(a) = v.Items::<IShellItemArray>(SVGIO_SELECTION) else { return vec![] };
+        let n = a.GetCount().unwrap_or(0).min(4000);
+        (0..n).filter_map(|i| a.GetItemAt(i).ok()).map(|i| nome_de(&i, SIGDN_FILESYSPATH)).filter(|p| !p.is_empty()).map(Into::into).collect()
     }
 }
 
@@ -1326,7 +1454,7 @@ unsafe extern "system" fn procedimento(h: HWND, m: u32, w: WPARAM, l: LPARAM) ->
             anotar(E::Dpi);
         },
         WM_SETTINGCHANGE | WM_THEMECHANGED | WM_DWMCOLORIZATIONCOLORCHANGED => anotar(E::Tema),
-        WM_TIMER => anotar(E::Relogio),
+        WM_TIMER => anotar(if w.0 == 2 { E::Quadro } else { E::Relogio }),
         WM_CLOSE => {
             com(|j| j.guardar());
             unsafe {
