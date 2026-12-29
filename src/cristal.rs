@@ -1,11 +1,13 @@
 //! Vidro de verdade: mostra, desfocado, o que estiver atrás da janela. Quem desfoca é o próprio
 //! Windows, na placa de vídeo, então acompanha vídeos e janelas em movimento sem custo aqui.
 //!
-//! Cada vidro é uma janela separada, logo abaixo da janela desenhada por nós.
+//! Cada vidro é uma janela separada, logo abaixo da janela desenhada por nós. Há dois jeitos de
+//! pedir o desfoque, e nem todo computador aceita os dois; `Olho` confere se funcionou.
 use windows::core::*;
 use windows::System::DispatcherQueueController;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
+use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::*;
 use windows::Win32::System::WinRT::Composition::ICompositorDesktopInterop;
 use windows::Win32::System::WinRT::*;
@@ -54,22 +56,73 @@ pub struct Placa {
     pub alfa: f32,
 }
 
+/// Como pedir o desfoque ao Windows, do melhor para o mais simples.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Modo {
+    /// O compositor: bordas lisas em qualquer formato.
+    Compositor,
+    /// O efeito antigo das janelas, recortado no formato da placa.
+    Acento,
+    /// Nenhum dos dois funciona aqui.
+    Nenhum,
+}
+
+impl Modo {
+    pub fn seguinte(self) -> Modo {
+        match self {
+            Modo::Compositor => Modo::Acento,
+            _ => Modo::Nenhum,
+        }
+    }
+}
+
+enum Fundo {
+    Compositor { _alvo: DesktopWindowTarget, visual: SpriteVisual, corte: RectangleClip },
+    Acento,
+}
+
 pub struct Cristal {
     h: HWND,
-    _alvo: DesktopWindowTarget,
-    visual: SpriteVisual,
-    corte: RectangleClip,
+    fundo: Fundo,
     janela: RECT,
     placa: Option<Placa>,
     visivel: bool,
 }
 
+/// Liga o desfoque antigo. A chamada não é documentada, mas é a mesma desde o Windows 10.
+unsafe fn acentuar(h: HWND) -> Result<()> {
+    #[repr(C)]
+    struct Politica {
+        estado: i32,
+        opcoes: u32,
+        cor: u32,
+        animacao: u32,
+    }
+    #[repr(C)]
+    struct Dado {
+        qual: u32,
+        valor: *mut core::ffi::c_void,
+        tam: usize,
+    }
+    type Definir = unsafe extern "system" fn(HWND, *mut Dado) -> BOOL;
+    unsafe {
+        let d = GetModuleHandleW(w!("user32.dll"))?;
+        let f = GetProcAddress(d, s!("SetWindowCompositionAttribute")).ok_or_else(Error::from_win32)?;
+        let definir: Definir = std::mem::transmute(f);
+        // 4 = acrílico, com uma tinta quase transparente
+        let mut p = Politica { estado: 4, opcoes: 0, cor: 0x01000000, animacao: 0 };
+        let mut v = Dado { qual: 19, valor: &mut p as *mut _ as *mut _, tam: size_of::<Politica>() };
+        definir(h, &mut v).ok()
+    }
+}
+
 impl Cristal {
-    pub fn novo(o: &Oficina, titulo: PCWSTR) -> Result<Cristal> {
+    pub fn novo(o: &Oficina, titulo: PCWSTR, modo: Modo) -> Result<Cristal> {
         unsafe {
             let inst = GetModuleHandleW(None)?;
+            let ex = if modo == Modo::Compositor { WS_EX_NOREDIRECTIONBITMAP } else { WINDOW_EX_STYLE(0) };
             let h = CreateWindowExW(
-                WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
+                ex | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
                 CLASSE,
                 titulo,
                 WS_POPUP,
@@ -82,52 +135,72 @@ impl Cristal {
                 Some(inst.into()),
                 None,
             )?;
-            let montar = || -> Result<Cristal> {
+            let montar = || -> Result<Fundo> {
                 let sim = BOOL(1);
                 let p = &sim as *const BOOL as *const _;
+                let _ = DwmSetWindowAttribute(h, DWMWA_TRANSITIONS_FORCEDISABLED, p, 4);
+                if modo != Modo::Compositor {
+                    acentuar(h)?;
+                    return Ok(Fundo::Acento);
+                }
                 // sem isto o Windows entrega um fundo preto em vez do que está atrás
                 DwmSetWindowAttribute(h, DWMWA_USE_HOSTBACKDROPBRUSH, p, 4)?;
-                let _ = DwmSetWindowAttribute(h, DWMWA_TRANSITIONS_FORCEDISABLED, p, 4);
                 let alvo = o.c.cast::<ICompositorDesktopInterop>()?.CreateDesktopWindowTarget(h, false)?;
                 let visual = o.c.CreateSpriteVisual()?;
                 visual.SetBrush(&o.c.CreateHostBackdropBrush()?)?;
                 let corte = o.c.CreateRectangleClip()?;
                 visual.SetClip(&corte)?;
                 alvo.SetRoot(&visual)?;
-                Ok(Cristal { h, _alvo: alvo, visual, corte, janela: RECT::default(), placa: None, visivel: false })
+                Ok(Fundo::Compositor { _alvo: alvo, visual, corte })
             };
-            montar().inspect_err(|_| _ = DestroyWindow(h))
+            match montar() {
+                Ok(fundo) => Ok(Cristal { h, fundo, janela: RECT::default(), placa: None, visivel: false }),
+                Err(e) => {
+                    let _ = DestroyWindow(h);
+                    Err(e)
+                }
+            }
         }
     }
 
-    /// Põe o vidro no lugar. `janela` é o espaço reservado, que muda pouco; `p` é a placa em si.
-    pub fn por(&mut self, janela: RECT, p: Placa, abaixo_de: HWND) {
+    /// Põe o vidro no lugar. `espaco` é a área reservada, que muda pouco; `p` é a placa em si.
+    pub fn por(&mut self, espaco: RECT, p: Placa, abaixo_de: HWND) {
+        let antes = self.placa.replace(p);
+        let janela = match self.fundo {
+            Fundo::Compositor { .. } => espaco,
+            Fundo::Acento => {
+                let (x, y) = (p.x.round() as i32, p.y.round() as i32);
+                RECT { left: x, top: y, right: x + p.w.round().max(1.0) as i32, bottom: y + p.h.round().max(1.0) as i32 }
+            }
+        };
         if self.janela != janela {
+            let (w, h) = (janela.right - janela.left, janela.bottom - janela.top);
+            let mudou = (w, h) != (self.janela.right - self.janela.left, self.janela.bottom - self.janela.top);
             self.janela = janela;
-            self.placa = None;
             unsafe {
-                let (w, h) = (janela.right - janela.left, janela.bottom - janela.top);
                 let _ = SetWindowPos(self.h, Some(abaixo_de), janela.left, janela.top, w, h, SWP_NOACTIVATE);
+                if mudou && matches!(self.fundo, Fundo::Acento) {
+                    let d = (p.raio * 2.0) as i32;
+                    SetWindowRgn(self.h, Some(CreateRoundRectRgn(0, 0, w + 1, h + 1, d, d)), true);
+                }
             }
         }
-        if self.placa != Some(p) {
-            self.placa = Some(p);
+        if let (true, Fundo::Compositor { visual, corte, .. }) = (antes != Some(p), &self.fundo) {
             let r = Vector2 { X: p.raio, Y: p.raio };
-            let _ = self.visual.SetSize(Vector2 { X: p.w.max(0.0), Y: p.h.max(0.0) });
-            let _ = self.visual.SetOffset(Vector3 { X: p.x - janela.left as f32, Y: p.y - janela.top as f32, Z: 0.0 });
-            let _ = self.visual.SetOpacity(p.alfa.clamp(0.0, 1.0));
-            let c = &self.corte;
-            let _ = c.SetRight(p.w.max(0.0)).and_then(|_| c.SetBottom(p.h.max(0.0)));
+            let _ = visual.SetSize(Vector2 { X: p.w.max(0.0), Y: p.h.max(0.0) });
+            let _ = visual.SetOffset(Vector3 { X: p.x - janela.left as f32, Y: p.y - janela.top as f32, Z: 0.0 });
+            let _ = visual.SetOpacity(p.alfa.clamp(0.0, 1.0));
+            let _ = corte.SetRight(p.w.max(0.0)).and_then(|_| corte.SetBottom(p.h.max(0.0)));
             for f in [
                 RectangleClip::SetTopLeftRadius,
                 RectangleClip::SetTopRightRadius,
                 RectangleClip::SetBottomLeftRadius,
                 RectangleClip::SetBottomRightRadius,
             ] {
-                let _ = f(c, r);
+                let _ = f(corte, r);
             }
         }
-        self.mostrar(p.alfa > 0.0, abaixo_de);
+        self.mostrar(p.alfa > 0.02, abaixo_de);
     }
 
     pub fn mostrar(&mut self, sim: bool, abaixo_de: HWND) {
@@ -139,6 +212,27 @@ impl Cristal {
             let _ = ShowWindow(self.h, if sim { SW_SHOWNOACTIVATE } else { SW_HIDE });
         }
         self.para_baixo_de(abaixo_de);
+    }
+
+    /// Olha a tela para saber se o Windows entregou mesmo o que está atrás. Onde ele não consegue
+    /// (sem placa de vídeo, por exemplo) o vidro sai preto. `None`: ainda não dá para dizer.
+    pub fn funciona(&self) -> Option<bool> {
+        let p = self.placa.filter(|p| self.visivel && p.alfa > 0.99)?;
+        let claro = |x: f32, y: f32| unsafe {
+            let dc = GetDC(None);
+            let c = GetPixel(dc, x as i32, y as i32).0;
+            ReleaseDC(None, dc);
+            (c & 255).max((c >> 8) & 255).max((c >> 16) & 255)
+        };
+        let alturas = [0.35, 0.5, 0.65].map(|f| p.y + p.h * f);
+        // a beirada da placa, antes do primeiro ícone, contra o que está logo do lado de fora
+        let dentro = alturas.map(|y| claro(p.x + 4.0, y)).into_iter().max()?;
+        let fora = alturas.map(|y| claro(p.x - 26.0, y)).into_iter().min()?;
+        match (dentro, fora) {
+            (d, _) if d > 24 => Some(true),
+            (_, f) if f > 60 => Some(false),
+            _ => None,
+        }
     }
 
     /// Mantém o vidro colado por baixo da janela dona dele.
