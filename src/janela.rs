@@ -4,6 +4,7 @@
 //! Por isso ele só anota o que aconteceu em uma fila; quem trata é o laço principal.
 use std::cell::RefCell;
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tiny_skia::PixmapMut;
 use windows::core::*;
 use windows::Win32::Foundation::*;
@@ -32,6 +33,12 @@ pub const AVISO_TROCA_ABAIXO: u32 = WM_APP + 33;
 pub const AVISO_TROCA_FIM: u32 = WM_APP + 34;
 pub const AVISO_TROCA_DESISTE: u32 = WM_APP + 35;
 pub const AVISO_TROCA_FECHA: u32 = WM_APP + 36;
+/// A tela de bloqueio cobriu tudo, e depois, está indo embora.
+pub const AVISO_MARE: u32 = WM_APP + 40;
+pub const AVISO_MARE_SAI: u32 = WM_APP + 42;
+
+/// Com a tela de bloqueio aberta, nenhuma janela nossa pode passar para cima dela.
+pub static TRANCADO: AtomicBool = AtomicBool::new(false);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Ev {
@@ -384,6 +391,9 @@ impl Camada {
     pub fn para_cima(&self) {
         if self.no_fundo {
             return crate::widget::assentar(&[self.h]);
+        }
+        if TRANCADO.load(Ordering::Relaxed) {
+            return;
         }
         unsafe {
             let _ = SetWindowPos(self.h, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);

@@ -20,6 +20,7 @@ Uma ilha no alto da tela e uma dock embaixo ou em um dos lados, para o Windows 1
 - **Notificações** saindo da própria ilha, com foto, texto e botão para copiar códigos. Um sininho guarda as que chegaram, com o *Não incomodar* do Windows junto.
 - **Widgets** na área de trabalho: bateria (notebook, fones, mouse, controles e até o iPhone), relógio, calendário e música.
 - **Faro**, um assistente com o Claude Haiku: responde perguntas, abre apps, acha arquivos, vê o que está enchendo o disco, muda o volume, marca lembretes e olha a tela quando você deixa. Fica na ilha ou, se você quiser, na tela, como um farolzinho. Usa a sua própria chave da API da Anthropic.
+- **Tela de bloqueio** própria, desligada de fábrica: a maré cobre a tela e deixa um relógio de vidro em cima da água, que reflete o papel de parede. Para voltar, quem pede o PIN é o Windows.
 - **Número de mensagens** em cima dos ícones da dock (Discord, WhatsApp, Telegram...).
 - **Wi-Fi e Bluetooth** com listas próprias, e o aviso de volume na ilha.
 - **Bandeja**: os ícones dos programas (Discord, Steam...) ficam na setinha da ilha.
@@ -34,6 +35,8 @@ Baixe o `Cais.exe` em [Releases](../../releases) e abra. O app ainda não tem as
 Os ajustes e o diário ficam em `%LOCALAPPDATA%\Cais`. O app só usa a internet quando você pergunta algo ao Faro. Nessa hora vão para a API da Anthropic, com a sua chave: a conversa, a hora, o volume, a música que está tocando, as baterias e o que ele precisou olhar (nomes de janelas, de arquivos encontrados ou das maiores pastas). Uma foto da tela só vai quando você permite, uma de cada vez. A chave fica no seu computador, cifrada com a sua conta do Windows. Fechar janelas, abrir programas baixados e desligar o computador também pedem um sim antes.
 
 As notificações são lidas do próprio Windows, e o que elas dizem não é gravado em lugar nenhum. Do teclado, ele só repara se a tecla Windows foi apertada sozinha, no Windows+E, no Alt+Tab e nas teclas de volume; as outras não são guardadas nem olhadas.
+
+A tela de bloqueio do Cais é um enfeite por cima de um computador ainda ligado na sua conta, e por isso ela é desconfiada: se outra janela entrar na frente, se alguém apertar Ctrl+Alt+Del ou se o Cais for encerrado, o Windows se tranca na hora. O PIN é pedido e conferido pelo Windows, e o Cais recebe só o sim ou o não. Para sair do computador por muito tempo, o Windows+L continua sendo a tranca mais forte.
 
 ## Como compilar
 

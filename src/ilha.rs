@@ -32,7 +32,7 @@ const CINZA: f32 = 0.56;
 const VERMELHO: u32 = 0xFF453A;
 const MARGEM: f32 = 44.0;
 /// Chaves de ligar e desligar nos ajustes.
-const CHAVES: usize = 34;
+const CHAVES: usize = 38;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Painel {
@@ -57,6 +57,7 @@ pub enum Aba {
     Mouse,
     Notas,
     Widgets,
+    Bloqueio,
     Ia,
 }
 
@@ -112,6 +113,16 @@ pub enum Ajuste {
     Widget(Qual),
     WidgetsTam,
     BateriaMedio(bool),
+    Mare,
+    MarePin,
+    MareMusica,
+    MareFoto,
+    MareEspera(u32),
+    MareTam,
+    MareTraco,
+    MareVao,
+    MareOndas,
+    MareVer,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -188,6 +199,8 @@ enum Item {
 const ITENS: usize = 9;
 const ORDEM: [Item; ITENS] =
     [Item::Controle, Item::Rede, Item::Volume, Item::Relogio, Item::Ia, Item::Sino, Item::Bateria, Item::Musica, Item::Bandeja];
+/// Cabem as oito abas, uma ao lado da outra.
+const LARG_AJUSTES: f32 = 520.0;
 /// Ícones por linha no painel da bandeja.
 const COLUNAS: usize = 6;
 /// Segundos que o ponteiro pode esperar antes de começar a brincar.
@@ -381,7 +394,7 @@ impl Ilha {
             Painel::Notas => (380.0, self.altura_notas(est)),
             Painel::Assistente => (assistente::LARG, self.ia.altura(est)),
             Painel::Ajustes => (
-                448.0,
+                LARG_AJUSTES,
                 match self.aba {
                     Aba::Ilha => 658.0,
                     Aba::Dock => 722.0,
@@ -389,6 +402,7 @@ impl Ilha {
                     Aba::Mouse => 588.0,
                     Aba::Notas => 384.0,
                     Aba::Widgets => 502.0,
+                    Aba::Bloqueio => 622.0,
                     Aba::Ia if est.cfg.faro => 561.0,
                     Aba::Ia => 437.0,
                 },
@@ -538,6 +552,10 @@ impl Ilha {
             c.faro,
             c.faro_gracas,
             c.faro_abaixa,
+            c.mare,
+            c.mare_pin,
+            c.mare_musica,
+            c.mare_foto,
         ]
     }
 
@@ -790,6 +808,10 @@ impl Ilha {
             A::Ajuste(Ajuste::WidgetsTam) => est.cfg.widgets_tam = ((0.8 + v * 0.8) * 20.0).round() / 20.0,
             A::Ajuste(Ajuste::NotasTempo) => est.cfg.notas_tempo = (3.0 + v * 12.0).round(),
             A::Ajuste(Ajuste::DockZoom) => est.cfg.dock_zoom = ((1.0 + v) * 20.0).round() / 20.0,
+            A::Ajuste(Ajuste::MareTam) => est.cfg.mare_tam = ((0.6 + v * 0.75) * 20.0).round() / 20.0,
+            A::Ajuste(Ajuste::MareTraco) => est.cfg.mare_traco = ((0.6 + v * 0.9) * 20.0).round() / 20.0,
+            A::Ajuste(Ajuste::MareVao) => est.cfg.mare_vao = (10.0 + v * 110.0).round(),
+            A::Ajuste(Ajuste::MareOndas) => est.cfg.mare_ondas = (v * 1.8 * 20.0).round() / 20.0,
             _ => {}
         }
         est.dock_mudou |= matches!(z.acao, A::Ajuste(Ajuste::DockTam | Ajuste::DockZoom | Ajuste::BotoesTam | Ajuste::CursorTam | Ajuste::CursorBalanco | Ajuste::CursorEspera | Ajuste::WidgetsTam | Ajuste::FaroTam));
@@ -878,7 +900,7 @@ impl Ilha {
             }
             A::Bloquear => {
                 self.fechar();
-                sistema::bloquear();
+                est.pede_mare = Some(true);
             }
             A::Suspender => {
                 self.fechar();
@@ -959,6 +981,16 @@ impl Ilha {
                     Ajuste::Faro => est.cfg.faro ^= true,
                     Ajuste::FaroGracas => est.cfg.faro_gracas ^= true,
                     Ajuste::FaroAbaixa => est.cfg.faro_abaixa ^= true,
+                    Ajuste::Mare => est.cfg.mare ^= true,
+                    Ajuste::MarePin => est.cfg.mare_pin ^= true,
+                    Ajuste::MareMusica => est.cfg.mare_musica ^= true,
+                    Ajuste::MareFoto => est.cfg.mare_foto ^= true,
+                    Ajuste::MareEspera(m) => est.cfg.mare_espera = m,
+                    Ajuste::MareTam | Ajuste::MareTraco | Ajuste::MareVao | Ajuste::MareOndas => {}
+                    Ajuste::MareVer => {
+                        est.pede_mare = Some(false);
+                        return false;
+                    }
                     Ajuste::Data => est.cfg.data ^= true,
                     Ajuste::Segundos => est.cfg.segundos ^= true,
                     Ajuste::Barrinhas => est.cfg.barrinhas ^= true,
@@ -1499,7 +1531,7 @@ impl Ilha {
         let (w, c) = (self.pw.alvo, &est.cfg);
         ui.texto("Ajustes", 22.0, 32.0, 18.0, FORTE, branco(1.0), 200.0);
         ui.texto_dir(concat!("Cais ", env!("CARGO_PKG_VERSION")), w - 22.0, 33.0, 12.0, NORMAL, branco(0.38), 160.0);
-        self.escolha(ui, 54.0, &[(Aba::Ilha, "Ilha"), (Aba::Dock, "Dock"), (Aba::Janelas, "Janelas"), (Aba::Mouse, "Mouse"), (Aba::Notas, "Avisos"), (Aba::Widgets, "Widgets"), (Aba::Ia, "IA")].map(|(a, n)| (Ajuste::Aba(a), n, self.aba == a)));
+        self.escolha(ui, 54.0, &[(Aba::Ilha, "Ilha"), (Aba::Dock, "Dock"), (Aba::Janelas, "Janelas"), (Aba::Mouse, "Mouse"), (Aba::Notas, "Avisos"), (Aba::Widgets, "Widgets"), (Aba::Bloqueio, "Bloqueio"), (Aba::Ia, "IA")].map(|(a, n)| (Ajuste::Aba(a), n, self.aba == a)));
         let linhas: &[(usize, Ajuste, &str, &str)] = match self.aba {
             Aba::Ia if c.faro => &[
                 (30, Ajuste::Ia, "Assistente", "Ctrl+Shift+Espaço abre de qualquer lugar"),
@@ -1510,6 +1542,17 @@ impl Ilha {
             Aba::Ia => &[
                 (30, Ajuste::Ia, "Assistente", "Ctrl+Shift+Espaço abre de qualquer lugar"),
                 (31, Ajuste::Faro, "Faro na tela", "Um farolzinho que conversa e ajuda"),
+            ],
+            Aba::Bloqueio => &[
+                (34, Ajuste::Mare, "Tela de bloqueio do Cais", "Em Bloquear e em Ctrl+Alt+L. O Windows+L continua do Windows"),
+                (35, Ajuste::MarePin, "Pedir o PIN para voltar", "Quem pede e confere é o Windows. Desligado, qualquer tecla entra"),
+                (36, Ajuste::MareMusica, "Mostrar a música", ""),
+                (
+                    37,
+                    Ajuste::MareFoto,
+                    "Foto dela na tela do Windows",
+                    if est.foto_recusada { "O Windows não deixou trocar a imagem dele" } else { "O seu papel de parede com a água, no Windows+L e ao ligar o PC" },
+                ),
             ],
             Aba::Widgets => &[
                 (25, Ajuste::Widget(Qual::Bateria), "Bateria", "Notebook, fones, mouse, controle, iPhone..."),
@@ -1606,6 +1649,18 @@ impl Ilha {
             };
             ui.texto(&t, 22.0, y + 110.0, 12.0, NORMAL, branco(0.48), w - 44.0);
             ui.texto("Arraste cada um para onde quiser; um encaixa no outro", 22.0, y + 128.0, 12.0, NORMAL, branco(0.48), w - 44.0);
+        } else if self.aba == Aba::Bloqueio {
+            ui.texto("Bloquear sozinha, com o PC parado", 22.0, y, 13.5, MEDIO, branco(0.96), 300.0);
+            let o = [(0, "Nunca"), (5, "5 min"), (10, "10 min"), (20, "20 min"), (60, "1 hora")];
+            self.escolha(ui, y + 18.0, &o.map(|(m, n)| (Ajuste::MareEspera(m), n, c.mare_espera == m)));
+            self.deslizante(ui, y + 76.0, "Relógio", (c.mare_tam - 0.6) / 0.75, &porcento(c.mare_tam), Ajuste::MareTam);
+            self.deslizante(ui, y + 110.0, "Grossura", (c.mare_traco - 0.6) / 0.9, &porcento(c.mare_traco), Ajuste::MareTraco);
+            self.deslizante(ui, y + 144.0, "Até a água", (c.mare_vao - 10.0) / 110.0, &format!("{:.0}", c.mare_vao), Ajuste::MareVao);
+            self.deslizante(ui, y + 178.0, "Ondas", c.mare_ondas / 1.8, &porcento(c.mare_ondas), Ajuste::MareOndas);
+            let r = Ret::novo(22.0, y + 202.0, w - 44.0, 34.0);
+            let s = ui.zona(r, A::Ajuste(Ajuste::MareVer));
+            ui.caixa(r, 17.0, branco(if s { 0.24 } else { 0.15 }));
+            ui.texto_meio("Ver agora", r.cx(), r.cy(), 13.0, FORTE, branco(0.96), 200.0);
         } else if self.aba == Aba::Ia {
             let y = if c.faro {
                 self.deslizante(ui, y - 6.0, "Tamanho", c.faro_tam - 0.7, &porcento(c.faro_tam), Ajuste::FaroTam);

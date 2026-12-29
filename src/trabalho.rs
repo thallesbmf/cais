@@ -61,6 +61,10 @@ pub enum Nova {
     Baterias(Vec<crate::baterias::Carga>),
     /// Mais um pedaço da conversa com o assistente.
     Claude(u32, crate::claude::Passo),
+    /// O processo da tela de bloqueio terminou, com este código.
+    Mare(i32),
+    /// O Windows aceitou, ou não, a foto dela na tela de bloqueio dele.
+    Foto(bool),
 }
 
 #[derive(Clone)]

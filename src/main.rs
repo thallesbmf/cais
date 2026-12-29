@@ -8,6 +8,7 @@ mod audio;
 mod bandeja;
 mod barra_windows;
 mod baterias;
+mod bloqueio;
 mod bluetooth;
 mod botoes;
 mod busca;
@@ -28,12 +29,14 @@ mod imagens;
 mod inicio;
 mod janela;
 mod janelas_abertas;
+mod mare;
 mod mascote;
 mod menu;
 mod json;
 mod mesa;
 mod midia;
 mod notas;
+mod numeros;
 mod registro;
 mod sistema;
 mod tamanhos;
@@ -90,6 +93,8 @@ const LISTA: usize = 3;
 /// Teclas de volume do teclado, com e sem Shift, Ctrl ou Alt apertados junto.
 /// Ctrl+Shift+Espaço, para falar com o assistente.
 const ATALHO_IA: u32 = 900;
+/// Ctrl+Alt+L, para bloquear com a tela do Cais.
+const ATALHO_MARE: u32 = 901;
 const TECLAS_SOM: [VIRTUAL_KEY; 3] = [VK_VOLUME_UP, VK_VOLUME_DOWN, VK_VOLUME_MUTE];
 const JUNTO: [HOT_KEY_MODIFIERS; 4] = [HOT_KEY_MODIFIERS(0), MOD_SHIFT, MOD_CONTROL, MOD_ALT];
 
@@ -124,6 +129,10 @@ pub struct Estado {
     pub ia_chave: Option<String>,
     /// A pessoa acabou de responder se o assistente pode fazer algo.
     pub ia_permitiu: Option<bool>,
+    /// Pediram a tela de bloqueio: de verdade, ou (`false`) só para ver como ela é.
+    pub pede_mare: Option<bool>,
+    /// O Windows não deixou trocar a imagem da tela de bloqueio dele.
+    pub foto_recusada: bool,
 }
 
 impl Estado {
@@ -152,6 +161,8 @@ impl Estado {
             cargas: vec![],
             ia_chave: claude::fim_da_chave(),
             ia_permitiu: None,
+            pede_mare: None,
+            foto_recusada: false,
         };
         e.atualizar_relogio();
         e
@@ -245,6 +256,9 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).is_some_and(|m| m == "--arquivos") {
         return arquivos::abrir(args.get(2).map(|s| s.as_str()), args.get(3).map(|s| s.as_str()));
+    }
+    if args.get(1).is_some_and(|m| m == "--mare") {
+        std::process::exit(bloqueio::rodar(&args[2..]));
     }
     if let [_, modo, pid] = &args[..] {
         if modo == "--vigia" {
@@ -345,6 +359,17 @@ fn apagar_velhas(eu: &std::path::Path) {
     }
 }
 
+/// A tela de bloqueio do Cais, que roda em outro processo.
+struct Mare {
+    pid: u32,
+    desde: Instant,
+    /// De verdade, e não só para olhar.
+    tranca: bool,
+    /// Já cobriu a tela.
+    cobriu: bool,
+    saindo: bool,
+}
+
 struct Cais {
     central: HWND,
     tipos: Tipos,
@@ -405,6 +430,10 @@ struct Cais {
     faro_avisou: Vec<String>,
     /// O atalho do assistente está registrado.
     atalho_ia: bool,
+    mare: Option<Mare>,
+    atalho_mare: bool,
+    /// O que já foi pedido sobre a foto na tela de bloqueio do Windows.
+    foto: Option<bool>,
 }
 
 impl Cais {
@@ -494,6 +523,9 @@ impl Cais {
             faro: None,
             faro_avisou: vec![],
             atalho_ia: false,
+            mare: None,
+            atalho_mare: false,
+            foto: None,
         })
     }
 
@@ -720,6 +752,109 @@ impl Cais {
         }
     }
 
+    /// Bloqueia o computador, com a tela do Cais ou a do Windows. Com `false`, só mostra como ela é.
+    fn bloquear(&mut self, tranca: bool) {
+        if tranca && !self.est.cfg.mare {
+            return sistema::bloquear();
+        }
+        if self.mare.is_some() {
+            return;
+        }
+        self.fechar_inicio();
+        self.ilha.fechar();
+        self.menu.fechar();
+        self.troca.fechar();
+        self.est.cfg.salvar();
+        let mut filho = match bloqueio::chamar(if tranca { "tela" } else { "ver" }, self.central) {
+            Ok(f) => f,
+            Err(e) => {
+                log!("a tela de bloqueio não abriu: {e}");
+                if tranca {
+                    sistema::bloquear();
+                }
+                return;
+            }
+        };
+        self.mare = Some(Mare { pid: filho.id(), desde: Instant::now(), tranca, cobriu: false, saindo: false });
+        janela::TRANCADO.store(true, Ordering::Relaxed);
+        if let Some(c) = &self.cursor {
+            c.pausar(true);
+        }
+        // nenhum aviso do Windows pode aparecer por cima dela
+        self.canto.ligar(true);
+        let avisa = self.avisa.clone();
+        std::thread::spawn(move || {
+            let fim = filho.wait().ok().and_then(|s| s.code()).unwrap_or(1);
+            avisa.mandar(Nova::Mare(fim));
+        });
+    }
+
+    fn mare_acabou(&mut self, codigo: i32) {
+        let Some(m) = self.mare.take() else { return };
+        janela::TRANCADO.store(false, Ordering::Relaxed);
+        if m.tranca && codigo != 0 {
+            // caiu ou foi encerrada à força: quem tranca agora é o Windows
+            log!("a tela de bloqueio parou no meio ({codigo})");
+            sistema::bloquear();
+        }
+        self.rever_notas();
+        (self.ilha.sujo, self.dock.sujo, self.conferir) = (true, true, true);
+        if !m.tranca {
+            // era só para ver: volta para onde a pessoa estava mexendo
+            self.abrir_ajustes(false);
+            self.ilha.aba = ilha::Aba::Bloqueio;
+        }
+    }
+
+    /// Escondido atrás da tela de bloqueio, o Cais não desenha nada.
+    fn dormindo(&self) -> bool {
+        self.mare.as_ref().is_some_and(|m| m.cobriu && !m.saindo)
+    }
+
+    fn pulso_da_mare(&mut self) {
+        let c = &self.est.cfg;
+        if let Some(m) = self.mare.as_mut().filter(|m| !m.cobriu && m.desde.elapsed() > Duration::from_secs(8)) {
+            log!("a tela de bloqueio não apareceu");
+            m.cobriu = true;
+            if m.tranca {
+                sistema::bloquear();
+            }
+            unsafe {
+                if let Ok(p) = OpenProcess(PROCESS_TERMINATE, false, m.pid) {
+                    let _ = TerminateProcess(p, 0);
+                    let _ = CloseHandle(p);
+                }
+            }
+        } else if c.mare
+            && c.mare_espera > 0
+            && self.mare.is_none()
+            && self.segundos % 5 == 0
+            && sistema::sem_mexer() >= Duration::from_secs(c.mare_espera as u64 * 60)
+            && !self.dock.cheia
+            && !sistema::tela_em_uso()
+            && bloqueio::area_normal()
+        {
+            self.bloquear(true);
+        }
+    }
+
+    /// A foto da maré na tela de bloqueio do Windows segue o ajuste e o papel de parede.
+    fn rever_foto(&mut self, papel_novo: bool) {
+        let quer = self.est.cfg.mare_foto;
+        let mudou = self.foto.replace(quer) != Some(quer);
+        let modo = match quer {
+            true if (mudou || papel_novo) && bloqueio::foto_mudou(self.mon.tudo) => "foto",
+            false if mudou && bloqueio::foto_no_lugar() => "foto-volta",
+            _ => return,
+        };
+        let filho = bloqueio::chamar(modo, self.central);
+        let avisa = self.avisa.clone();
+        std::thread::spawn(move || {
+            let ok = filho.and_then(|mut f| f.wait()).is_ok_and(|s| s.success());
+            avisa.mandar(Nova::Foto(ok));
+        });
+    }
+
     /// Mostra, esconde e redesenha os widgets conforme os ajustes.
     fn rever_widgets(&mut self) {
         let quer = self.est.cfg.widgets[Qual::Bateria as usize].ligado;
@@ -746,6 +881,9 @@ impl Cais {
             if n.urgente && !antigas {
                 // ligação, alarme, lembrete: os botões estão na janela do Windows
                 self.canto.deixar();
+            } else if !antigas && self.mare.is_some() {
+                // com a tela trancada ninguém lê nada; ela espera na lista
+                self.canto.confirmar();
             } else if !antigas && !n.calado && self.ilha.pode_notificar(&self.est) && !notas::quieto() {
                 self.ilha.notificar(n.clone(), &self.est, &self.tipos);
                 self.canto.confirmar();
@@ -797,6 +935,15 @@ impl Cais {
                 match self.atalho_ia {
                     true => _ = RegisterHotKey(Some(self.central), ATALHO_IA as i32, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, VK_SPACE.0 as u32),
                     false => _ = UnregisterHotKey(Some(self.central), ATALHO_IA as i32),
+                }
+            }
+        }
+        if self.est.cfg.mare != self.atalho_mare {
+            self.atalho_mare = self.est.cfg.mare;
+            unsafe {
+                match self.atalho_mare {
+                    true => _ = RegisterHotKey(Some(self.central), ATALHO_MARE as i32, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_L.0 as u32),
+                    false => _ = UnregisterHotKey(Some(self.central), ATALHO_MARE as i32),
                 }
             }
         }
@@ -875,7 +1022,11 @@ impl Cais {
             if std::mem::take(&mut self.est.dock_mudou) {
                 self.aplicar_dock();
             }
-            if std::mem::take(&mut self.conferir) {
+            if let Some(tranca) = self.est.pede_mare.take() {
+                self.bloquear(tranca);
+            }
+            // com a tela de bloqueio na frente, tudo fica como estava antes dela
+            if self.mare.is_none() && std::mem::take(&mut self.conferir) {
                 self.conferir_telas();
             }
 
@@ -892,7 +1043,7 @@ impl Cais {
                 ouvindo = quer;
                 janela::ouvir_cliques(self.central, quer);
             }
-            let quer = self.ilha.precisa_batida(&self.est) || self.inicio.aberto || self.botoes.ocupado() || self.dock.precisa_batida() || self.troca.aberta || self.canto.esperando() || self.faro.as_ref().is_some_and(|f| f.precisa_batida());
+            let quer = !self.dormindo() && (self.ilha.precisa_batida(&self.est) || self.inicio.aberto || self.botoes.ocupado() || self.dock.precisa_batida() || self.troca.aberta || self.canto.esperando() || self.faro.as_ref().is_some_and(|f| f.precisa_batida()));
             if quer != batendo {
                 batendo = quer;
                 unsafe {
@@ -901,6 +1052,14 @@ impl Cais {
                         false => _ = KillTimer(Some(self.central), BATIDA),
                     }
                 }
+            }
+
+            if self.dormindo() {
+                (m_ilha, m_dock, m_menu, m_inicio, m_botoes, m_troca, m_widget, m_faro) = Default::default();
+                unsafe {
+                    let _ = WaitMessage();
+                }
+                continue;
             }
 
             let agora = Instant::now();
@@ -1007,6 +1166,7 @@ impl Cais {
         self.rever_notas();
         self.rever_widgets();
         self.rever_faro();
+        self.rever_foto(false);
         self.botoes.redesenhar();
         self.rever_cursor();
         let sem_barra = self.est.cfg.dock && self.est.cfg.sem_barra;
@@ -1155,6 +1315,10 @@ impl Cais {
 
     /// Devolve `true` para encerrar o app.
     fn tratar(&mut self, ev: Ev) -> bool {
+        // com a tela trancada, os atalhos do Cais não abrem nada
+        if self.mare.is_some() && matches!(ev, Ev::Aviso(AVISO_INICIO | AVISO_ARQUIVOS | AVISO_TROCA..=AVISO_TROCA_FECHA) | Ev::Atalho(ATALHO_IA)) {
+            return false;
+        }
         let (ilha, dock, ini) = (self.ilha.cam.h, self.dock.cam.h, self.inicio.cam.h);
         let (est, serv) = (&mut self.est, &self.serv);
         match ev {
@@ -1320,10 +1484,10 @@ impl Cais {
 
             Ev::Relogio(PULSO) => {
                 self.pulso();
-                return self.segundos % 3 == 0 && trocar_versao();
+                return self.segundos % 3 == 0 && self.mare.is_none() && trocar_versao();
             }
             Ev::Canto(h, e) => {
-                let quer = self.ilha.pode_notificar(est) && !notas::quieto();
+                let quer = self.mare.is_some() || self.ilha.pode_notificar(est) && !notas::quieto();
                 self.canto.recado(h, e, quer);
             }
             Ev::Relogio(BATIDA) => {
@@ -1425,6 +1589,19 @@ impl Cais {
                 self.reservado.1 = 0;
                 est.dock_mudou = true;
             }
+            Ev::Atalho(ATALHO_MARE) => self.bloquear(true),
+            Ev::Aviso(AVISO_MARE) => {
+                if let Some(m) = &mut self.mare {
+                    m.cobriu = true;
+                }
+            }
+            Ev::Aviso(AVISO_MARE_SAI) => {
+                if let Some(m) = &mut self.mare {
+                    m.saindo = true;
+                }
+                (self.ilha.sujo, self.dock.sujo) = (true, true);
+                self.widgets.sujar_todos();
+            }
             Ev::Atalho(ATALHO_IA) => {
                 self.alternar_conversa();
             }
@@ -1467,6 +1644,7 @@ impl Cais {
                 apagar_velhas(&eu);
             }
         }
+        self.pulso_da_mare();
         self.ilha.sujo |= self.est.atualizar_relogio();
         self.ver_lembretes();
         if let Some(f) = &mut self.faro {
@@ -1603,6 +1781,19 @@ impl Cais {
                     self.widgets.vidro = v.clone();
                     self.widgets.sujar_todos();
                     (self.dock.vidro, self.dock.sujo) = (v, true);
+                    // só chega quando o papel de parede ou a tela mudam
+                    self.rever_foto(true);
+                    continue;
+                }
+                Nova::Foto(ok) => {
+                    est.foto_recusada = !ok;
+                    if !ok && est.cfg.mare_foto {
+                        (est.cfg.mare_foto, self.foto) = (false, Some(false));
+                        est.cfg.salvar();
+                    }
+                }
+                Nova::Mare(codigo) => {
+                    self.mare_acabou(codigo);
                     continue;
                 }
             }
@@ -1733,7 +1924,7 @@ impl Cais {
             M::Bloquear | M::Suspender | M::Reiniciar | M::Desligar => {
                 self.fechar_inicio();
                 match a {
-                    M::Bloquear => sistema::bloquear(),
+                    M::Bloquear => self.bloquear(true),
                     M::Suspender => sistema::suspender(),
                     _ => sistema::desligar(a == M::Reiniciar),
                 }

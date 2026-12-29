@@ -194,6 +194,21 @@ pub struct Config {
     pub faro_gracas: bool,
     /// Desce e só espia quando uma janela cobre o lugar dele.
     pub faro_abaixa: bool,
+    /// Quem bloqueia é a tela do Cais, a maré. A do Windows continua no Windows+L.
+    pub mare: bool,
+    /// Para voltar, o Windows pede o PIN; se não, qualquer tecla serve.
+    pub mare_pin: bool,
+    /// Minutos sem ninguém mexer até ela vir sozinha. 0: nunca.
+    pub mare_espera: u32,
+    pub mare_musica: bool,
+    /// O tamanho do relógio e a grossura dele, contando do normal.
+    pub mare_tam: f32,
+    pub mare_traco: f32,
+    /// Do relógio até a água, em uma tela de 819 de altura.
+    pub mare_vao: f32,
+    pub mare_ondas: f32,
+    /// A tela de bloqueio do Windows fica com uma foto da maré.
+    pub mare_foto: bool,
     pub fixados: Vec<Fixado>,
     /// Os apps presos na barra do Windows já foram trazidos uma vez.
     pub importou: bool,
@@ -251,6 +266,15 @@ impl Default for Config {
             faro_tam: 1.0,
             faro_gracas: true,
             faro_abaixa: true,
+            mare: false,
+            mare_pin: true,
+            mare_espera: 0,
+            mare_musica: true,
+            mare_tam: 1.0,
+            mare_traco: 1.0,
+            mare_vao: 56.0,
+            mare_ondas: 1.0,
+            mare_foto: false,
             fixados: vec![],
             importou: false,
         }
@@ -332,6 +356,15 @@ impl Config {
                 "faro_tamanho" => c.faro_tam = v.parse::<f32>().unwrap_or(1.0).clamp(0.7, 1.7),
                 "faro_gracas" => c.faro_gracas = sim,
                 "faro_abaixa" => c.faro_abaixa = sim,
+                "mare" => c.mare = sim,
+                "mare_pin" => c.mare_pin = sim,
+                "mare_espera" => c.mare_espera = v.parse().unwrap_or(0).min(240),
+                "mare_musica" => c.mare_musica = sim,
+                "mare_tamanho" => c.mare_tam = v.parse::<f32>().unwrap_or(1.0).clamp(0.6, 1.35),
+                "mare_traco" => c.mare_traco = v.parse::<f32>().unwrap_or(1.0).clamp(0.6, 1.5),
+                "mare_vao" => c.mare_vao = v.parse::<f32>().unwrap_or(56.0).clamp(10.0, 120.0),
+                "mare_ondas" => c.mare_ondas = v.parse::<f32>().unwrap_or(1.0).clamp(0.0, 1.8),
+                "mare_foto" => c.mare_foto = sim,
                 "importou" => c.importou = sim,
                 "fixado" => c.fixados.extend(Fixado::ler(v)),
                 _ => {
@@ -409,6 +442,9 @@ impl Config {
         s += &format!("widgets_tamanho = {:.2}\nbateria_formato = {formato}\nrelogio_segundos = {}\n", self.widgets_tam, b(self.ponteiro));
         s += &format!("ia = {}\nfaro = {}\nfaro_lugar = {}\nfaro_tamanho = {:.2}\n", b(self.ia), b(self.faro), self.faro_lugar.texto(), self.faro_tam);
         s += &format!("faro_gracas = {}\nfaro_abaixa = {}\n", b(self.faro_gracas), b(self.faro_abaixa));
+        s += &format!("mare = {}\nmare_pin = {}\nmare_espera = {}\nmare_musica = {}\n", b(self.mare), b(self.mare_pin), self.mare_espera, b(self.mare_musica));
+        s += &format!("mare_tamanho = {:.2}\nmare_traco = {:.2}\nmare_vao = {:.0}\nmare_ondas = {:.2}\n", self.mare_tam, self.mare_traco, self.mare_vao, self.mare_ondas);
+        s += &format!("mare_foto = {}\n", b(self.mare_foto));
         for f in &self.fixados {
             s += &format!("fixado = {}\n", f.texto());
         }

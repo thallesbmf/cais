@@ -1,6 +1,6 @@
 [package]
 name = "cais"
-version = "0.11.0"
+version = "0.12.0"
 edition = "2021"
 rust-version = "1.95"
 description = "Ilha e dock para o Windows 11, leves, em Rust"
@@ -14,6 +14,7 @@ demo = []
 tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
 windows-collections = "0.2"
 windows-core = "0.61"
+windows-future = "0.2"
 windows-numerics = "0.2"
 
 [dependencies.windows]
@@ -27,8 +28,11 @@ features = [
     "Foundation_Collections",
     "Media_Control",
     "Networking_Connectivity",
+    "Security_Credentials_UI",
+    "Storage",
     "Storage_Streams",
     "System",
+    "System_UserProfile",
     "UI_Composition",
     "UI_Composition_Desktop",
     "UI_Notifications",
@@ -40,9 +44,13 @@ features = [
     "Win32_Foundation",
     "Win32_Globalization",
     "Win32_Graphics_Direct2D_Common",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
     "Win32_Graphics_DirectComposition",
     "Win32_Graphics_DirectWrite",
     "Win32_Graphics_Dwm",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Gdi",
     "Win32_Graphics_Imaging",
     "Win32_Media_Audio",
@@ -68,9 +76,11 @@ features = [
     "Win32_System_Ole",
     "Win32_System_Power",
     "Win32_System_Registry",
+    "Win32_System_RemoteDesktop",
     "Win32_System_Search",
     "Win32_System_Search_Common",
     "Win32_System_Shutdown",
+    "Win32_System_StationsAndDesktops",
     "Win32_System_SystemInformation",
     "Win32_System_SystemServices",
     "Win32_System_Threading",

@@ -11,7 +11,8 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 /// Quantos pixels da tela cabem em um pixel do vidro.
 pub const PASSO: u32 = 8;
 
-fn arquivo(tela: RECT) -> Option<String> {
+/// O arquivo do papel de parede de um monitor.
+pub fn arquivo(tela: RECT) -> Option<String> {
     unsafe {
         // cada monitor pode ter o seu papel de parede
         if let Ok(d) = CoCreateInstance::<_, IDesktopWallpaper>(&DesktopWallpaper, None, CLSCTX_ALL) {

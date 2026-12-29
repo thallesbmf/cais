@@ -434,7 +434,7 @@ impl Cais {
             }
             "energia" => match t("acao") {
                 "bloquear" => {
-                    sistema::bloquear();
+                    self.est.pede_mare = Some(true);
                     Feito("Bloqueou a tela".into(), "Feito.".into())
                 }
                 "suspender" | "reiniciar" | "desligar" if !pode => Perguntar(
