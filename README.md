@@ -1,6 +1,6 @@
 # Cais
 
-Uma ilha no alto da tela e uma dock embaixo, para o Windows 11. Feito em Rust, sem nada para instalar: um `.exe` só.
+Uma ilha no alto da tela e uma dock embaixo ou em um dos lados, para o Windows 11. Feito em Rust, sem nada para instalar: um `.exe` só.
 
 ![Prévia da ilha](recursos/previa.png)
 
@@ -10,16 +10,16 @@ Uma ilha no alto da tela e uma dock embaixo, para o Windows 11. Feito em Rust, s
 - **Painéis** que crescem da própria ilha: calendário, música, central de controle, som e ajustes.
 - **Volume** com a roda do mouse em cima da ilha. O botão do meio silencia.
 - **Recolhe** em uma linha fina quando uma janela ocupa o lugar dela. Encostar o mouse no alto da tela traz de volta.
-- **Dock** com seus apps, onda de zoom, vidro fosco, menu e lixeira. A barra do Windows fica escondida e volta sozinha quando o Cais fecha.
+- **Dock** com seus apps, onda de zoom, vidro fosco, menu e lixeira. Fica embaixo, na esquerda ou na direita. A barra do Windows fica escondida e volta sozinha quando o Cais fecha.
 - **Menu Iniciar** próprio, com busca de apps, arquivos e ajustes. Abre no botão da dock e na tecla Windows.
 - **Bolinhas** no lugar de minimizar, maximizar e fechar, com ordem, cor e tamanho à sua escolha.
-- **Arquivos**: uma janela própria, com favoritos, discos, busca e as mesmas bolinhas. Abre pela dock e por Windows+E.
+- **Arquivos**: uma janela própria, com favoritos, discos, busca e as mesmas bolinhas. Mostra o que ocupa espaço no disco, da maior pasta para a menor. Abre pela dock e por Windows+E.
 - **Ponteiro do mouse** próprio, que balança no movimento, encolhe no clique e cresce quando você sacode. Parado, ele brinca: dança, pesca, solta pipa, dorme... são 32 números.
 - **Alt+Tab** próprio, com a miniatura viva de cada janela ou só os ícones.
 - **Volume de cada programa**: no painel de som, ou girando a roda do mouse em cima do ícone na dock.
 - **Notificações** saindo da própria ilha, com foto, texto e botão para copiar códigos. Um sininho guarda as que chegaram, com o *Não incomodar* do Windows junto.
 - **Widgets** na área de trabalho: bateria (notebook, fones, mouse, controles e até o iPhone), relógio, calendário e música.
-- **Faro**, um assistente com o Claude Haiku: responde perguntas, abre apps, acha arquivos, muda o volume, marca lembretes e olha a tela quando você deixa. Fica na ilha ou, se você quiser, na tela, como um farolzinho. Usa a sua própria chave da API da Anthropic.
+- **Faro**, um assistente com o Claude Haiku: responde perguntas, abre apps, acha arquivos, vê o que está enchendo o disco, muda o volume, marca lembretes e olha a tela quando você deixa. Fica na ilha ou, se você quiser, na tela, como um farolzinho. Usa a sua própria chave da API da Anthropic.
 - **Número de mensagens** em cima dos ícones da dock (Discord, WhatsApp, Telegram...).
 - **Wi-Fi e Bluetooth** com listas próprias, e o aviso de volume na ilha.
 - **Bandeja**: os ícones dos programas (Discord, Steam...) ficam na setinha da ilha.
@@ -31,7 +31,7 @@ Clique com o botão direito na ilha para abrir os ajustes e para sair.
 
 Baixe o `Cais.exe` em [Releases](../../releases) e abra. O app ainda não tem assinatura digital, então o Windows pode mostrar um aviso azul: clique em **Mais informações** e depois em **Executar assim mesmo**.
 
-Os ajustes e o diário ficam em `%LOCALAPPDATA%\Cais`. O app só usa a internet quando você pergunta algo ao Faro. Nessa hora vão para a API da Anthropic, com a sua chave: a conversa, a hora, o volume, a música que está tocando, as baterias e o que ele precisou olhar (nomes de janelas ou de arquivos encontrados). Uma foto da tela só vai quando você permite, uma de cada vez. A chave fica no seu computador, cifrada com a sua conta do Windows. Fechar janelas, abrir programas baixados e desligar o computador também pedem um sim antes.
+Os ajustes e o diário ficam em `%LOCALAPPDATA%\Cais`. O app só usa a internet quando você pergunta algo ao Faro. Nessa hora vão para a API da Anthropic, com a sua chave: a conversa, a hora, o volume, a música que está tocando, as baterias e o que ele precisou olhar (nomes de janelas, de arquivos encontrados ou das maiores pastas). Uma foto da tela só vai quando você permite, uma de cada vez. A chave fica no seu computador, cifrada com a sua conta do Windows. Fechar janelas, abrir programas baixados e desligar o computador também pedem um sim antes.
 
 As notificações são lidas do próprio Windows, e o que elas dizem não é gravado em lugar nenhum. Do teclado, ele só repara se a tecla Windows foi apertada sozinha, no Windows+E, no Alt+Tab e nas teclas de volume; as outras não são guardadas nem olhadas.
 

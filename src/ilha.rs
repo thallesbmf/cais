@@ -389,8 +389,8 @@ impl Ilha {
                     Aba::Mouse => 588.0,
                     Aba::Notas => 384.0,
                     Aba::Widgets => 502.0,
-                    Aba::Ia if est.cfg.faro => 544.0,
-                    Aba::Ia => 420.0,
+                    Aba::Ia if est.cfg.faro => 561.0,
+                    Aba::Ia => 437.0,
                 },
             ),
         }
@@ -1620,7 +1620,8 @@ impl Ilha {
             };
             ui.texto(&t, 22.0, y + 20.0, 12.0, NORMAL, branco(0.48), w - 44.0);
             self.ia.chave(ui, est, y + 38.0, w);
-            for (i, t) in ["Suas perguntas vão para a Anthropic, com a hora, a música e as baterias,", "e gastam o crédito da sua conta. Fora isso, o Cais não usa a internet."].iter().enumerate() {
+            let t = "Vão para a Anthropic as perguntas, a hora, a música, as baterias e o que o Faro olhar no PC. Cada pergunta gasta um pouco do crédito da sua conta. Fora isso, o Cais não usa a internet.";
+            for (i, t) in ui.tipos.quebrar(t, 12.0, NORMAL, w - 44.0, 4).iter().enumerate() {
                 ui.texto(t, 22.0, y + 106.0 + 17.0 * i as f32, 12.0, NORMAL, branco(0.48), w - 44.0);
             }
         } else if self.aba == Aba::Dock {
