@@ -1,0 +1,1442 @@
+//! A janela de Arquivos. A lista do meio é a do próprio Windows, então copiar, renomear, arrastar
+//! e o menu do botão direito continuam iguais; a lateral, o alto e o pé são do Cais.
+//!
+//! Roda em um processo só dela: se uma extensão de outro programa travar aqui dentro, a ilha e a
+//! dock nem percebem.
+use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+use tiny_skia::Color;
+use windows::core::*;
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Dwm::*;
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::Storage::EnhancedStorage::*;
+use windows::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW, FILE_ATTRIBUTE_DIRECTORY};
+use windows::Win32::System::Com::*;
+use windows::Win32::System::LibraryLoader::*;
+use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
+use windows::Win32::System::Search::Common::*;
+use windows::Win32::System::Search::*;
+use windows::Win32::System::SystemServices::SFGAO_FOLDER;
+use windows::Win32::UI::Controls::{SetWindowTheme, MARGINS, WM_MOUSELEAVE};
+use windows::Win32::UI::HiDpi::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
+use windows::Win32::UI::Shell::Common::ITEMIDLIST;
+use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
+use windows::Win32::UI::Shell::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+use crate::campo::{self, Campo};
+use crate::config::Config;
+use crate::grafico::*;
+use crate::icones::Ico;
+use crate::sistema;
+use crate::texto::*;
+use crate::ui::*;
+
+pub const CLASSE: PCWSTR = w!("CaisArquivos");
+const LADO: f32 = 212.0;
+const TOPO: f32 = 54.0;
+const PE: f32 = 30.0;
+/// Altura de um lugar na lateral.
+const LINHA: f32 = 30.0;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum A {
+    Lugar(usize),
+    Voltar,
+    Avancar,
+    Trilha(usize),
+    Modo(Modo),
+    Mais,
+    PastaNova,
+    Busca,
+    Limpar,
+    Tamanho,
+    Fechar,
+    Minimizar,
+    Maximizar,
+}
+
+/// Jeitos de mostrar a pasta.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Modo {
+    Icones,
+    Lista,
+    Detalhes,
+}
+
+impl Modo {
+    fn do_windows(self) -> FOLDERVIEWMODE {
+        match self {
+            Modo::Icones => FVM_ICON,
+            Modo::Lista => FVM_LIST,
+            Modo::Detalhes => FVM_DETAILS,
+        }
+    }
+    fn nome(self) -> &'static str {
+        match self {
+            Modo::Icones => "icones",
+            Modo::Lista => "lista",
+            Modo::Detalhes => "detalhes",
+        }
+    }
+}
+
+/// O que aconteceu com a janela, para ser tratado fora das chamadas do Windows.
+#[derive(Clone, Debug)]
+enum E {
+    Move(i32, i32),
+    Sai,
+    Baixo(i32, i32),
+    Cima(i32, i32),
+    Dois,
+    Roda(i32),
+    Letra(char),
+    Tecla(VIRTUAL_KEY),
+    Foco(bool),
+    Navegou(IShellItem),
+    Vista,
+    Falhou,
+    Tamanho,
+    Dpi,
+    Tema,
+    Relogio,
+    Voltar,
+    Avancar,
+}
+
+/// O que mexe com a lista do Windows: ela responde chamando esta janela de volta, e por isso só
+/// é feito quando nada daqui está em uso.
+enum Depois {
+    Ir(IShellItem),
+    Viajar(u32),
+    Buscar(String),
+    Ajeitar(Modo, i32),
+    Menu(i32, i32),
+    PastaNova,
+    Focar,
+    Marcar(String),
+}
+
+thread_local! {
+    static FILA: RefCell<VecDeque<E>> = const { RefCell::new(VecDeque::new()) };
+    static DEPOIS: RefCell<VecDeque<Depois>> = const { RefCell::new(VecDeque::new()) };
+    static J: RefCell<Option<Janela>> = const { RefCell::new(None) };
+    static TELA: RefCell<Option<Tela>> = const { RefCell::new(None) };
+    /// Onde há algo para clicar, em pixels, e o botão verde: o resto da moldura arrasta a janela.
+    static CLICAVEIS: RefCell<(Vec<RECT>, RECT)> = const { RefCell::new((Vec::new(), RECT { left: 0, top: 0, right: 0, bottom: 0 })) };
+    static ESCALA: Cell<f32> = const { Cell::new(1.0) };
+}
+
+fn anotar(e: E) {
+    FILA.with(|f| f.borrow_mut().push_back(e));
+}
+
+fn depois(d: Depois) {
+    DEPOIS.with(|f| f.borrow_mut().push_back(d));
+}
+
+fn com<R>(f: impl FnOnce(&mut Janela) -> R) -> Option<R> {
+    J.with(|j| j.try_borrow_mut().ok().and_then(|mut j| j.as_mut().map(f)))
+}
+
+// ------------------------------------------------------------------ avisos da lista
+
+#[implement(IExplorerBrowserEvents)]
+struct Ouvinte;
+
+impl IExplorerBrowserEvents_Impl for Ouvinte_Impl {
+    fn OnNavigationPending(&self, _: *const ITEMIDLIST) -> Result<()> {
+        Ok(())
+    }
+    fn OnViewCreated(&self, _: Ref<'_, IShellView>) -> Result<()> {
+        anotar(E::Vista);
+        Ok(())
+    }
+    fn OnNavigationComplete(&self, p: *const ITEMIDLIST) -> Result<()> {
+        if let Ok(i) = unsafe { SHCreateItemFromIDList::<IShellItem>(p) } {
+            anotar(E::Navegou(i));
+        }
+        Ok(())
+    }
+    fn OnNavigationFailed(&self, _: *const ITEMIDLIST) -> Result<()> {
+        anotar(E::Falhou);
+        Ok(())
+    }
+}
+
+// ------------------------------------------------------------------ lugares
+
+struct Lugar {
+    nome: String,
+    detalhe: String,
+    icone: Ico,
+    item: IShellItem,
+}
+
+enum Fila {
+    Titulo(&'static str),
+    Lugar(usize),
+}
+
+fn nome_de(i: &IShellItem, qual: SIGDN) -> String {
+    unsafe {
+        i.GetDisplayName(qual)
+            .map(|p| {
+                let s = p.to_string().unwrap_or_default();
+                CoTaskMemFree(Some(p.0 as *const _));
+                s
+            })
+            .unwrap_or_default()
+    }
+}
+
+fn mesmo(a: &IShellItem, b: &IShellItem) -> bool {
+    unsafe { a.Compare(b, SICHINT_CANONICAL.0 as u32) == Ok(0) }
+}
+
+fn item_de(caminho: &str) -> Option<IShellItem> {
+    unsafe { SHCreateItemFromParsingName(&HSTRING::from(caminho), None).ok() }
+}
+
+/// "412 GB livres"
+fn livre(raiz: &str) -> Option<String> {
+    let mut l = 0u64;
+    unsafe {
+        GetDiskFreeSpaceExW(&HSTRING::from(raiz), None, None, Some(&mut l)).ok()?;
+    }
+    let g = l as f64 / (1u64 << 30) as f64;
+    Some(if g >= 1024.0 { format!("{:.1} TB livres", g / 1024.0).replace('.', ",") } else { format!("{g:.0} GB livres") })
+}
+
+fn lugares() -> (Vec<Lugar>, Vec<Fila>) {
+    let (mut v, mut f): (Vec<Lugar>, Vec<Fila>) = (vec![], vec![]);
+    let por = |v: &mut Vec<Lugar>, f: &mut Vec<Fila>, i: Option<IShellItem>, icone: Ico, detalhe: String| {
+        let Some(item) = i else { return };
+        if v.iter().any(|l| mesmo(&l.item, &item)) {
+            return;
+        }
+        f.push(Fila::Lugar(v.len()));
+        v.push(Lugar { nome: nome_de(&item, SIGDN_NORMALDISPLAY), detalhe, icone, item });
+    };
+    let conhecida = |id: &GUID| unsafe { SHGetKnownFolderItem::<IShellItem>(id, KF_FLAG_DEFAULT, None).ok() };
+    f.push(Fila::Titulo("Favoritos"));
+    for (id, icone) in [
+        (&FOLDERID_Recent, Ico::Tempo),
+        (&FOLDERID_Desktop, Ico::Mesa),
+        (&FOLDERID_Downloads, Ico::Baixar),
+        (&FOLDERID_Documents, Ico::Documento),
+        (&FOLDERID_Pictures, Ico::Imagem),
+        (&FOLDERID_Music, Ico::Notas),
+        (&FOLDERID_Videos, Ico::Filme),
+    ] {
+        por(&mut v, &mut f, conhecida(id), icone, String::new());
+    }
+    // o que a pessoa prendeu no Acesso rápido do Windows
+    for i in presas() {
+        por(&mut v, &mut f, Some(i), Ico::Pasta, String::new());
+    }
+    f.push(Fila::Titulo("Locais"));
+    for l in 'A'..='Z' {
+        let r = format!("{l}:\\");
+        let tipo = unsafe { GetDriveTypeW(&HSTRING::from(&r)) };
+        // 2 é removível, 3 é disco, 4 é rede; leitores vazios ficam de fora
+        if matches!(tipo, 2..=4) {
+            if let Some(d) = livre(&r) {
+                por(&mut v, &mut f, item_de(&r), Ico::Disco, d);
+            }
+        }
+    }
+    for p in [std::env::var("OneDrive").ok(), std::env::var("USERPROFILE").ok().map(|p| p + "\\iCloudDrive")].into_iter().flatten() {
+        if std::path::Path::new(&p).is_dir() {
+            por(&mut v, &mut f, item_de(&p), Ico::Nuvem, String::new());
+        }
+    }
+    por(&mut v, &mut f, conhecida(&FOLDERID_ComputerFolder), Ico::Monitor, String::new());
+    por(&mut v, &mut f, conhecida(&FOLDERID_RecycleBinFolder), Ico::Lixeira, String::new());
+    (v, f)
+}
+
+/// Pastas presas no Acesso rápido.
+fn presas() -> Vec<IShellItem> {
+    let mut v = vec![];
+    let mut f = || -> Result<()> {
+        unsafe {
+            let raiz = item_de("shell:::{679f85cb-0220-4080-b29b-5540cc05aab6}").ok_or_else(Error::empty)?;
+            let e: IEnumShellItems = raiz.BindToHandler(None, &BHID_EnumItems)?;
+            loop {
+                let mut um = [None];
+                let mut n = 0;
+                e.Next(&mut um, Some(&mut n))?;
+                let Some(i) = um[0].take().filter(|_| n == 1) else { return Ok(()) };
+                // System.Home.IsPinned
+                let k = PROPERTYKEY { fmtid: GUID::from_u128(0x30c8eef4_a832_41e2_ab32_e3c3ca28fd29), pid: 4 };
+                let pasta = i.GetAttributes(SFGAO_FOLDER).is_ok_and(|a| a.contains(SFGAO_FOLDER));
+                let presa = i.cast::<IShellItem2>().and_then(|i| i.GetBool(&k)).is_ok_and(|b| b.as_bool());
+                if pasta && presa && v.len() < 12 {
+                    v.push(i);
+                }
+            }
+        }
+    };
+    let _ = f();
+    v
+}
+
+/// Do computador até a pasta.
+fn trilha(i: &IShellItem) -> Vec<(String, IShellItem)> {
+    let mut v = vec![(nome_de(i, SIGDN_NORMALDISPLAY), i.clone())];
+    let mut a = i.clone();
+    while let Ok(p) = unsafe { a.GetParent() } {
+        v.push((nome_de(&p, SIGDN_NORMALDISPLAY), p.clone()));
+        a = p;
+        if v.len() > 24 {
+            break;
+        }
+    }
+    // a raiz de tudo é a área de trabalho, que não ajuda a se achar
+    if v.len() > 1 {
+        v.pop();
+    }
+    v.reverse();
+    v
+}
+
+// ------------------------------------------------------------------ a janela
+
+struct Janela {
+    h: HWND,
+    lista: IExplorerBrowser,
+    tipos: Tipos,
+    cfg: Config,
+    escuro: bool,
+    acento: u32,
+    /// O Windows põe o vidro atrás da lateral.
+    vidro: bool,
+    e: f32,
+    larg: i32,
+    alt: i32,
+    lugares: Vec<Lugar>,
+    fila: Vec<Fila>,
+    rolou: f32,
+    atual: Option<IShellItem>,
+    nome: String,
+    trilha: Vec<(String, IShellItem)>,
+    /// Quantas pastas há para trás e para a frente, e para onde a viagem de agora vai.
+    atras: usize,
+    adiante: usize,
+    viagem: i32,
+    modo: Modo,
+    icones: i32,
+    busca: Campo,
+    buscando: bool,
+    foco_busca: bool,
+    busca_em: Option<Instant>,
+    /// De onde a busca saiu, para voltar.
+    antes_da_busca: Option<IShellItem>,
+    mouse: Option<(f32, f32)>,
+    apertada: Option<Zona<A>>,
+    zonas: Vec<Zona<A>>,
+    itens: (i32, i32),
+    /// Arquivo para marcar assim que a pasta abrir.
+    marcar: Option<String>,
+    na_frente: bool,
+    sujo: bool,
+}
+
+/// Cores que mudam com o modo claro ou escuro.
+impl Janela {
+    fn fundo(&self) -> u32 {
+        if self.escuro { 0x191919 } else { 0xFFFFFF }
+    }
+    fn tinta(&self, a: f32) -> Color {
+        if self.escuro { branco(a) } else { cor(0x000000, a) }
+    }
+}
+
+fn guardado() -> std::path::PathBuf {
+    crate::registro::pasta().join("arquivos.txt")
+}
+
+/// Lugar e tamanho da janela, e o jeito de mostrar, da última vez.
+fn lembrar() -> (Option<RECT>, Modo, i32) {
+    let s = std::fs::read_to_string(guardado()).unwrap_or_default();
+    let v: Vec<&str> = s.split_whitespace().collect();
+    let n = |i: usize| v.get(i).and_then(|t| t.parse::<i32>().ok());
+    let r = match (n(0), n(1), n(2), n(3)) {
+        (Some(left), Some(top), Some(right), Some(bottom)) if right - left > 200 && bottom - top > 200 => Some(RECT { left, top, right, bottom }),
+        _ => None,
+    };
+    let modo = [Modo::Lista, Modo::Detalhes].into_iter().find(|m| v.get(4) == Some(&m.nome())).unwrap_or(Modo::Icones);
+    (r, modo, n(5).unwrap_or(96).clamp(48, 256))
+}
+
+impl Janela {
+    fn nova(h: HWND, modo: Modo, icones: i32) -> Result<Janela> {
+        unsafe {
+            let lista: IExplorerBrowser = CoCreateInstance(&ExplorerBrowser, None, CLSCTX_INPROC_SERVER)?;
+            let fs = FOLDERSETTINGS { ViewMode: modo.do_windows().0 as u32, fFlags: (FWF_AUTOARRANGE.0 | FWF_NOWEBVIEW.0) as u32 };
+            lista.Initialize(h, &RECT { left: 0, top: 0, right: 10, bottom: 10 }, Some(&fs))?;
+            lista.SetOptions(EBO_NOBORDER | EBO_NOPERSISTVIEWSTATE)?;
+            let o: IExplorerBrowserEvents = Ouvinte.into();
+            lista.Advise(&o)?;
+            let e = GetDpiForWindow(h).max(96) as f32 / 96.0;
+            let (lugares, fila) = lugares();
+            let mut j = Janela {
+                h,
+                lista,
+                tipos: Tipos::novo()?,
+                cfg: Config::ler(),
+                escuro: sistema::modo_escuro(),
+                acento: sistema::acento(),
+                vidro: false,
+                e,
+                larg: 0,
+                alt: 0,
+                lugares,
+                fila,
+                rolou: 0.0,
+                atual: None,
+                nome: String::new(),
+                trilha: vec![],
+                atras: 0,
+                adiante: 0,
+                viagem: 0,
+                modo,
+                icones,
+                busca: Campo::default(),
+                buscando: false,
+                foco_busca: false,
+                busca_em: None,
+                antes_da_busca: None,
+                mouse: None,
+                apertada: None,
+                zonas: vec![],
+                itens: (0, 0),
+                marcar: None,
+                na_frente: true,
+                sujo: true,
+            };
+            j.vestir();
+            j.medir();
+            Ok(j)
+        }
+    }
+
+    /// Modo escuro, vidro e cantos: o que o Windows desenha em volta.
+    fn vestir(&mut self) {
+        self.escuro = sistema::modo_escuro();
+        self.acento = sistema::acento();
+        let n = size_of::<u32>() as u32;
+        let liga = |a: i32, v: u32| unsafe { DwmSetWindowAttribute(self.h, DWMWINDOWATTRIBUTE(a), &v as *const u32 as *const _, n).is_ok() };
+        liga(DWMWA_USE_IMMERSIVE_DARK_MODE.0, self.escuro as u32);
+        // 38 é o material do fundo; 3 é o vidro das janelinhas do Windows 11
+        self.vidro = sistema::transparencia() && liga(38, 3);
+        let lado = if self.vidro { (LADO * self.e) as i32 } else { 0 };
+        let m = MARGINS { cxLeftWidth: lado, cxRightWidth: 0, cyTopHeight: 1, cyBottomHeight: 0 };
+        unsafe {
+            let _ = DwmExtendFrameIntoClientArea(self.h, &m);
+        }
+        self.sujo = true;
+    }
+
+    /// Onde a lista do Windows fica, em pixels.
+    fn lugar_da_lista(&self) -> RECT {
+        let p = |v: f32| (v * self.e).round() as i32;
+        RECT { left: p(LADO), top: p(TOPO), right: self.larg, bottom: self.alt - p(PE) }
+    }
+
+    fn medir(&mut self) {
+        let mut r = RECT::default();
+        unsafe {
+            let _ = GetClientRect(self.h, &mut r);
+        }
+        if (r.right, r.bottom) != (self.larg, self.alt) {
+            (self.larg, self.alt, self.sujo) = (r.right.max(1), r.bottom.max(1), true);
+            let l = self.lugar_da_lista();
+            unsafe {
+                let _ = self.lista.SetRect(None, l);
+            }
+        }
+    }
+
+    fn vista(&self) -> Option<IFolderView2> {
+        unsafe { self.lista.GetCurrentView().ok() }
+    }
+
+    /// Quantos itens há e quantos estão marcados.
+    fn contar(&mut self) {
+        let Some(v) = self.vista() else { return };
+        let n = |q: _SVGIO| unsafe { v.ItemCount(q) }.unwrap_or(0);
+        let novo = (n(SVGIO_ALLVIEW), n(SVGIO_SELECTION));
+        self.sujo |= novo != self.itens;
+        self.itens = novo;
+        // a roda do mouse com Ctrl muda o tamanho direto na lista
+        let (mut m, mut t) = (FVM_ICON, 0);
+        if unsafe { v.GetViewModeAndIconSize(&mut m, &mut t) }.is_ok() {
+            let modo = match m {
+                FVM_DETAILS => Modo::Detalhes,
+                FVM_LIST | FVM_SMALLICON => Modo::Lista,
+                _ => Modo::Icones,
+            };
+            if modo != self.modo || (modo == Modo::Icones && t != self.icones) {
+                (self.modo, self.sujo) = (modo, true);
+                if modo == Modo::Icones {
+                    self.icones = t;
+                }
+                self.guardar();
+            }
+        }
+    }
+
+    fn guardar(&self) {
+        let mut p = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+        unsafe {
+            if GetWindowPlacement(self.h, &mut p).is_ok() {
+                let r = p.rcNormalPosition;
+                let _ = std::fs::write(guardado(), format!("{} {} {} {} {} {}", r.left, r.top, r.right, r.bottom, self.modo.nome(), self.icones));
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ eventos
+
+    fn tratar(&mut self, ev: E) {
+        let p = |x: i32, y: i32, e: f32| (x as f32 / e, y as f32 / e);
+        match ev {
+            E::Move(x, y) => {
+                self.mouse = Some(p(x, y, self.e));
+                if let Some(z) = self.apertada.filter(|z| z.arrasta) {
+                    self.arrastar(z, x);
+                }
+                self.sujo = true;
+            }
+            E::Sai => (self.mouse, self.sujo) = (None, true),
+            E::Baixo(x, y) => {
+                let q = p(x, y, self.e);
+                self.mouse = Some(q);
+                self.apertada = self.zonas.iter().rev().find(|z| z.r.tem(q)).copied();
+                if let Some(z) = self.apertada.filter(|z| z.arrasta) {
+                    self.arrastar(z, x);
+                }
+                if self.apertada.map(|z| z.acao) == Some(A::Busca) {
+                    self.focar_busca();
+                }
+                self.sujo = true;
+            }
+            E::Cima(x, y) => {
+                let q = p(x, y, self.e);
+                let z = self.apertada.take();
+                self.sujo = true;
+                if let Some(z) = z.filter(|z| !z.arrasta && self.zonas.iter().rev().find(|w| w.r.tem(q)).is_some_and(|w| w.acao == z.acao)) {
+                    self.agir(z.acao, x, y);
+                } else if z.is_some_and(|z| z.arrasta) {
+                    self.guardar();
+                }
+            }
+            E::Dois => unsafe {
+                let _ = ShowWindow(self.h, if IsZoomed(self.h).as_bool() { SW_RESTORE } else { SW_MAXIMIZE });
+            },
+            E::Roda(d) => {
+                if self.mouse.is_some_and(|m| m.0 < LADO) {
+                    self.rolou -= d as f32 / 120.0 * 46.0;
+                    self.sujo = true;
+                }
+            }
+            E::Letra(c) if self.foco_busca => {
+                let r = self.busca.letra(c);
+                self.resposta(r);
+            }
+            E::Letra(_) => {}
+            E::Tecla(k) if self.foco_busca => {
+                let r = self.busca.tecla(k);
+                self.resposta(r);
+            }
+            E::Tecla(_) => {}
+            E::Foco(sim) => {
+                self.na_frente = sim;
+                if sim {
+                    // os ajustes podem ter mudado enquanto outra janela estava na frente
+                    self.cfg = Config::ler();
+                    (self.lugares, self.fila) = lugares();
+                } else {
+                    self.foco_busca = false;
+                }
+                self.sujo = true;
+            }
+            E::Vista => {
+                depois(Depois::Ajeitar(self.modo, self.icones));
+                self.sujo = true;
+            }
+            E::Navegou(i) => self.chegou(i),
+            E::Falhou => {
+                self.viagem = 0;
+                self.sujo = true;
+            }
+            E::Tamanho => self.medir(),
+            E::Dpi => {
+                self.e = unsafe { GetDpiForWindow(self.h) }.max(96) as f32 / 96.0;
+                ESCALA.set(self.e);
+                self.larg = 0;
+                self.vestir();
+                self.medir();
+            }
+            E::Tema => self.vestir(),
+            E::Relogio => {
+                if self.busca_em.is_some_and(|t| t <= Instant::now()) {
+                    self.busca_em = None;
+                    depois(Depois::Buscar(self.busca.texto()));
+                }
+                if self.na_frente {
+                    self.contar();
+                }
+                self.sujo |= self.foco_busca;
+            }
+            E::Voltar => self.viajar(-1),
+            E::Avancar => self.viajar(1),
+        }
+    }
+
+    fn resposta(&mut self, r: campo::Pedido) {
+        self.sujo = true;
+        match r {
+            campo::Pedido::Mudou => self.busca_em = Some(Instant::now() + Duration::from_millis(450)),
+            campo::Pedido::Enviar => {
+                self.busca_em = None;
+                depois(Depois::Buscar(self.busca.texto()));
+                depois(Depois::Focar);
+                self.foco_busca = false;
+            }
+            campo::Pedido::Sair => self.limpar_busca(),
+            _ => {}
+        }
+    }
+
+    fn focar_busca(&mut self) {
+        self.foco_busca = true;
+        self.sujo = true;
+        unsafe {
+            let _ = SetFocus(Some(self.h));
+        }
+    }
+
+    fn limpar_busca(&mut self) {
+        self.busca.limpar();
+        self.busca_em = None;
+        self.foco_busca = false;
+        if let Some(i) = self.antes_da_busca.take().filter(|_| self.buscando) {
+            depois(Depois::Ir(i));
+        }
+        depois(Depois::Focar);
+        self.sujo = true;
+    }
+
+    fn arrastar(&mut self, z: Zona<A>, x: i32) {
+        let v = ((x as f32 / self.e - z.r.x - 7.0) / (z.r.w - 14.0)).clamp(0.0, 1.0);
+        if z.acao == A::Tamanho {
+            let t = 48 + (v * 13.0).round() as i32 * 16;
+            if t != self.icones || self.modo != Modo::Icones {
+                (self.icones, self.modo) = (t, Modo::Icones);
+                depois(Depois::Ajeitar(self.modo, t));
+            }
+        }
+    }
+
+    fn viajar(&mut self, para: i32) {
+        let pode = if para < 0 { self.atras } else { self.adiante };
+        if pode > 0 && self.viagem == 0 {
+            self.viagem = para;
+            depois(Depois::Viajar(if para < 0 { SBSP_NAVIGATEBACK } else { SBSP_NAVIGATEFORWARD }));
+        }
+    }
+
+    fn chegou(&mut self, i: IShellItem) {
+        match std::mem::take(&mut self.viagem) {
+            n if n < 0 => (self.atras, self.adiante) = (self.atras.saturating_sub(1), self.adiante + 1),
+            n if n > 0 => (self.atras, self.adiante) = (self.atras + 1, self.adiante.saturating_sub(1)),
+            _ if self.atual.is_some() => (self.atras, self.adiante) = (self.atras + 1, 0),
+            _ => {}
+        }
+        self.nome = nome_de(&i, SIGDN_NORMALDISPLAY);
+        self.buscando = nome_de(&i, SIGDN_DESKTOPABSOLUTEPARSING).to_lowercase().starts_with("search-ms:") || self.nome == TITULO_BUSCA;
+        if self.buscando {
+            self.nome = format!("Busca por “{}”", self.busca.texto().trim());
+        } else {
+            self.trilha = trilha(&i);
+            if !self.foco_busca && !self.busca.letras.is_empty() {
+                self.busca.limpar();
+            }
+        }
+        unsafe {
+            let _ = SetWindowTextW(self.h, &HSTRING::from(&self.nome));
+        }
+        self.atual = Some(i);
+        if let Some(m) = self.marcar.take() {
+            depois(Depois::Marcar(m));
+        }
+        self.contar();
+        self.sujo = true;
+    }
+
+    fn agir(&mut self, a: A, x: i32, y: i32) {
+        match a {
+            A::Lugar(n) => {
+                if let Some(l) = self.lugares.get(n) {
+                    depois(Depois::Ir(l.item.clone()));
+                    depois(Depois::Focar);
+                }
+            }
+            A::Trilha(n) => {
+                if let Some(t) = self.trilha.get(n) {
+                    depois(Depois::Ir(t.1.clone()));
+                    depois(Depois::Focar);
+                }
+            }
+            A::Voltar => self.viajar(-1),
+            A::Avancar => self.viajar(1),
+            A::Modo(m) => {
+                self.modo = m;
+                self.guardar();
+                depois(Depois::Ajeitar(m, self.icones));
+            }
+            A::Mais => depois(Depois::Menu(x, y)),
+            A::PastaNova => depois(Depois::PastaNova),
+            A::Limpar => self.limpar_busca(),
+            A::Fechar => unsafe {
+                let _ = PostMessageW(Some(self.h), WM_CLOSE, WPARAM(0), LPARAM(0));
+            },
+            A::Minimizar => unsafe {
+                let _ = ShowWindow(self.h, SW_MINIMIZE);
+            },
+            A::Maximizar => self.tratar(E::Dois),
+            A::Busca | A::Tamanho => {}
+        }
+    }
+
+    // ------------------------------------------------------------ desenho
+
+    fn desenhar(&mut self) {
+        self.sujo = false;
+        let (e, w, h) = (self.e, self.larg as f32 / self.e, self.alt as f32 / self.e);
+        let total: f32 = self.fila.iter().map(|f| if matches!(f, Fila::Titulo(_)) { 30.0 } else { LINHA }).sum::<f32>() + 24.0;
+        self.rolou = self.rolou.clamp(0.0, (total - h).max(0.0));
+        let mut zonas = vec![];
+        let mut verde = RECT::default();
+        TELA.with(|t| {
+            let mut t = t.borrow_mut();
+            if !matches!(&*t, Some(t) if t.larg == self.larg && t.alt == self.alt) {
+                *t = None;
+                *t = Tela::nova(self.larg, self.alt);
+            }
+            let Some(t) = &mut *t else { return };
+            t.bytes().fill(0);
+            let mut ui: Ui<A> = Ui::nova(t.pix(), e, 0.0, 0.0, self.mouse, &self.tipos);
+            ui.claro = !self.escuro;
+            self.lateral(&mut ui, h);
+            ui.apagar(Ret::novo(LADO, 0.0, w - LADO + 1.0, TOPO), cor(self.fundo(), 1.0));
+            ui.apagar(Ret::novo(LADO, h - PE, w - LADO + 1.0, PE + 1.0), cor(self.fundo(), 1.0));
+            ui.apagar(Ret::novo(LADO, TOPO, w - LADO + 1.0, h - TOPO - PE), cor(self.fundo(), 1.0));
+            ui.caixa(Ret::novo(LADO, 0.0, 1.0 / e, h), 0.0, self.tinta(if self.escuro { 0.10 } else { 0.12 }));
+            self.alto(&mut ui, w);
+            self.pe(&mut ui, w, h);
+            zonas = std::mem::take(&mut ui.zonas);
+            if let Some(z) = zonas.iter().find(|z| z.acao == A::Maximizar) {
+                verde = em_pixels(&z.r, e);
+            }
+        });
+        CLICAVEIS.with(|c| *c.borrow_mut() = (zonas.iter().map(|z| em_pixels(&z.r, e)).collect(), verde));
+        self.zonas = zonas;
+        entregar(self.h, None);
+    }
+
+    fn lateral(&self, ui: &mut Ui<A>, h: f32) {
+        let (c, a) = if self.escuro { (0x1E1F26, 0.52) } else { (0xF3F4F8, 0.62) };
+        ui.apagar(Ret::novo(0.0, 0.0, LADO, h + 1.0), cor(c, if self.vidro { a } else { 1.0 }));
+        let mut y = 12.0 - self.rolou;
+        let r = Ret::novo(0.0, 0.0, LADO, h);
+        ui.janelinha(r, |ui| {
+            for f in &self.fila {
+                match f {
+                    Fila::Titulo(t) => {
+                        ui.texto(t, 18.0, y + 18.0, 11.5, FORTE, self.tinta(0.45), LADO - 30.0);
+                        y += 30.0;
+                    }
+                    Fila::Lugar(n) => {
+                        let Some(l) = self.lugares.get(*n) else { continue };
+                        let q = Ret::novo(10.0, y, LADO - 20.0, LINHA);
+                        let sobre = ui.zona(q, A::Lugar(*n));
+                        let aqui = !self.buscando && self.atual.as_ref().is_some_and(|a| mesmo(a, &l.item));
+                        if aqui || sobre {
+                            ui.caixa(q, 8.0, self.tinta(if aqui { 0.14 } else { 0.07 }));
+                        }
+                        ui.icone(l.icone, 27.0, q.cy(), 16.0, cor(self.acento, 1.0));
+                        let livre = if l.detalhe.is_empty() { 0.0 } else { 74.0 };
+                        ui.texto(&l.nome, 43.0, q.cy(), 13.0, MEDIO, self.tinta(0.92), LADO - 66.0 - livre);
+                        if !l.detalhe.is_empty() {
+                            ui.texto_dir(&l.detalhe, LADO - 19.0, q.cy(), 10.5, NORMAL, self.tinta(0.45), 78.0);
+                        }
+                        y += LINHA;
+                    }
+                }
+            }
+        });
+    }
+
+    fn botao(&self, ui: &mut Ui<A>, i: Ico, cx: f32, tam: f32, a: A, pode: bool) {
+        let r = Ret::novo(cx - 15.0, TOPO / 2.0 - 15.0, 30.0, 30.0);
+        if pode && ui.zona(r, a) {
+            ui.caixa(r, 9.0, self.tinta(0.10));
+        }
+        ui.icone(i, cx, TOPO / 2.0, tam, self.tinta(if pode { 0.85 } else { 0.25 }));
+    }
+
+    fn alto(&self, ui: &mut Ui<A>, w: f32) {
+        let cy = TOPO / 2.0;
+        self.botao(ui, Ico::SetaEsq, LADO + 24.0, 15.0, A::Voltar, self.atras > 0);
+        self.botao(ui, Ico::SetaDir, LADO + 54.0, 15.0, A::Avancar, self.adiante > 0);
+
+        // da direita para a esquerda: bolinhas, busca, ações, jeitos de ver
+        let d = self.cfg.botoes_tam;
+        let passo = d * 1.72;
+        let fim = w - 12.0 - d / 2.0;
+        let ini = fim - passo * 2.0;
+        let ordem = if self.cfg.botoes_mac { [A::Fechar, A::Minimizar, A::Maximizar] } else { [A::Minimizar, A::Maximizar, A::Fechar] };
+        let perto = self.mouse.is_some_and(|m| m.0 > ini - d && m.0 < fim + d && (m.1 - cy).abs() < d * 1.3);
+        for (n, a) in ordem.into_iter().enumerate() {
+            let x = ini + passo * n as f32;
+            ui.zona(Ret::novo(x - passo / 2.0, cy - d, passo, d * 2.0), a);
+            let b = match a {
+                A::Fechar => crate::botoes::B::Fechar,
+                A::Minimizar => crate::botoes::B::Minimizar,
+                _ => crate::botoes::B::Maximizar,
+            };
+            let viva = perto || (self.na_frente && !self.cfg.botoes_cinza);
+            crate::botoes::bolinha(ui, b, x, cy, d, viva as u8 as f32, perto as u8 as f32, self.apertada.is_some_and(|z| z.acao == a), !self.escuro);
+        }
+        let mut x = ini - d - 14.0;
+
+        let lb = if w > 860.0 { 190.0 } else { 140.0 };
+        let r = Ret::novo(x - lb, cy - 15.0, lb, 30.0);
+        ui.caixa(r, 10.0, self.tinta(if self.foco_busca { 0.12 } else { 0.07 }));
+        if self.foco_busca {
+            ui.contorno(r, 10.0, 1.5 * self.e, cor(self.acento, 0.9));
+        }
+        ui.icone(Ico::Lupa, r.x + 16.0, cy, 13.5, self.tinta(0.55));
+        let pisca = self.foco_busca.then(|| unsafe { windows::Win32::System::SystemInformation::GetTickCount64() } % 1060 < 560);
+        let tem = !self.busca.letras.is_empty();
+        ui.campo(Ret::novo(r.x + 29.0, r.y, lb - if tem { 58.0 } else { 38.0 }, r.h), &self.busca, "Buscar", 13.0, pisca, self.acento, A::Busca);
+        if tem {
+            let q = Ret::novo(r.x + r.w - 26.0, cy - 11.0, 22.0, 22.0);
+            let s = ui.zona(q, A::Limpar);
+            ui.icone(Ico::Fechar, q.cx(), cy, 10.0, self.tinta(if s { 0.9 } else { 0.5 }));
+        }
+        x = r.x - 26.0;
+        self.botao(ui, Ico::Pontos, x, 18.0, A::Mais, true);
+        self.botao(ui, Ico::PastaNova, x - 34.0, 17.0, A::PastaNova, !self.buscando);
+        x -= 34.0 + 30.0;
+
+        let r = Ret::novo(x - 96.0, cy - 14.0, 96.0, 28.0);
+        ui.caixa(r, 9.0, self.tinta(0.07));
+        for (n, (m, i)) in [(Modo::Icones, Ico::Grade), (Modo::Lista, Ico::Linhas), (Modo::Detalhes, Ico::Lista)].into_iter().enumerate() {
+            let q = Ret::novo(r.x + 2.0 + 30.66 * n as f32, r.y + 2.0, 30.66, 24.0);
+            let s = ui.zona(q, A::Modo(m));
+            if m == self.modo || s {
+                ui.caixa(q, 7.5, self.tinta(if m == self.modo { 0.17 } else { 0.06 }));
+            }
+            ui.icone(i, q.cx(), cy, 14.0, self.tinta(if m == self.modo { 0.95 } else { 0.6 }));
+        }
+        ui.texto(&self.nome, LADO + 80.0, cy, 15.0, FORTE, self.tinta(0.96), (r.x - LADO - 96.0).max(20.0));
+    }
+
+    fn pe(&self, ui: &mut Ui<A>, w: f32, h: f32) {
+        let cy = h - PE / 2.0;
+        ui.caixa(Ret::novo(LADO + 1.0, h - PE, w - LADO, 1.0 / self.e), 0.0, self.tinta(0.08));
+        let (n, m) = self.itens;
+        let conta = match (n, m) {
+            (1, 0) => "1 item".to_string(),
+            (n, 0) => format!("{n} itens"),
+            (n, m) => format!("{m} de {n} marcados"),
+        };
+        let mut x = w - 16.0;
+        if self.modo == Modo::Icones {
+            let r = Ret::novo(x - 96.0, cy - 3.0, 96.0, 6.0);
+            let v = (self.icones - 48) as f32 / 208.0;
+            let sobre = ui.zona_arrasta(r.folga(7.0), A::Tamanho);
+            ui.caixa(Ret::novo(r.x, cy - 1.5, r.w, 3.0), 1.5, self.tinta(0.18));
+            ui.circulo(r.x + r.w * v.clamp(0.0, 1.0), cy, if sobre { 6.5 } else { 5.5 }, self.tinta(0.85));
+            x = r.x - 18.0;
+        }
+        ui.texto_dir(&conta, x, cy, 11.5, NORMAL, self.tinta(0.6), 170.0);
+        let limite = x - self.tipos.larg(&conta, 11.5, NORMAL) - 24.0;
+
+        // o caminho, com os primeiros pedaços sumindo se não couberem
+        let larg = |s: &str| self.tipos.linha(s, 11.5, MEDIO, 170.0).larg;
+        let mut de = 0;
+        let soma = |de: usize| self.trilha[de..].iter().map(|t| larg(&t.0) + 24.0).sum::<f32>();
+        while de + 1 < self.trilha.len() && LADO + 14.0 + soma(de) > limite {
+            de += 1;
+        }
+        let mut x = LADO + 14.0;
+        for (n, (t, _)) in self.trilha.iter().enumerate().skip(de) {
+            let l = larg(t);
+            let q = Ret::novo(x - 5.0, cy - 10.0, l + 10.0, 20.0);
+            let fim = n + 1 == self.trilha.len();
+            if ui.zona(q, A::Trilha(n)) {
+                ui.caixa(q, 6.0, self.tinta(0.08));
+            }
+            ui.texto(t, x, cy, 11.5, MEDIO, self.tinta(if fim { 0.85 } else { 0.55 }), 170.0);
+            x += l + 8.0;
+            if !fim {
+                ui.icone(Ico::SetaDir, x + 4.0, cy, 8.0, self.tinta(0.35));
+                x += 16.0;
+            }
+        }
+    }
+}
+
+fn em_pixels(r: &Ret, e: f32) -> RECT {
+    RECT { left: (r.x * e) as i32, top: (r.y * e) as i32, right: ((r.x + r.w) * e).ceil() as i32, bottom: ((r.y + r.h) * e).ceil() as i32 }
+}
+
+/// Põe o desenho pronto na janela.
+fn entregar(h: HWND, dc: Option<HDC>) {
+    TELA.with(|t| {
+        if let Ok(t) = t.try_borrow() {
+            if let Some(t) = &*t {
+                unsafe {
+                    let _ = GdiFlush();
+                    let d = dc.unwrap_or_else(|| GetDC(Some(h)));
+                    let _ = BitBlt(d, 0, 0, t.larg, t.alt, Some(t.dc), 0, 0, SRCCOPY);
+                    if dc.is_none() {
+                        ReleaseDC(Some(h), d);
+                    }
+                }
+            }
+        }
+    });
+}
+
+// ------------------------------------------------------------------ mexer com a lista
+
+const TITULO_BUSCA: &str = "Busca do Cais";
+
+fn buscar(onde: &IShellItem, o_que: &str) -> Result<IShellItem> {
+    unsafe {
+        let cf: IConditionFactory2 = CoCreateInstance(&ConditionFactory, None, CLSCTX_INPROC_SERVER)?;
+        let c: ICondition = cf.CreateStringLeaf(&PKEY_ItemNameDisplay, COP_VALUE_CONTAINS, &HSTRING::from(o_que), PCWSTR::null(), CONDITION_CREATION_DEFAULT)?;
+        let s: ISearchFolderItemFactory = CoCreateInstance(&SearchFolderItemFactory, None, CLSCTX_INPROC_SERVER)?;
+        s.SetDisplayName(&HSTRING::from(TITULO_BUSCA))?;
+        s.SetCondition(&c)?;
+        let a: IShellItemArray = SHCreateShellItemArrayFromShellItem(onde)?;
+        s.SetScope(&a)?;
+        s.GetShellItem()
+    }
+}
+
+fn fazer(d: Depois) {
+    let Some((h, lista, atual)) = com(|j| (j.h, j.lista.clone(), j.atual.clone())) else { return };
+    let pasta = atual.as_ref().map(|i| nome_de(i, SIGDN_FILESYSPATH)).filter(|p| !p.is_empty());
+    let vista = || unsafe { lista.GetCurrentView::<IFolderView2>() }.ok();
+    unsafe {
+        match d {
+            Depois::Ir(i) => {
+                if atual.is_none_or(|a| !mesmo(&a, &i)) {
+                    if let Err(e) = lista.BrowseToObject(&i, SBSP_ABSOLUTE) {
+                        crate::log!("arquivos: {e}");
+                    }
+                }
+            }
+            Depois::Viajar(p) => {
+                if lista.BrowseToIDList(std::ptr::null(), p).is_err() {
+                    anotar(E::Falhou);
+                }
+            }
+            Depois::Ajeitar(m, t) => {
+                if let Some(v) = vista() {
+                    let _ = v.SetViewModeAndIconSize(m.do_windows(), if m == Modo::Icones { t } else { 16 });
+                }
+                escurecer_lista(h);
+            }
+            Depois::Buscar(s) => {
+                let s = s.trim().to_string();
+                let de = com(|j| {
+                    if !j.buscando {
+                        j.antes_da_busca = j.atual.clone();
+                    }
+                    j.antes_da_busca.clone()
+                });
+                let Some(de) = de.flatten() else { return };
+                let r = if s.is_empty() { Ok(de) } else { buscar(&de, &s) };
+                if let Err(e) = r.and_then(|i| lista.BrowseToObject(&i, SBSP_ABSOLUTE)) {
+                    crate::log!("busca de arquivos: {e}");
+                }
+            }
+            Depois::PastaNova => {
+                let Some(p) = pasta else { return };
+                let p = std::path::PathBuf::from(p);
+                let nome = (1..).map(|n| if n == 1 { "Nova pasta".to_string() } else { format!("Nova pasta ({n})") }).find(|n| !p.join(n).exists());
+                let Some(nome) = nome else { return };
+                // pelo Windows, para o Ctrl+Z desfazer e a permissão ser pedida quando precisa
+                let r = CoCreateInstance::<_, IFileOperation>(&FileOperation, None, CLSCTX_ALL).and_then(|f| {
+                    f.SetOwnerWindow(h)?;
+                    f.SetOperationFlags(FOF_ALLOWUNDO | FOF_NOCONFIRMMKDIR)?;
+                    let onde: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(p.as_os_str()), None)?;
+                    f.NewItem(&onde, FILE_ATTRIBUTE_DIRECTORY.0, &HSTRING::from(&nome), PCWSTR::null(), None)?;
+                    f.PerformOperations()
+                });
+                if let Err(e) = r {
+                    crate::log!("pasta nova: {e}");
+                    return;
+                }
+                marcar_item(&lista, &p.join(nome), true);
+            }
+            Depois::Menu(x, y) => menu(h, &lista, pasta, x, y),
+            Depois::Marcar(m) => marcar_item(&lista, std::path::Path::new(&m), false),
+            Depois::Focar => {
+                if let Ok(v) = lista.GetCurrentView::<IShellView>() {
+                    let _ = v.UIActivate(SVUIA_ACTIVATE_FOCUS.0 as u32);
+                }
+            }
+        }
+    }
+}
+
+/// Marca um item. Com `escrever`, já abre o nome dele para trocar.
+fn marcar_item(lista: &IExplorerBrowser, p: &std::path::Path, escrever: bool) {
+    unsafe {
+        let mut id = std::ptr::null_mut();
+        if SHParseDisplayName(&HSTRING::from(p.as_os_str()), None, &mut id, 0, None).is_ok() {
+            if let Ok(v) = lista.GetCurrentView::<IShellView>() {
+                if escrever {
+                    let _ = v.Refresh();
+                }
+                let s = SVSI_SELECT.0 | SVSI_DESELECTOTHERS.0 | SVSI_ENSUREVISIBLE.0 | if escrever { SVSI_EDIT.0 } else { SVSI_FOCUSED.0 };
+                let _ = v.SelectItem(ILFindLastID(id), s as u32);
+            }
+            CoTaskMemFree(Some(id as *const _));
+        }
+    }
+}
+
+fn menu(h: HWND, lista: &IExplorerBrowser, pasta: Option<String>, x: i32, y: i32) {
+    let ordens = [("Nome", PKEY_ItemNameDisplay, SORT_ASCENDING), ("Data", PKEY_DateModified, SORT_DESCENDING), ("Tipo", PKEY_ItemTypeText, SORT_ASCENDING), ("Tamanho", PKEY_Size, SORT_DESCENDING)];
+    unsafe {
+        let Ok(m) = CreatePopupMenu() else { return };
+        for (n, o) in ordens.iter().enumerate() {
+            let _ = AppendMenuW(m, MF_STRING, 1 + n, &HSTRING::from(format!("Classificar por {}", o.0.to_lowercase())));
+        }
+        let _ = AppendMenuW(m, MF_SEPARATOR, 0, None);
+        let _ = AppendMenuW(m, MF_STRING, 10, w!("Marcar tudo\tCtrl+A"));
+        let _ = AppendMenuW(m, MF_STRING, 11, w!("Atualizar\tF5"));
+        let so_pasta = if pasta.is_some() { MF_STRING } else { MF_STRING | MF_GRAYED };
+        let _ = AppendMenuW(m, MF_SEPARATOR, 0, None);
+        let _ = AppendMenuW(m, so_pasta, 12, w!("Copiar o caminho"));
+        let _ = AppendMenuW(m, so_pasta, 13, w!("Abrir no Terminal"));
+        let _ = AppendMenuW(m, MF_STRING, 14, w!("Outra janela\tCtrl+N"));
+        let _ = AppendMenuW(m, so_pasta, 15, w!("Abrir no Explorador do Windows"));
+        let mut p = POINT { x, y };
+        let _ = ClientToScreen(h, &mut p);
+        let r = TrackPopupMenuEx(m, (TPM_RETURNCMD | TPM_RIGHTALIGN | TPM_TOPALIGN).0, p.x + 12, p.y + 14, h, None).0;
+        let _ = DestroyMenu(m);
+        let v = lista.GetCurrentView::<IFolderView2>().ok();
+        match (r, v, pasta) {
+            (n @ 1..=4, Some(v), _) => {
+                let o = &ordens[n as usize - 1];
+                let _ = v.SetSortColumns(&[SORTCOLUMN { propkey: o.1, direction: o.2 }]);
+            }
+            (10, Some(v), _) => {
+                let n = v.ItemCount(SVGIO_ALLVIEW).unwrap_or(0);
+                (0..n).for_each(|i| _ = v.SelectItem(i, SVSI_SELECT.0 as u32));
+            }
+            (11, Some(v), _) => _ = v.cast::<IShellView>().and_then(|v| v.Refresh()),
+            (12, _, Some(p)) => Campo::default().copiar(&p),
+            (13, _, Some(p)) => {
+                if std::process::Command::new("wt.exe").args(["-d", &p]).spawn().is_err() {
+                    let _ = std::process::Command::new("powershell.exe").current_dir(&p).spawn();
+                }
+            }
+            (14, _, p) => outra_janela(p.as_deref(), None),
+            (15, _, Some(p)) => sistema::abrir("explorer.exe", &format!("\"{p}\"")),
+            _ => {}
+        }
+    }
+}
+
+/// Ligada nos ajustes: pastas abrem aqui, e não no Explorador.
+pub static LIGADA: AtomicBool = AtomicBool::new(false);
+
+/// O que a pessoa pediu para abrir é uma pasta, ou o próprio Explorador? Se for, devolve qual.
+pub fn e_comigo(o: &str) -> Option<Option<String>> {
+    if !LIGADA.load(Ordering::Relaxed) {
+        return None;
+    }
+    let m = o.to_lowercase();
+    let explorador = |m: &str| m.ends_with("microsoft.windows.explorer") || m.ends_with("\\explorer.exe") || m == "explorer.exe";
+    if explorador(&m) || m.ends_with("\\file explorer.lnk") || m.ends_with("\\explorador de arquivos.lnk") {
+        return Some(None);
+    }
+    if m.ends_with(".lnk") {
+        let alvo = crate::apps::alvo_do_atalho(std::path::Path::new(o))?;
+        return (explorador(&alvo.to_lowercase())).then_some(None).or_else(|| e_comigo(&alvo).filter(|a| a.is_some()));
+    }
+    let da_casca = ["shell:usersfilesfolder", "shell:personal", "shell:downloads", "shell:my pictures", "shell:recyclebinfolder"];
+    (da_casca.contains(&m.as_str()) || std::path::Path::new(o).is_dir()).then(|| Some(o.to_string()))
+}
+
+/// Mais uma janela, em outro processo. `marcar` é um arquivo para já deixar marcado.
+pub fn outra_janela(pasta: Option<&str>, marcar: Option<&str>) {
+    let Ok(eu) = std::env::current_exe() else { return };
+    let mut c = std::process::Command::new(eu);
+    c.arg("--arquivos").arg(pasta.unwrap_or("")).args(marcar);
+    match c.spawn() {
+        // sem esta licença a janela nova abriria atrás das outras
+        Ok(f) => unsafe { _ = AllowSetForegroundWindow(f.id()) },
+        Err(e) => crate::log!("arquivos: {e}"),
+    }
+}
+
+/// A lista do Windows só fica escura se alguém pedir a cada parte dela.
+fn escurecer_lista(h: HWND) {
+    unsafe extern "system" fn cada(h: HWND, _: LPARAM) -> BOOL {
+        let c = crate::janelas_abertas::classe(h);
+        let tema = match c.as_str() {
+            "SysListView32" | "SysHeader32" => w!("ItemsView"),
+            "DirectUIHWND" | "SHELLDLL_DefView" | "ScrollBar" => w!("Explorer"),
+            _ => return true.into(),
+        };
+        unsafe {
+            permitir_escuro(h);
+            let _ = SetWindowTheme(h, if sistema::modo_escuro() { w!("DarkMode_Explorer") } else { tema }, None);
+        }
+        true.into()
+    }
+    unsafe {
+        let _ = EnumChildWindows(Some(h), Some(cada), LPARAM(0));
+    }
+}
+
+/// Funções do tema escuro que o Windows usa nos próprios programas; só têm número, não nome.
+fn do_tema(n: usize) -> Option<unsafe extern "system" fn() -> isize> {
+    unsafe {
+        let m = LoadLibraryW(w!("uxtheme.dll")).ok()?;
+        GetProcAddress(m, PCSTR(n as *const u8))
+    }
+}
+
+fn permitir_escuro(h: HWND) {
+    if let Some(f) = do_tema(133) {
+        let f: unsafe extern "system" fn(HWND, BOOL) -> BOOL = unsafe { std::mem::transmute(f) };
+        unsafe {
+            let _ = f(h, true.into());
+        }
+    }
+}
+
+fn programa_escuro() {
+    if let Some(f) = do_tema(135) {
+        let f: unsafe extern "system" fn(i32) -> i32 = unsafe { std::mem::transmute(f) };
+        unsafe {
+            // 1: segue o modo claro ou escuro do Windows
+            f(1);
+        }
+    }
+}
+
+// ------------------------------------------------------------------ mensagens
+
+unsafe extern "system" fn procedimento(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    let (x, y) = ((l.0 & 0xFFFF) as i16 as i32, ((l.0 >> 16) & 0xFFFF) as i16 as i32);
+    let e = ESCALA.get();
+    let na_janela = |x: i32, y: i32| {
+        let mut p = POINT { x, y };
+        let _ = unsafe { ScreenToClient(h, &mut p) };
+        p
+    };
+    match m {
+        WM_NCCALCSIZE if w.0 != 0 => unsafe {
+            // tira só a barra de título: as bordas de redimensionar continuam
+            let p = &mut *(l.0 as *mut NCCALCSIZE_PARAMS);
+            let topo = p.rgrc[0].top;
+            let r = DefWindowProcW(h, m, w, l);
+            p.rgrc[0].top = topo;
+            if IsZoomed(h).as_bool() {
+                let d = GetDpiForWindow(h);
+                p.rgrc[0].top += GetSystemMetricsForDpi(SM_CYSIZEFRAME, d) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, d);
+            }
+            return r;
+        },
+        WM_NCHITTEST => unsafe {
+            let r = DefWindowProcW(h, m, w, l);
+            if r.0 as u32 != HTCLIENT {
+                return r;
+            }
+            let p = na_janela(x, y);
+            let dentro = |r: &RECT| p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.bottom;
+            if p.y < (5.0 * e) as i32 && !IsZoomed(h).as_bool() {
+                return LRESULT(HTTOP as isize);
+            }
+            return CLICAVEIS.with(|c| {
+                let c = c.borrow();
+                LRESULT(match () {
+                    // aqui o Windows 11 mostra as divisões de tela
+                    _ if dentro(&c.1) => HTMAXBUTTON,
+                    _ if c.0.iter().any(dentro) => HTCLIENT,
+                    _ if p.y < (TOPO * e) as i32 => HTCAPTION,
+                    _ => HTCLIENT,
+                } as isize)
+            });
+        },
+        // o botão verde é "da moldura" para o Windows, mas quem cuida dele somos nós
+        WM_NCLBUTTONDOWN if w.0 as u32 == HTMAXBUTTON => {
+            let p = na_janela(x, y);
+            anotar(E::Baixo(p.x, p.y));
+            return LRESULT(0);
+        }
+        WM_NCLBUTTONUP if w.0 as u32 == HTMAXBUTTON => {
+            let p = na_janela(x, y);
+            anotar(E::Cima(p.x, p.y));
+            return LRESULT(0);
+        }
+        WM_NCMOUSEMOVE => {
+            let p = na_janela(x, y);
+            anotar(E::Move(p.x, p.y));
+            seguir_mouse(h, TME_LEAVE | TME_NONCLIENT);
+        }
+        WM_MOUSEMOVE => {
+            anotar(E::Move(x, y));
+            seguir_mouse(h, TME_LEAVE);
+        }
+        WM_MOUSELEAVE | WM_NCMOUSELEAVE => anotar(E::Sai),
+        WM_LBUTTONDOWN => {
+            unsafe {
+                SetCapture(h);
+            }
+            anotar(E::Baixo(x, y));
+        }
+        WM_LBUTTONUP => {
+            unsafe {
+                let _ = ReleaseCapture();
+            }
+            anotar(E::Cima(x, y));
+        }
+        WM_MOUSEWHEEL => anotar(E::Roda(((w.0 >> 16) & 0xFFFF) as i16 as i32)),
+        WM_XBUTTONUP | WM_NCXBUTTONUP => anotar(if (w.0 >> 16) & 1 != 0 { E::Voltar } else { E::Avancar }),
+        WM_APPCOMMAND => match (l.0 >> 16) & 0xFFF {
+            1 => {
+                anotar(E::Voltar);
+                return LRESULT(1);
+            }
+            2 => {
+                anotar(E::Avancar);
+                return LRESULT(1);
+            }
+            _ => {}
+        },
+        WM_CHAR => {
+            if let Some(c) = char::from_u32(w.0 as u32) {
+                anotar(E::Letra(c));
+            }
+            return LRESULT(0);
+        }
+        WM_KEYDOWN => anotar(E::Tecla(VIRTUAL_KEY(w.0 as u16))),
+        WM_ACTIVATE => anotar(E::Foco(w.0 & 0xFFFF != 0)),
+        WM_ERASEBKGND => return LRESULT(1),
+        WM_PAINT => unsafe {
+            let mut p = PAINTSTRUCT::default();
+            let dc = BeginPaint(h, &mut p);
+            entregar(h, Some(dc));
+            let _ = EndPaint(h, &p);
+            return LRESULT(0);
+        },
+        WM_SIZE => {
+            // durante o arrasto da borda o Windows não devolve o controle: desenha já
+            if com(|j| {
+                j.medir();
+                j.desenhar();
+            })
+            .is_none()
+            {
+                anotar(E::Tamanho);
+            }
+        }
+        WM_GETMINMAXINFO => unsafe {
+            let i = &mut *(l.0 as *mut MINMAXINFO);
+            i.ptMinTrackSize = POINT { x: (720.0 * e) as i32, y: (400.0 * e) as i32 };
+        },
+        WM_DPICHANGED => unsafe {
+            let r = &*(l.0 as *const RECT);
+            let _ = SetWindowPos(h, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+            anotar(E::Dpi);
+        },
+        WM_SETTINGCHANGE | WM_THEMECHANGED | WM_DWMCOLORIZATIONCOLORCHANGED => anotar(E::Tema),
+        WM_TIMER => anotar(E::Relogio),
+        WM_CLOSE => {
+            com(|j| j.guardar());
+            unsafe {
+                let _ = DestroyWindow(h);
+            }
+            return LRESULT(0);
+        }
+        WM_DESTROY => unsafe { PostQuitMessage(0) },
+        _ => {}
+    }
+    unsafe { DefWindowProcW(h, m, w, l) }
+}
+
+fn seguir_mouse(h: HWND, f: TRACKMOUSEEVENT_FLAGS) {
+    let mut t = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: f, hwndTrack: h, dwHoverTime: 0 };
+    unsafe {
+        let _ = TrackMouseEvent(&mut t);
+    }
+}
+
+/// Atalhos da janela. Devolve `true` se a tecla já foi usada.
+fn atalho(m: &MSG) -> bool {
+    let seg = |k: VIRTUAL_KEY| unsafe { GetKeyState(k.0 as i32) } < 0;
+    let k = VIRTUAL_KEY(m.wParam.0 as u16);
+    match (m.message, seg(VK_CONTROL), seg(VK_MENU), k) {
+        (WM_KEYDOWN, true, false, VK_F | VK_E | VK_L) => _ = com(|j| j.focar_busca()),
+        (WM_KEYDOWN, true, false, VK_N) if !seg(VK_SHIFT) => {
+            let p = com(|j| j.atual.as_ref().map(|i| nome_de(i, SIGDN_FILESYSPATH))).flatten();
+            outra_janela(p.as_deref(), None);
+        }
+        (WM_KEYDOWN, true, false, VK_N) => depois(Depois::PastaNova),
+        (WM_KEYDOWN, true, false, VK_W) => unsafe {
+            let h = com(|j| j.h);
+            let _ = PostMessageW(h, WM_CLOSE, WPARAM(0), LPARAM(0));
+        },
+        (WM_SYSKEYDOWN, _, true, VK_LEFT) => anotar(E::Voltar),
+        (WM_SYSKEYDOWN, _, true, VK_RIGHT) => anotar(E::Avancar),
+        (WM_SYSKEYDOWN, _, true, VK_UP) => {
+            let p = com(|j| j.trilha.len().checked_sub(2).and_then(|n| j.trilha.get(n)).map(|t| t.1.clone())).flatten();
+            p.into_iter().for_each(|p| depois(Depois::Ir(p)));
+        }
+        _ => return false,
+    }
+    true
+}
+
+pub fn abrir(alvo: Option<&str>, marcar: Option<&str>) {
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        // para a dock e o Alt+Tab, é a mesma família do Explorador que está preso na barra
+        let _ = SetCurrentProcessExplicitAppUserModelID(w!("Microsoft.Windows.Explorer"));
+        if let Err(e) = OleInitialize(None) {
+            crate::log!("arquivos: {e}");
+            return;
+        }
+    }
+    crate::registro::abrir("arquivos.log");
+    std::panic::set_hook(Box::new(|p| crate::log!("arquivos parou: {p}")));
+    if let Err(e) = rodar(alvo.filter(|a| !a.is_empty()), marcar) {
+        crate::log!("arquivos não abriu: {e}");
+    }
+    unsafe {
+        OleUninitialize();
+    }
+}
+
+fn rodar(alvo: Option<&str>, marcar: Option<&str>) -> Result<()> {
+    unsafe {
+        programa_escuro();
+        let inst = GetModuleHandleW(None)?;
+        let mut icone = SHSTOCKICONINFO { cbSize: size_of::<SHSTOCKICONINFO>() as u32, ..Default::default() };
+        let _ = SHGetStockIconInfo(SIID_FOLDER, SHGSI_ICON | SHGSI_LARGEICON, &mut icone);
+        let c = WNDCLASSEXW {
+            cbSize: size_of::<WNDCLASSEXW>() as u32,
+            style: CS_DBLCLKS,
+            lpfnWndProc: Some(procedimento),
+            hInstance: inst.into(),
+            hCursor: LoadCursorW(None, IDC_ARROW)?,
+            hIcon: icone.hIcon,
+            lpszClassName: CLASSE,
+            ..Default::default()
+        };
+        RegisterClassExW(&c);
+        let (onde, modo, icones) = lembrar();
+        let m = crate::janela::Monitor::principal();
+        let (w, a) = ((1060.0 * m.escala) as i32, (660.0 * m.escala) as i32);
+        let r = onde.unwrap_or(RECT { left: m.cx() - w / 2, top: (m.livre.top + m.livre.bottom - a) / 2, right: m.cx() + w / 2, bottom: (m.livre.top + m.livre.bottom + a) / 2 });
+        // cada janela nova abre um pouco ao lado da que já estava aberta
+        let n = if FindWindowW(CLASSE, None).is_ok() { (28.0 * m.escala) as i32 } else { 0 };
+        let h = CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            CLASSE,
+            w!("Arquivos"),
+            WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+            r.left + n,
+            r.top + n,
+            r.right - r.left,
+            r.bottom - r.top,
+            None,
+            None,
+            Some(inst.into()),
+            None,
+        )?;
+        permitir_escuro(h);
+        ESCALA.set(GetDpiForWindow(h).max(96) as f32 / 96.0);
+        let j = Janela::nova(h, modo, icones)?;
+        let (lista, io) = (j.lista.clone(), j.lista.cast::<IInputObject>()?);
+        J.with(|x| *x.borrow_mut() = Some(j));
+        // refaz a moldura já sem a barra de título
+        let f = SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
+        let _ = SetWindowPos(h, None, 0, 0, 0, 0, f);
+        let ini = alvo.and_then(item_de).or_else(|| SHGetKnownFolderItem(&FOLDERID_Downloads, KF_FLAG_DEFAULT, None).ok());
+        if let Some(i) = ini {
+            depois(Depois::Ir(i));
+        }
+        com(|j| {
+            j.marcar = marcar.map(|m| m.to_string());
+            j.desenhar();
+        });
+        // a dock e a barra do Windows juntam as janelas por este nome
+        if let Ok(s) = SHGetPropertyStoreForWindow::<IPropertyStore>(h) {
+            let _ = s.SetValue(&PKEY_AppUserModel_ID, &PROPVARIANT::from("Microsoft.Windows.Explorer"));
+            let _ = s.Commit();
+        }
+        let _ = ShowWindow(h, SW_SHOW);
+        let _ = SetForegroundWindow(h);
+        SetTimer(Some(h), 1, 350, None);
+
+        let mut m = MSG::default();
+        loop {
+            esvaziar();
+            if !GetMessageW(&mut m, None, 0, 0).as_bool() {
+                break;
+            }
+            let da_lista = m.hwnd != h && IsChild(h, m.hwnd).as_bool();
+            // `S_OK` quer dizer que a lista usou a tecla
+            let usou = || da_lista && (Interface::vtable(&io).TranslateAcceleratorIO)(Interface::as_raw(&io), &m) == S_OK;
+            if matches!(m.message, WM_KEYDOWN | WM_SYSKEYDOWN) && (atalho(&m) || usou()) {
+                continue;
+            }
+            let _ = TranslateMessage(&m);
+            DispatchMessageW(&m);
+        }
+        J.with(|x| *x.borrow_mut() = None);
+        let _ = lista.Destroy();
+    }
+    Ok(())
+}
+
+/// Trata tudo que se juntou enquanto o Windows chamava esta janela.
+fn esvaziar() {
+    loop {
+        if let Some(e) = FILA.with(|f| f.borrow_mut().pop_front()) {
+            com(|j| j.tratar(e));
+        } else if let Some(d) = DEPOIS.with(|f| f.borrow_mut().pop_front()) {
+            fazer(d);
+        } else {
+            break;
+        }
+    }
+    com(|j| {
+        if j.sujo {
+            j.desenhar();
+        }
+    });
+}

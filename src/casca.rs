@@ -40,7 +40,12 @@ pub fn iniciar(avisa: Avisa) -> Sender<Pedido> {
                         }
                         // abrir pode esperar uma permissão do usuário: não segura a fila
                         Pedido::Abrir(o) => {
-                            std::thread::spawn(move || com_casca(|| crate::sistema::abrir(&o, "")));
+                            std::thread::spawn(move || {
+                                com_casca(|| match crate::arquivos::e_comigo(&o) {
+                                    Some(pasta) => crate::arquivos::outra_janela(pasta.as_deref(), None),
+                                    None => crate::sistema::abrir(&o, ""),
+                                })
+                            });
                         }
                         Pedido::Lixeira => avisa.mandar(Nova::Lixeira(apps::lixeira_cheia())),
                         Pedido::EsvaziarLixeira => {

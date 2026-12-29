@@ -5,7 +5,6 @@
 //! que o botão de verdade faria.
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
-use tiny_skia::Color;
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CAPTION_BUTTON_BOUNDS};
@@ -389,7 +388,7 @@ fn a_vista() -> Vec<Vista> {
                 return true.into();
             }
             let (estilo, ex) = (GetWindowLongW(h, GWL_STYLE) as u32, GetWindowLongW(h, GWL_EXSTYLE) as u32);
-            let do_sistema = matches!(c.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "Windows.UI.Core.CoreWindow" | "XamlExplorerHostIslandWindow");
+            let do_sistema = matches!(c.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "Windows.UI.Core.CoreWindow" | "XamlExplorerHostIslandWindow" | "CaisArquivos");
             // sem barra de título e do tamanho da tela: jogo ou vídeo em tela cheia
             let cheia = estilo & WS_CAPTION.0 != WS_CAPTION.0 && !IsZoomed(h).as_bool() && do_tamanho_da_tela(h, &r);
             // alguns programas tiram o menu do sistema mas continuam com botões de verdade
@@ -928,26 +927,12 @@ fn pintar(u: &mut Um, cfg: &Config, tipos: &Tipos, frente: bool) {
                 B::Minimizar => m.minimiza,
                 B::Maximizar => m.maximiza,
             };
-            let viva = match b {
-                B::Fechar => 0xFF5F57,
-                B::Minimizar => 0xFEBC2E,
-                B::Maximizar => 0x28C840,
-            };
-            let morta: Color = if claro { cor(0x000000, 0.17) } else { branco(0.22) };
             // sem foco, ou no modo cinza, a cor só aparece com o mouse perto
             let forca = if !pode { 0.0 } else if frente && !cfg.botoes_cinza { 1.0 } else { realce };
-            ui.circulo(*cx, cy, d / 2.0, morta);
-            if forca > 0.0 {
-                ui.circulo(*cx, cy, d / 2.0, cor(viva, forca));
-                ui.circulo(*cx, cy, d / 2.0, cor(0x000000, if apertada == Some(*b) { 0.24 } else { 0.0 }));
-            }
             if pode {
-                let q = Ret::novo(cx - d * PASSO / 2.0, cy - d, d * PASSO, d * 2.0);
-                ui.zona(q, *b);
-                if realce > 0.02 {
-                    simbolo(&mut ui, *b, *cx, cy, d, cor(0x000000, 0.56 * realce));
-                }
+                ui.zona(Ret::novo(cx - d * PASSO / 2.0, cy - d, d * PASSO, d * 2.0), *b);
             }
+            bolinha(&mut ui, *b, *cx, cy, d, forca, if pode { realce } else { 0.0 }, apertada == Some(*b), claro);
         }
         zonas = std::mem::take(&mut ui.zonas);
     });
@@ -955,8 +940,23 @@ fn pintar(u: &mut Um, cfg: &Config, tipos: &Tipos, frente: bool) {
     u.zonas = zonas;
 }
 
-fn simbolo(ui: &mut Ui<B>, b: B, cx: f32, cy: f32, d: f32, c: Color) {
-    let (l, g) = (d * 0.27, (d * 0.105).max(1.0));
+/// Uma bolinha. `forca` é quanto da cor aparece, e `sinal`, quanto do desenho de dentro.
+#[allow(clippy::too_many_arguments)]
+pub fn bolinha<T: Copy + PartialEq>(ui: &mut Ui<T>, b: B, cx: f32, cy: f32, d: f32, forca: f32, sinal: f32, apertada: bool, claro: bool) {
+    let viva = match b {
+        B::Fechar => 0xFF5F57,
+        B::Minimizar => 0xFEBC2E,
+        B::Maximizar => 0x28C840,
+    };
+    ui.circulo(cx, cy, d / 2.0, if claro { cor(0x000000, 0.17) } else { branco(0.22) });
+    if forca > 0.0 {
+        ui.circulo(cx, cy, d / 2.0, cor(viva, forca));
+        ui.circulo(cx, cy, d / 2.0, cor(0x000000, if apertada { 0.24 } else { 0.0 }));
+    }
+    if sinal <= 0.02 {
+        return;
+    }
+    let (l, g, c) = (d * 0.27, (d * 0.105).max(1.0), cor(0x000000, 0.56 * sinal));
     let mut traco = |x0: f32, y0: f32, x1: f32, y1: f32| ui.traco(cx + x0, cy + y0, cx + x1, cy + y1, g, c);
     match b {
         B::Fechar => {

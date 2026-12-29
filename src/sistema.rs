@@ -184,6 +184,10 @@ pub fn abrir_como_admin(exe: &str) {
 }
 
 pub fn mostrar_na_pasta(arquivo: &str) {
+    if crate::arquivos::LIGADA.load(std::sync::atomic::Ordering::Relaxed) {
+        let pasta = std::path::Path::new(arquivo).parent().map(|p| p.to_string_lossy().to_string());
+        return crate::arquivos::outra_janela(pasta.as_deref(), Some(arquivo));
+    }
     abrir("explorer.exe", &format!("/select,\"{arquivo}\""));
 }
 

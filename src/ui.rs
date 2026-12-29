@@ -26,6 +26,8 @@ pub struct Ui<'a, A> {
     pub tipos: &'a Tipos,
     pub zonas: Vec<Zona<A>>,
     pub recorte: Option<Mask>,
+    /// Texto dos campos em preto, para fundos claros.
+    pub claro: bool,
     /// Zonas só valem quando o conteúdo já está à vista.
     pub clicavel: bool,
     /// Pedaço à vista de uma lista que rola: fora dele nada recebe clique.
@@ -34,7 +36,7 @@ pub struct Ui<'a, A> {
 
 impl<'a, A: Copy + PartialEq> Ui<'a, A> {
     pub fn nova(p: PixmapMut<'a>, e: f32, ox: f32, oy: f32, mouse: Option<(f32, f32)>, tipos: &'a Tipos) -> Self {
-        Ui { p, e, ox, oy, dx: 0.0, dy: 0.0, alfa: 1.0, mouse, tipos, zonas: vec![], recorte: None, clicavel: true, limite: None }
+        Ui { p, e, ox, oy, dx: 0.0, dy: 0.0, alfa: 1.0, mouse, tipos, zonas: vec![], recorte: None, claro: false, clicavel: true, limite: None }
     }
 
     fn px(&self, x: f32) -> f32 {
@@ -253,8 +255,10 @@ impl<'a, A: Copy + PartialEq> Ui<'a, A> {
     pub fn campo(&mut self, r: Ret, c: &crate::campo::Campo, dica: &str, tam: f32, pisca: Option<bool>, acento: u32, acao: A) {
         self.zona(r, acao);
         let total = c.letras.len();
+        let claro = self.claro;
+        let tinta = |a: f32| if claro { cor(0x000000, a) } else { branco(a) };
         if total == 0 {
-            self.texto(dica, r.x, r.cy(), tam, NORMAL, branco(0.42), r.w);
+            self.texto(dica, r.x, r.cy(), tam, NORMAL, tinta(0.42), r.w);
         }
         let ate = |s: &Self, n: usize| s.tipos.larg(&c.visto(n), tam, NORMAL);
         // texto comprido desliza para o cursor ficar sempre à vista
@@ -267,7 +271,7 @@ impl<'a, A: Copy + PartialEq> Ui<'a, A> {
                 s.caixa(Ret::novo(r.x + x0, r.cy() - tam * 0.78, x1 - x0, tam * 1.56), 3.0, cor(acento, 0.45));
             }
             if total > 0 {
-                s.texto(&c.visto(total), r.x - puxa, r.cy(), tam, NORMAL, branco(0.98), f32::MAX);
+                s.texto(&c.visto(total), r.x - puxa, r.cy(), tam, NORMAL, tinta(0.98), f32::MAX);
             }
             if pisca == Some(true) && a == b {
                 s.caixa(Ret::novo(r.x + xc - puxa - 0.7, r.cy() - tam * 0.68, 1.5, tam * 1.36), 0.7, cor(acento, 1.0));

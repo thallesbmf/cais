@@ -78,6 +78,7 @@ pub enum Ajuste {
     CursorClique,
     CursorBeirada,
     CursorSacudir,
+    Arquivos,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -163,7 +164,7 @@ pub struct Ilha {
     barras: [f32; 4],
     saidas: Vec<Saida>,
     pub redes: Redes,
-    chaves: [Suave; 17],
+    chaves: [Suave; 18],
     /// Aba aberta nos ajustes.
     pub aba: Aba,
     tempo_arrasto: Option<f32>,
@@ -234,7 +235,7 @@ impl Ilha {
             barras: [0.16; 4],
             saidas: vec![],
             redes: Redes::default(),
-            chaves: [Suave::nova(0.0, 18.0); 17],
+            chaves: [Suave::nova(0.0, 18.0); 18],
             aba: Aba::Ilha,
             tempo_arrasto: None,
             aberta_em: Instant::now(),
@@ -301,7 +302,7 @@ impl Ilha {
                 match self.aba {
                     Aba::Ilha => 604.0,
                     Aba::Dock => 552.0,
-                    Aba::Janelas => 408.0,
+                    Aba::Janelas => 462.0,
                     Aba::Mouse => 500.0,
                 },
             ),
@@ -406,7 +407,7 @@ impl Ilha {
         self.saidas = v;
     }
 
-    fn valores_chaves(&self, est: &Estado) -> [bool; 17] {
+    fn valores_chaves(&self, est: &Estado) -> [bool; 18] {
         let c = &est.cfg;
         [
             c.recolher,
@@ -426,6 +427,7 @@ impl Ilha {
             c.cursor_clique,
             c.cursor_beirada,
             c.cursor_sacudir,
+            c.arquivos,
         ]
     }
 
@@ -769,6 +771,7 @@ impl Ilha {
                     Ajuste::Botoes => est.cfg.botoes ^= true,
                     Ajuste::BotoesOrdem(mac) => est.cfg.botoes_mac = mac,
                     Ajuste::BotoesCinza(c) => est.cfg.botoes_cinza = c,
+                    Ajuste::Arquivos => est.cfg.arquivos ^= true,
                     Ajuste::Cursor => est.cfg.cursor ^= true,
                     Ajuste::CursorCor(c) => est.cfg.cursor_cor = c,
                     Ajuste::CursorClique => est.cfg.cursor_clique ^= true,
@@ -1320,7 +1323,10 @@ impl Ilha {
                 (15, Ajuste::CursorBeirada, "Amassar na beirada da tela", ""),
                 (16, Ajuste::CursorSacudir, "Crescer ao sacudir", "Para achar o cursor na tela"),
             ],
-            Aba::Janelas => &[(12, Ajuste::Botoes, "Bolinhas nas janelas", "No lugar de minimizar, maximizar e fechar")],
+            Aba::Janelas => &[
+                (17, Ajuste::Arquivos, "Janela de Arquivos do Cais", "Na dock e em Windows+E, no lugar do Explorador"),
+                (12, Ajuste::Botoes, "Bolinhas nas janelas", "No lugar de minimizar, maximizar e fechar"),
+            ],
             Aba::Dock => &[
                 (5, Ajuste::Dock, "Mostrar a dock", ""),
                 (6, Ajuste::SemBarra, "Esconder a barra do Windows", "Ela volta sozinha quando o Cais fecha"),
