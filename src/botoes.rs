@@ -8,9 +8,10 @@ use std::time::{Duration, Instant};
 use tiny_skia::Color;
 use windows::core::*;
 use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CAPTION_BUTTON_BOUNDS};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
-use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, VK_LWIN, VK_Z};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, ReleaseCapture, VK_LBUTTON, VK_LWIN, VK_Z};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::anim::*;
@@ -129,10 +130,26 @@ fn varrer(h: HWND) -> std::result::Result<Achado, Achado> {
         baixo += 1;
     }
     let tem = |q: u32| achados.iter().any(|a| a.1 == q);
+    let (mut largo, mut alto) = (r.right - esq, baixo + 1 - r.top);
+    // em janelas comuns, quem desenha os botões é o Windows, e os desenha maiores do que a
+    // janela responde
+    let (mut b, mut w) = (RECT::default(), RECT::default());
+    unsafe {
+        let sabe = DwmGetWindowAttribute(h, DWMWA_CAPTION_BUTTON_BOUNDS, &mut b as *mut RECT as *mut _, size_of::<RECT>() as u32).is_ok();
+        if sabe && b.right > b.left && GetWindowRect(h, &mut w).is_ok() {
+            let (l, a) = (r.right - w.left - b.left, w.top + b.bottom - r.top);
+            if l > largo && l < largo * 2 {
+                largo = l;
+            }
+            if a > alto && a < alto * 2 {
+                alto = a;
+            }
+        }
+    }
     let m = Medida {
-        esquerda: r.right - esq,
+        esquerda: largo,
         direita: (r.right - dir - 1).max(0),
-        alto: baixo + 1 - r.top,
+        alto,
         minimiza: tem(HTMINBUTTON),
         maximiza: tem(HTMAXBUTTON),
     };
@@ -175,12 +192,23 @@ struct Ficha {
     de_novo: Option<Instant>,
 }
 
+/// O mouse desceu no espaço vazio ao lado das bolinhas: dali a janela é arrastada.
+#[derive(Clone, Copy)]
+struct Puxada {
+    dona: HWND,
+    mouse: (i32, i32),
+    canto: (i32, i32),
+    /// Quando o Windows foi avisado para começar a arrastar.
+    pedida: Option<Instant>,
+}
+
 #[derive(Default)]
 pub struct Botoes {
     lista: Vec<Um>,
     fichas: HashMap<isize, Ficha>,
     /// Janela sendo arrastada agora.
     arrasto: Option<HWND>,
+    puxada: Option<Puxada>,
     frente: HWND,
 }
 
@@ -336,7 +364,7 @@ impl Botoes {
         let agora = Instant::now();
         let frente = unsafe { GetForegroundWindow() };
         let trocou = frente != self.frente;
-        let arrasto = self.arrasto;
+        let arrasto = self.arrasto.or(self.puxada.map(|p| p.dona));
         self.fichas.retain(|k, _| unsafe { IsWindow(Some(HWND(*k as *mut _))) }.as_bool());
         self.lista.retain(|u| vistas.iter().any(|v| v.h == u.dona && v.alvo));
         for (n, v) in vistas.iter().enumerate().filter(|(_, v)| v.alvo) {
@@ -418,7 +446,7 @@ impl Botoes {
 
     /// Há uma cor para olhar daqui a pouco, ou algo se mexendo.
     pub fn ocupado(&self) -> bool {
-        self.arrasto.is_some() || self.lista.iter().any(|u| u.sujo || u.olhar.is_some())
+        self.arrasto.is_some() || self.puxada.is_some() || self.lista.iter().any(|u| u.sujo || u.olhar.is_some())
     }
 
     // ------------------------------------------------------------ mouse
@@ -447,13 +475,50 @@ impl Botoes {
         u.sujo = true;
         if u.apertada.is_none() {
             // fora das bolinhas é barra de título: arrasta a janela, ou maximiza com dois cliques
-            let (dona, m) = (u.dona, crate::janela::mouse());
-            let l = LPARAM(((m.1 as u16 as u32) << 16 | m.0 as u16 as u32) as isize);
+            let (dona, zoom) = (u.dona, u.maximizada);
             unsafe {
-                let _ = ReleaseCapture();
                 let _ = SetForegroundWindow(dona);
-                let _ = PostMessageW(Some(dona), if dois { WM_NCLBUTTONDBLCLK } else { WM_NCLBUTTONDOWN }, WPARAM(HTCAPTION as usize), l);
+                if dois {
+                    let _ = PostMessageW(Some(dona), WM_SYSCOMMAND, WPARAM(if zoom { SC_RESTORE } else { SC_MAXIMIZE } as usize), LPARAM(0));
+                    self.puxada = None;
+                    return;
+                }
             }
+            let mut r = RECT::default();
+            unsafe {
+                let _ = GetWindowRect(dona, &mut r);
+            }
+            self.puxada = Some(Puxada { dona, mouse: crate::janela::mouse(), canto: (r.left, r.top), pedida: None });
+        }
+    }
+
+    /// Leva a janela junto com o mouse. Quem arrasta é o próprio Windows, com as divisões de tela
+    /// e tudo; se ele não aceitar, a janela é levada daqui.
+    fn puxar(&mut self) {
+        let Some(p) = &mut self.puxada else { return };
+        let solto = unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) } >= 0;
+        if solto || self.arrasto == Some(p.dona) {
+            self.puxada = None;
+            return;
+        }
+        let m = crate::janela::mouse();
+        let (dx, dy) = (m.0 - p.mouse.0, m.1 - p.mouse.1);
+        match p.pedida {
+            None if dx.abs().max(dy.abs()) > 4 => {
+                p.pedida = Some(Instant::now());
+                let l = LPARAM(((m.1 as u16 as u32) << 16 | m.0 as u16 as u32) as isize);
+                unsafe {
+                    let _ = ReleaseCapture();
+                    let _ = PostMessageW(Some(p.dona), WM_SYSCOMMAND, WPARAM((SC_MOVE | HTCAPTION) as usize), l);
+                }
+            }
+            Some(t) if t.elapsed() > Duration::from_millis(180) => unsafe {
+                if !IsZoomed(p.dona).as_bool() {
+                    let f = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS;
+                    let _ = SetWindowPos(p.dona, None, p.canto.0 + dx, p.canto.1 + dy, 0, 0, f);
+                }
+            },
+            _ => {}
         }
     }
 
@@ -500,10 +565,11 @@ impl Botoes {
     // ------------------------------------------------------------ desenho
 
     pub fn quadro(&mut self, cfg: &Config, tipos: &Tipos, dt: f32) -> bool {
+        self.puxar();
         let agora = Instant::now();
-        let arrasto = self.arrasto;
+        let arrasto = self.arrasto.or(self.puxada.filter(|p| p.pedida.is_some()).map(|p| p.dona));
         let frente = self.frente;
-        let mut mexe = false;
+        let mut mexe = self.puxada.is_some();
         for u in &mut self.lista {
             if arrasto == Some(u.dona) {
                 let lugar = lugar(&moldura(u.dona), &u.m, u.e, cfg);

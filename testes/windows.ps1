@@ -166,6 +166,7 @@ function Faixa($h) { $q = Canto $h; [J]::Bolinhas() | Where-Object { [math]::Abs
 function Bolinha($h, $n) { $q = Faixa $h; if (-not $q) { return $null }; ($q.r - 18 - 22 * (2 - $n)), [int](($q.t + $q.b) / 2) }
 function Janela($nome) { (Get-Process | Where-Object { $_.ProcessName -like $nome -and $_.MainWindowHandle -ne 0 } | Select-Object -First 1).MainWindowHandle }
 function Descreve($h) { $q = Canto $h; $f = Faixa $h; "janela $($q.l),$($q.t)-$($q.r),$($q.b); bolinhas " + $(if ($f) { "$($f.l),$($f.t)-$($f.r),$($f.b)" } else { "nenhuma" }) }
+[F]::SystemParametersInfo(37, 1, 0, 0) | Out-Null # arrastar mostrando a janela inteira, como no Windows comum
 Start-Process notepad; Start-Sleep 4; $nb = Janela "*notepad*"
 [J]::SetWindowPos($nb, 0, 90, 130, 640, 380, 0x14) | Out-Null; Start-Sleep 2
 "Bloco de Notas: $(Descreve $nb)"; Mover 400 700; Foto "l-bolinhas"
