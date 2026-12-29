@@ -368,31 +368,72 @@ fn vitrine(c: &mut Cano<impl Write>, lado: u32, tem: HashSet<&str>) {
     }
 }
 
-/// Procura arquivos pelo nome no índice do Windows.
+/// Tipos de arquivo que só interessam aos programas.
+const TECNICOS: &[&str] = &[
+    "asset", "bin", "bsp", "bundle", "cab", "cache", "cat", "class", "dat", "db", "dll", "etl", "idx", "inf", "ini", "json", "lib", "lock", "log",
+    "manifest", "map", "meta", "mui", "o", "obj", "pak", "pdb", "pf", "properties", "pyc", "resource", "rlib", "rmeta", "so", "sys", "tmp", "uasset",
+    "umap", "upk", "vpk", "xml", "xnb",
+];
+/// Pastas em que ninguém guarda arquivo seu.
+const PASTAS_DE_PROGRAMA: &[&str] =
+    &["$recycle.bin", ".cache", ".cargo", ".git", ".rustup", "__pycache__", "appdata", "node_modules", "site-packages", "steamapps"];
+
+/// Quanto um arquivo achado combina com o que foi digitado. Zero: nem aparece.
+fn peso(caminho: &str, busca: &str) -> f32 {
+    let p = Path::new(caminho);
+    let tipo = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let partes: Vec<String> = p.parent().into_iter().flat_map(|p| p.iter()).map(|c| c.to_string_lossy().to_lowercase()).collect();
+    if TECNICOS.contains(&tipo.as_str()) || partes.iter().any(|c| PASTAS_DE_PROGRAMA.contains(&c.as_str())) {
+        return 0.0;
+    }
+    let nome = |n: Option<&std::ffi::OsStr>| n.map(|n| crate::busca::simples(&n.to_string_lossy())).unwrap_or_default();
+    let n = crate::busca::nota(&nome(p.file_stem()), busca).max(crate::busca::nota(&nome(p.file_name()), busca));
+    // letras soltas no meio do nome não bastam
+    if n < 50.0 {
+        return 0.0;
+    }
+    // quanto mais fundo na pasta, menos provável que seja o que a pessoa quer
+    n - partes.len() as f32 * 0.8
+}
+
+/// Procura arquivos pelo nome no índice do Windows, e traz só os que combinam mais.
 fn achar(busca: &str) -> Vec<Arquivo> {
-    let mut v = vec![];
-    let mut f = || -> Result<()> {
-        unsafe {
-            let cf: IConditionFactory2 = CoCreateInstance(&ConditionFactory, None, CLSCTX_INPROC_SERVER)?;
-            let b = HSTRING::from(busca);
-            let c: ICondition =
-                cf.CreateStringLeaf(&PKEY_ItemNameDisplay, COP_VALUE_CONTAINS, &b, PCWSTR::null(), CONDITION_CREATION_DEFAULT)?;
-            let s: ISearchFolderItemFactory = CoCreateInstance(&SearchFolderItemFactory, None, CLSCTX_INPROC_SERVER)?;
-            s.SetCondition(&c)?;
-            let perfil: IShellItem = SHGetKnownFolderItem(&FOLDERID_Profile, KF_FLAG_DEFAULT, None)?;
-            let onde: IShellItemArray = SHCreateShellItemArrayFromShellItem(&perfil)?;
-            s.SetScope(&onde)?;
-            let ini = Instant::now();
-            percorrer(&s.GetShellItem::<IShellItem>()?, |i| {
-                if let Ok(p) = i.GetDisplayName(SIGDN_FILESYSPATH).map(texto) {
-                    v.push(arquivo(Path::new(&p)));
-                }
-                v.len() < 8 && ini.elapsed() < Duration::from_secs(4)
-            })
+    let simples = crate::busca::simples(busca);
+    let ini = Instant::now();
+    let mut v: Vec<(f32, Arquivo)> = vec![];
+    // primeiro nomes com uma palavra que começa assim; se não houver, em qualquer parte do nome
+    for op in [COP_WORD_STARTSWITH, COP_VALUE_CONTAINS] {
+        let mut vistos = 0;
+        let mut f = || -> Result<()> {
+            unsafe {
+                let cf: IConditionFactory2 = CoCreateInstance(&ConditionFactory, None, CLSCTX_INPROC_SERVER)?;
+                let b = HSTRING::from(busca);
+                let c: ICondition = cf.CreateStringLeaf(&PKEY_ItemNameDisplay, op, &b, PCWSTR::null(), CONDITION_CREATION_DEFAULT)?;
+                let s: ISearchFolderItemFactory = CoCreateInstance(&SearchFolderItemFactory, None, CLSCTX_INPROC_SERVER)?;
+                s.SetCondition(&c)?;
+                let perfil: IShellItem = SHGetKnownFolderItem(&FOLDERID_Profile, KF_FLAG_DEFAULT, None)?;
+                let onde: IShellItemArray = SHCreateShellItemArrayFromShellItem(&perfil)?;
+                s.SetScope(&onde)?;
+                percorrer(&s.GetShellItem::<IShellItem>()?, |i| {
+                    vistos += 1;
+                    if let Ok(p) = i.GetDisplayName(SIGDN_FILESYSPATH).map(texto) {
+                        let n = peso(&p, &simples);
+                        if n > 0.0 && !v.iter().any(|a| a.1.caminho == p) {
+                            v.push((n, arquivo(Path::new(&p))));
+                        }
+                    }
+                    vistos < 600 && ini.elapsed() < Duration::from_millis(2500)
+                })
+            }
+        };
+        let _ = f();
+        if v.len() >= 3 {
+            break;
         }
-    };
-    let _ = f();
-    v
+    }
+    v.sort_by(|a, b| b.0.total_cmp(&a.0));
+    v.truncate(6);
+    v.into_iter().map(|a| a.1).collect()
 }
 
 // ------------------------------------------------------------------ do lado do Cais
@@ -546,6 +587,16 @@ pub fn procurar(avisa: Avisa, busca: String, lado: u32) -> u32 {
 
 #[cfg(test)]
 mod testes {
+    #[test]
+    fn arquivos_de_gente_antes_dos_de_programa() {
+        let p = |c: &str, b: &str| super::peso(c, b);
+        assert_eq!(p(r"C:\Users\eu\Documents\My Games\ESportsTeam_SF.upk", "steam"), 0.0);
+        assert_eq!(p(r"C:\Users\eu\AppData\Roaming\steam notas.txt", "steam"), 0.0);
+        assert!(p(r"C:\Users\eu\Downloads\SteamSetup.exe", "steam") > 90.0);
+        assert!(p(r"C:\Users\eu\Desktop\Culto de Natal.pptx", "natal") > p(r"C:\Users\eu\Desktop\a\b\c\Culto de Natal.pptx", "natal"));
+        assert!(p(r"C:\Users\eu\Desktop\orçamento.xlsx", "orcamento") > 100.0);
+    }
+
     use super::*;
 
     #[test]
