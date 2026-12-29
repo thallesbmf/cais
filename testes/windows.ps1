@@ -145,16 +145,17 @@ Tecla 0x5B; Start-Sleep 1
 Add-Type @"
 using System; using System.Collections.Generic; using System.Runtime.InteropServices;
 public static class J {
+  public struct R { public int l, t, r, b; }
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr p, IntPtr d, string c, string t);
   [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
-  [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out M.R r);
+  [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out R r);
   [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr d, int x, int y, int w, int a, uint f);
   [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr h);
   [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
-  public static List<M.R> Bolinhas() {
-    var v = new List<M.R>(); IntPtr h = IntPtr.Zero;
-    while ((h = FindWindowEx(IntPtr.Zero, h, "CaisBotoes", null)) != IntPtr.Zero) { M.R r; if (IsWindowVisible(h) && GetWindowRect(h, out r)) v.Add(r); }
+  public static List<R> Bolinhas() {
+    var v = new List<R>(); IntPtr h = IntPtr.Zero;
+    while ((h = FindWindowEx(IntPtr.Zero, h, "CaisBotoes", null)) != IntPtr.Zero) { R r; if (IsWindowVisible(h) && GetWindowRect(h, out r)) v.Add(r); }
     return v;
   }
 }
