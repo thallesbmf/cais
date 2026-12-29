@@ -38,6 +38,7 @@ use crate::texto::*;
 use crate::ui::*;
 
 pub const CLASSE: PCWSTR = w!("CaisArquivos");
+const CAIXA: PCWSTR = w!("CaisArquivosLista");
 const LADO: f32 = 212.0;
 const TOPO: f32 = 54.0;
 const PE: f32 = 30.0;
@@ -176,6 +177,7 @@ struct Lugar {
     detalhe: String,
     icone: Ico,
     item: IShellItem,
+    chave: String,
 }
 
 enum Fila {
@@ -195,8 +197,11 @@ fn nome_de(i: &IShellItem, qual: SIGDN) -> String {
     }
 }
 
-fn mesmo(a: &IShellItem, b: &IShellItem) -> bool {
-    unsafe { a.Compare(b, SICHINT_CANONICAL.0 as u32) == Ok(0) }
+/// O mesmo lugar pode chegar por caminhos diferentes (preso no Acesso rápido, dentro do
+/// computador); o endereço no disco é um só.
+fn chave(i: &IShellItem) -> String {
+    let c = nome_de(i, SIGDN_FILESYSPATH);
+    (if c.is_empty() { nome_de(i, SIGDN_DESKTOPABSOLUTEPARSING) } else { c }).to_lowercase()
 }
 
 fn item_de(caminho: &str) -> Option<IShellItem> {
@@ -217,11 +222,12 @@ fn lugares() -> (Vec<Lugar>, Vec<Fila>) {
     let (mut v, mut f): (Vec<Lugar>, Vec<Fila>) = (vec![], vec![]);
     let por = |v: &mut Vec<Lugar>, f: &mut Vec<Fila>, i: Option<IShellItem>, icone: Ico, detalhe: String| {
         let Some(item) = i else { return };
-        if v.iter().any(|l| mesmo(&l.item, &item)) {
+        let chave = chave(&item);
+        if v.iter().any(|l| l.chave == chave) {
             return;
         }
         f.push(Fila::Lugar(v.len()));
-        v.push(Lugar { nome: nome_de(&item, SIGDN_NORMALDISPLAY), detalhe, icone, item });
+        v.push(Lugar { nome: nome_de(&item, SIGDN_NORMALDISPLAY), detalhe, icone, item, chave });
     };
     let conhecida = |id: &GUID| unsafe { SHGetKnownFolderItem::<IShellItem>(id, KF_FLAG_DEFAULT, None).ok() };
     f.push(Fila::Titulo("Favoritos"));
@@ -310,6 +316,8 @@ fn trilha(i: &IShellItem) -> Vec<(String, IShellItem)> {
 
 struct Janela {
     h: HWND,
+    /// Janela por fora da lista: corta a borda clara que o Windows põe em volta.
+    caixa: HWND,
     lista: IExplorerBrowser,
     tipos: Tipos,
     cfg: Config,
@@ -324,6 +332,7 @@ struct Janela {
     fila: Vec<Fila>,
     rolou: f32,
     atual: Option<IShellItem>,
+    chave: String,
     nome: String,
     trilha: Vec<(String, IShellItem)>,
     /// Quantas pastas há para trás e para a frente, e para onde a viagem de agora vai.
@@ -378,9 +387,11 @@ fn lembrar() -> (Option<RECT>, Modo, i32) {
 impl Janela {
     fn nova(h: HWND, modo: Modo, icones: i32) -> Result<Janela> {
         unsafe {
+            let inst = GetModuleHandleW(None)?;
+            let caixa = CreateWindowExW(WINDOW_EX_STYLE(0), CAIXA, None, WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS, 0, 0, 10, 10, Some(h), None, Some(inst.into()), None)?;
             let lista: IExplorerBrowser = CoCreateInstance(&ExplorerBrowser, None, CLSCTX_INPROC_SERVER)?;
-            let fs = FOLDERSETTINGS { ViewMode: modo.do_windows().0 as u32, fFlags: (FWF_AUTOARRANGE.0 | FWF_NOWEBVIEW.0) as u32 };
-            lista.Initialize(h, &RECT { left: 0, top: 0, right: 10, bottom: 10 }, Some(&fs))?;
+            let fs = FOLDERSETTINGS { ViewMode: modo.do_windows().0 as u32, fFlags: (FWF_AUTOARRANGE.0 | FWF_NOWEBVIEW.0 | FWF_NOCLIENTEDGE.0 | FWF_NOHEADERINALLVIEWS.0) as u32 };
+            lista.Initialize(caixa, &RECT { left: 0, top: 0, right: 10, bottom: 10 }, Some(&fs))?;
             lista.SetOptions(EBO_NOBORDER | EBO_NOPERSISTVIEWSTATE)?;
             let o: IExplorerBrowserEvents = Ouvinte.into();
             lista.Advise(&o)?;
@@ -388,6 +399,7 @@ impl Janela {
             let (lugares, fila) = lugares();
             let mut j = Janela {
                 h,
+                caixa,
                 lista,
                 tipos: Tipos::novo()?,
                 cfg: Config::ler(),
@@ -401,6 +413,7 @@ impl Janela {
                 fila,
                 rolou: 0.0,
                 atual: None,
+                chave: String::new(),
                 nome: String::new(),
                 trilha: vec![],
                 atras: 0,
@@ -458,8 +471,10 @@ impl Janela {
         if (r.right, r.bottom) != (self.larg, self.alt) {
             (self.larg, self.alt, self.sujo) = (r.right.max(1), r.bottom.max(1), true);
             let l = self.lugar_da_lista();
+            let (w, h) = (l.right - l.left, l.bottom - l.top);
             unsafe {
-                let _ = self.lista.SetRect(None, l);
+                let _ = SetWindowPos(self.caixa, None, l.left, l.top, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+                let _ = self.lista.SetRect(None, RECT { left: -2, top: -2, right: w + 2, bottom: h + 2 });
             }
         }
     }
@@ -674,6 +689,7 @@ impl Janela {
         unsafe {
             let _ = SetWindowTextW(self.h, &HSTRING::from(&self.nome));
         }
+        self.chave = chave(&i);
         self.atual = Some(i);
         if let Some(m) = self.marcar.take() {
             depois(Depois::Marcar(m));
@@ -769,7 +785,7 @@ impl Janela {
                         let Some(l) = self.lugares.get(*n) else { continue };
                         let q = Ret::novo(10.0, y, LADO - 20.0, LINHA);
                         let sobre = ui.zona(q, A::Lugar(*n));
-                        let aqui = !self.buscando && self.atual.as_ref().is_some_and(|a| mesmo(a, &l.item));
+                        let aqui = !self.buscando && self.chave == l.chave;
                         if aqui || sobre {
                             ui.caixa(q, 8.0, self.tinta(if aqui { 0.14 } else { 0.07 }));
                         }
@@ -938,13 +954,13 @@ fn buscar(onde: &IShellItem, o_que: &str) -> Result<IShellItem> {
 }
 
 fn fazer(d: Depois) {
-    let Some((h, lista, atual)) = com(|j| (j.h, j.lista.clone(), j.atual.clone())) else { return };
+    let Some((h, lista, atual, aqui)) = com(|j| (j.h, j.lista.clone(), j.atual.clone(), j.chave.clone())) else { return };
     let pasta = atual.as_ref().map(|i| nome_de(i, SIGDN_FILESYSPATH)).filter(|p| !p.is_empty());
     let vista = || unsafe { lista.GetCurrentView::<IFolderView2>() }.ok();
     unsafe {
         match d {
             Depois::Ir(i) => {
-                if atual.is_none_or(|a| !mesmo(&a, &i)) {
+                if atual.is_none() || chave(&i) != aqui {
                     if let Err(e) = lista.BrowseToObject(&i, SBSP_ABSOLUTE) {
                         crate::log!("arquivos: {e}");
                     }
@@ -1287,6 +1303,22 @@ unsafe extern "system" fn procedimento(h: HWND, m: u32, w: WPARAM, l: LPARAM) ->
     unsafe { DefWindowProcW(h, m, w, l) }
 }
 
+unsafe extern "system" fn da_caixa(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if m == WM_ERASEBKGND {
+        // a mesma cor da lista: nada pisca antes de ela aparecer
+        let c = if sistema::modo_escuro() { 0x191919 } else { 0xFFFFFF };
+        unsafe {
+            let mut r = RECT::default();
+            let _ = GetClientRect(h, &mut r);
+            let p = CreateSolidBrush(COLORREF(c));
+            FillRect(HDC(w.0 as *mut _), &r, p);
+            let _ = DeleteObject(p.into());
+        }
+        return LRESULT(1);
+    }
+    unsafe { DefWindowProcW(h, m, w, l) }
+}
+
 fn seguir_mouse(h: HWND, f: TRACKMOUSEEVENT_FLAGS) {
     let mut t = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: f, hwndTrack: h, dwHoverTime: 0 };
     unsafe {
@@ -1357,6 +1389,7 @@ fn rodar(alvo: Option<&str>, marcar: Option<&str>) -> Result<()> {
             ..Default::default()
         };
         RegisterClassExW(&c);
+        RegisterClassExW(&WNDCLASSEXW { lpfnWndProc: Some(da_caixa), lpszClassName: CAIXA, hIcon: HICON::default(), ..c });
         let (onde, modo, icones) = lembrar();
         let m = crate::janela::Monitor::principal();
         let (w, a) = ((1060.0 * m.escala) as i32, (660.0 * m.escala) as i32);
