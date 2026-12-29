@@ -1,6 +1,7 @@
-//! Volume, saídas de som e volume por programa.
+//! Volume e saídas de som.
+use std::cell::{Cell, RefCell};
 use windows::core::*;
-use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
+use windows::Win32::Devices::FunctionDiscovery::{PKEY_DeviceInterface_FriendlyName, PKEY_Device_DeviceDesc, PKEY_Device_FriendlyName};
 use windows::Win32::Foundation::*;
 use windows::Win32::Media::Audio::Endpoints::*;
 use windows::Win32::Media::Audio::*;
@@ -52,7 +53,72 @@ impl IMMNotificationClient_Impl for OuveSaidas_Impl {
 pub struct Saida {
     pub id: String,
     pub nome: String,
+    /// A segunda linha, menor: a marca ou o tipo do aparelho.
+    pub detalhe: String,
     pub atual: bool,
+}
+
+/// Tira o número que o Windows põe na frente para não repetir nomes ("3- Fone", "2 - Monitor").
+fn sem_numero(s: &str) -> String {
+    let t = s.trim();
+    match t.split_once('-') {
+        Some((n, r)) if !n.trim().is_empty() && n.trim().chars().all(|c| c.is_ascii_digit()) && !r.trim().is_empty() => {
+            r.trim().to_string()
+        }
+        _ => t.to_string(),
+    }
+}
+
+/// O Windows chama quase tudo de "Alto-falantes (Marca Tal)". O que ajuda a escolher é a marca;
+/// já um monitor tem o nome dele na frente e a placa de vídeo entre parênteses.
+fn nomear(tipo: &str, aparelho: &str) -> (String, String) {
+    const COMUNS: [&str; 15] = [
+        "alto-falante", "altifalante", "fone", "auscultador", "speaker", "headphone", "headset", "earphone", "digital", "linha", "line",
+        "hands-free", "spdif", "s/pdif", "output",
+    ];
+    let (t, a) = (sem_numero(tipo), sem_numero(aparelho));
+    if a.is_empty() || t == a {
+        return (t, String::new());
+    }
+    let minusculo = t.to_lowercase();
+    match t.is_empty() || COMUNS.iter().any(|c| minusculo.contains(c)) {
+        true => (a, t),
+        false => (t, a),
+    }
+}
+
+/// Aparelhos com o mesmo nome: usa o nome do conector, se ele ajudar; se não, numera.
+fn desempatar(r: &mut [Saida], conector: impl Fn(usize) -> Option<String>) {
+    let mut feitas = vec![false; r.len()];
+    for i in 0..r.len() {
+        let grupo: Vec<usize> =
+            (i..r.len()).filter(|j| !feitas[*j] && r[*j].nome == r[i].nome && r[*j].detalhe == r[i].detalhe).collect();
+        grupo.iter().for_each(|j| feitas[*j] = true);
+        if grupo.len() < 2 {
+            continue;
+        }
+        let nomes: Vec<String> = grupo.iter().map(|j| conector(*j).unwrap_or_default()).collect();
+        let servem = nomes.iter().enumerate().all(|(n, s)| !s.is_empty() && !nomes[..n].contains(s));
+        for (n, j) in grupo.into_iter().enumerate() {
+            let s = &mut r[j];
+            match servem {
+                true => (s.nome, s.detalhe) = (nomes[n].clone(), std::mem::take(&mut s.nome)),
+                false => s.nome = format!("{} {}", s.nome, n + 1),
+            }
+        }
+    }
+}
+
+/// O nome que a própria placa dá ao conector por onde o som sai.
+fn conector(d: &IMMDevice) -> Option<String> {
+    unsafe {
+        let t: IDeviceTopology = d.Activate(CLSCTX_ALL, None).ok()?;
+        let p: IPart = t.GetConnector(0).ok()?.GetConnectedTo().ok()?.cast().ok()?;
+        let n = p.GetName().ok()?;
+        let s = n.to_string().unwrap_or_default();
+        CoTaskMemFree(Some(n.0 as *const _));
+        (!s.trim().is_empty()).then(|| s.trim().to_string())
+    }
 }
 
 pub struct Audio {
@@ -61,6 +127,11 @@ pub struct Audio {
     medidor: Option<IAudioMeterInformation>,
     ouve: IAudioEndpointVolumeCallback,
     _saidas: IMMNotificationClient,
+    /// Para achar o som quando ele não passa pela saída padrão.
+    outros: RefCell<Vec<IAudioMeterInformation>>,
+    fonte: Cell<usize>,
+    calado: Cell<u32>,
+    contou: Cell<bool>,
 }
 
 impl Audio {
@@ -75,7 +146,17 @@ impl Audio {
                 let _ = l.RegisterEndpointNotificationCallback(&saidas);
             }
         }
-        let mut a = Audio { lista, vol: None, medidor: None, ouve, _saidas: saidas };
+        let mut a = Audio {
+            lista,
+            vol: None,
+            medidor: None,
+            ouve,
+            _saidas: saidas,
+            outros: RefCell::default(),
+            fonte: Cell::new(0),
+            calado: Cell::new(0),
+            contou: Cell::new(false),
+        };
         a.religar();
         a
     }
@@ -87,6 +168,8 @@ impl Audio {
                 let _ = v.UnregisterControlChangeNotify(&self.ouve);
             }
             self.medidor = None;
+            self.outros.borrow_mut().clear();
+            self.calado.set(0);
             let Some(l) = &self.lista else { return };
             let Ok(d) = l.GetDefaultAudioEndpoint(eRender, eMultimedia) else { return };
             self.vol = d.Activate(CLSCTX_ALL, None).ok();
@@ -121,37 +204,87 @@ impl Audio {
         }
     }
 
-    /// Força do som neste instante, de 0 a 1.
+    /// Força do som neste instante, de 0 a 1. Se a saída padrão está muda há meio segundo, procura
+    /// nas outras: tocadores e mesas de som virtuais costumam usar a deles. Chamada 20 vezes por
+    /// segundo, só com música tocando.
     pub fn pico(&self) -> f32 {
-        self.medidor.as_ref().and_then(|m| unsafe { m.GetPeakValue().ok() }).unwrap_or(0.0)
+        const SOM: f32 = 0.0006;
+        let ler = |m: &IAudioMeterInformation| unsafe { m.GetPeakValue().unwrap_or(0.0) };
+        let p = self.medidor.as_ref().map(ler).unwrap_or(0.0);
+        if p > SOM {
+            self.calado.set(0);
+            return p;
+        }
+        let n = self.calado.get().wrapping_add(1);
+        self.calado.set(n);
+        if n < 10 {
+            return p;
+        }
+        let mut outros = self.outros.borrow_mut();
+        if outros.is_empty() && n % 200 == 10 {
+            *outros = self.ativas().iter().filter_map(|d| unsafe { d.Activate(CLSCTX_ALL, None).ok() }).collect();
+        }
+        if let Some(q) = outros.get(self.fonte.get()).map(ler).filter(|q| *q > SOM) {
+            return q;
+        }
+        if n % 10 == 0 {
+            let maior = outros.iter().map(ler).enumerate().max_by(|a, b| a.1.total_cmp(&b.1));
+            if let Some((i, q)) = maior.filter(|m| m.1 > SOM) {
+                self.fonte.set(i);
+                return q;
+            }
+        }
+        0.0
+    }
+
+    fn ativas(&self) -> Vec<IMMDevice> {
+        let Some(l) = &self.lista else { return vec![] };
+        unsafe {
+            let Ok(c) = l.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) else { return vec![] };
+            (0..c.GetCount().unwrap_or(0)).filter_map(|i| c.Item(i).ok()).collect()
+        }
     }
 
     pub fn saidas(&self) -> Vec<Saida> {
-        let mut r = vec![];
-        let Some(l) = &self.lista else { return r };
-        unsafe {
-            let id = |d: &IMMDevice| {
-                d.GetId().ok().map(|p| {
-                    let s = p.to_string().unwrap_or_default();
-                    CoTaskMemFree(Some(p.0 as *const _));
-                    s
-                })
-            };
-            let atual = l.GetDefaultAudioEndpoint(eRender, eMultimedia).ok().and_then(|d| id(&d));
-            let Ok(c) = l.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) else { return r };
-            for i in 0..c.GetCount().unwrap_or(0) {
-                let Ok(d) = c.Item(i) else { continue };
-                let Some(id) = id(&d) else { continue };
-                let nome = d
-                    .OpenPropertyStore(STGM_READ)
-                    .and_then(|p| p.GetValue(&PKEY_Device_FriendlyName))
+        let Some(l) = &self.lista else { return vec![] };
+        let id = |d: &IMMDevice| unsafe {
+            d.GetId().ok().map(|p| {
+                let s = p.to_string().unwrap_or_default();
+                CoTaskMemFree(Some(p.0 as *const _));
+                s
+            })
+        };
+        let atual = unsafe { l.GetDefaultAudioEndpoint(eRender, eMultimedia) }.ok().and_then(|d| id(&d));
+        let (mut r, mut placas) = (vec![], vec![]);
+        for d in self.ativas() {
+            let Some(id) = id(&d) else { continue };
+            let p = unsafe { d.OpenPropertyStore(STGM_READ) }.ok();
+            let texto = |k: &PROPERTYKEY| {
+                p.as_ref()
+                    .and_then(|p| unsafe { p.GetValue(k) }.ok())
                     .map(|v| crate::sistema::texto_da_propriedade(&v))
-                    .ok()
-                    .filter(|n| !n.is_empty())
-                    .unwrap_or_else(|| "Saída de som".into());
-                r.push(Saida { atual: Some(&id) == atual.as_ref(), id, nome });
+                    .unwrap_or_default()
+            };
+            let inteiro = texto(&PKEY_Device_FriendlyName);
+            let (mut tipo, mut aparelho) = (texto(&PKEY_Device_DeviceDesc), texto(&PKEY_DeviceInterface_FriendlyName));
+            if tipo.is_empty() || aparelho.is_empty() {
+                (tipo, aparelho) = match inteiro.strip_suffix(')').and_then(|s| s.split_once(" (")) {
+                    Some((a, b)) => (a.into(), b.into()),
+                    None => (inteiro.clone(), String::new()),
+                };
             }
+            let (mut nome, detalhe) = nomear(&tipo, &aparelho);
+            if nome.is_empty() {
+                nome = "Saída de som".into();
+            }
+            if !self.contou.get() {
+                crate::log!("saída de som: {inteiro} | {tipo} | {aparelho} | {:?} | {id}", conector(&d));
+            }
+            r.push(Saida { atual: Some(&id) == atual.as_ref(), id, nome, detalhe });
+            placas.push(d);
         }
+        self.contou.set(true);
+        desempatar(&mut r, |i| conector(&placas[i]));
         r
     }
 
@@ -176,5 +309,31 @@ impl Audio {
             }
             drop(dono);
         }
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    #[test]
+    fn nomes_que_ajudam_a_escolher() {
+        let n = |a: &str, b: &str| nomear(a, b).0;
+        assert_eq!(n("Alto-falantes", "GS512 usb speaker"), "GS512 usb speaker");
+        assert_eq!(n("2 - 24G2W1G4", "AMD High Definition Audio Device"), "24G2W1G4");
+        assert_eq!(n("Fone de ouvido do headset", "3- Wireless Controller"), "Wireless Controller");
+        assert_eq!(n("Voicemeeter Input", "VB-Audio Voicemeeter VAIO"), "Voicemeeter Input");
+        assert_eq!(n("Alto-falantes", ""), "Alto-falantes");
+    }
+
+    #[test]
+    fn repetidos_ganham_nome_ou_numero() {
+        let s = |n: &str| Saida { id: String::new(), nome: n.into(), detalhe: "Alto-falantes".into(), atual: false };
+        let mut r = vec![s("VAIO"), s("Fone"), s("VAIO"), s("VAIO")];
+        desempatar(&mut r, |_| Some("Alto-falantes".into()));
+        assert_eq!(r.iter().map(|s| s.nome.as_str()).collect::<Vec<_>>(), ["VAIO 1", "Fone", "VAIO 2", "VAIO 3"]);
+        let mut r = vec![s("VAIO"), s("VAIO")];
+        desempatar(&mut r, |i| Some(format!("Entrada {i}")));
+        assert_eq!((r[1].nome.as_str(), r[1].detalhe.as_str()), ("Entrada 1", "VAIO"));
     }
 }

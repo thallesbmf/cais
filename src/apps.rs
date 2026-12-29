@@ -1,6 +1,7 @@
 //! Os programas da dock: quais janelas estão abertas, de quem são, ícone, nome e como abrir.
 use std::collections::HashMap;
 use std::path::Path;
+use std::time::Instant;
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
@@ -301,9 +302,18 @@ fn da_janela(h: isize) -> Option<Icone> {
     }
 }
 
+/// O que a dock mostra de um app.
+#[derive(Default)]
+pub struct Ficha {
+    pub nome: Option<String>,
+    pub icone: Option<Icone>,
+    /// O que abrir para ter mais uma janela dele.
+    pub abrir: Option<String>,
+}
+
 /// Descobre nome e ícone, da fonte mais fiel para a menos.
-pub fn detalhar(abrir: &str, q: &Quem, janela: isize) -> (Option<String>, Option<Icone>) {
-    let (mut nome, mut icone) = (None, None);
+pub fn detalhar(abrir: &str, q: &Quem, janela: isize, catalogo: &mut Catalogo) -> Ficha {
+    let mut f = Ficha::default();
     let mut fontes = vec![];
     if !abrir.is_empty() {
         fontes.push(abrir.to_string());
@@ -311,38 +321,44 @@ pub fn detalhar(abrir: &str, q: &Quem, janela: isize) -> (Option<String>, Option
     if !q.id.is_empty() {
         fontes.push(format!("shell:AppsFolder\\{}", q.id));
     }
+    if abrir.is_empty() {
+        fontes.extend(catalogo.achar(q));
+    }
     if !q.exe.is_empty() {
         fontes.push(q.exe.clone());
     }
-    for f in fontes {
-        if icone.is_some() && nome.is_some() {
+    for o in fontes {
+        if f.icone.is_some() && f.nome.is_some() {
             break;
         }
-        let (n, i) = da_casca(&f);
-        let programa = f.to_lowercase().ends_with(".exe");
-        if nome.is_none() {
-            nome = if programa { descricao(&f).or(n) } else { n };
+        let (n, i) = da_casca(&o);
+        if f.abrir.is_none() && n.is_some() {
+            f.abrir = Some(o.clone());
         }
-        if icone.is_none() {
-            icone = i;
+        if f.nome.is_none() {
+            f.nome = if o.to_lowercase().ends_with(".exe") { descricao(&o).or(n) } else { n };
+        }
+        if f.icone.is_none() {
+            f.icone = i;
         }
     }
-    if icone.is_none() && q.exe.contains('\\') {
-        icone = do_programa(&q.exe);
+    if f.icone.is_none() && q.exe.contains('\\') {
+        f.icone = do_programa(&q.exe);
     }
-    if icone.is_none() && janela != 0 {
-        icone = da_janela(janela);
+    if f.icone.is_none() && janela != 0 {
+        f.icone = da_janela(janela);
     }
-    let limpa = |s: String| {
+    f.nome = f.nome.map(|s| {
         let s = s.trim_end_matches(".lnk").trim_end_matches(".exe").to_string();
         s.replace(" - Atalho", "").replace(" - Shortcut", "")
-    };
-    (nome.map(limpa), icone)
+    });
+    f
 }
 
 // ------------------------------------------------------------------ apps já fixados no Windows
 
-fn ler_atalho(p: &Path) -> Option<Fixado> {
+/// Lê um atalho. O segundo valor diz se ele abre o programa puro, sem nada a mais na linha.
+fn ler_atalho(p: &Path) -> Option<(Fixado, bool)> {
     unsafe {
         let l: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
         l.cast::<IPersistFile>().ok()?.Load(&HSTRING::from(p.as_os_str()), STGM_READ).ok()?;
@@ -352,8 +368,10 @@ fn ler_atalho(p: &Path) -> Option<Fixado> {
         let mut exe = texto(&b);
         let mut a = [0u16; 1024];
         let _ = l.GetArguments(&mut a);
+        let mut puro = texto(&a).trim().is_empty();
         // atalhos do tipo "Update.exe --processStart Discord.exe" abrem outro programa
         if let Some((_, r)) = texto(&a).split_once("--processStart") {
+            puro = true;
             let alvo = r.trim_start_matches([' ', '=']).trim_matches('"');
             let alvo = alvo.split(['"', ' ']).next().unwrap_or("").to_string();
             if !alvo.is_empty() {
@@ -366,8 +384,97 @@ fn ler_atalho(p: &Path) -> Option<Fixado> {
             .map(|v| crate::sistema::texto_da_propriedade(&v))
             .unwrap_or_default();
         let nome = p.file_stem()?.to_string_lossy().to_string();
-        Some(Fixado { nome, abrir: p.to_string_lossy().to_string(), quem: Quem { id, exe } })
+        Some((Fixado { nome, abrir: p.to_string_lossy().to_string(), quem: Quem { id, exe } }, puro))
     }
+}
+
+// ------------------------------------------------------------------ menu Iniciar
+
+/// Os atalhos do menu Iniciar. Eles sabem o nome que a pessoa conhece e o jeito certo de abrir
+/// cada programa: a janela do Steam, por exemplo, é de um auxiliar que não abre sozinho.
+#[derive(Default)]
+pub struct Catalogo {
+    atalhos: Vec<(Fixado, bool)>,
+    lido: Option<Instant>,
+}
+
+impl Catalogo {
+    fn ler(&mut self) {
+        self.atalhos.clear();
+        for v in ["APPDATA", "ProgramData"] {
+            if let Some(r) = std::env::var_os(v) {
+                juntar(&Path::new(&r).join("Microsoft\\Windows\\Start Menu\\Programs"), 0, &mut self.atalhos);
+            }
+        }
+        self.lido = Some(Instant::now());
+    }
+
+    fn procurar(&self, q: &Quem) -> Option<String> {
+        self.atalhos
+            .iter()
+            .map(|(a, puro)| (combina(&a.quem, *puro, q), a))
+            .filter(|(n, _)| *n > 0)
+            .max_by_key(|(n, a)| (*n, std::cmp::Reverse(a.nome.chars().count())))
+            .map(|(_, a)| a.abrir.clone())
+    }
+
+    /// O atalho que abre este programa, se houver um.
+    fn achar(&mut self, q: &Quem) -> Option<String> {
+        if self.lido.is_none() {
+            self.ler();
+        }
+        let achou = self.procurar(q);
+        // pode ter sido instalado agora há pouco
+        if achou.is_none() && self.lido.is_some_and(|t| t.elapsed().as_secs() > 60) {
+            self.ler();
+            return self.procurar(q);
+        }
+        achou
+    }
+}
+
+fn juntar(pasta: &Path, fundo: u32, v: &mut Vec<(Fixado, bool)>) {
+    let Ok(d) = std::fs::read_dir(pasta) else { return };
+    for e in d.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            if fundo < 4 {
+                juntar(&p, fundo + 1, v);
+            }
+        } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("lnk")) {
+            v.extend(ler_atalho(&p));
+        }
+    }
+}
+
+/// Quanto um atalho combina com o dono de uma janela. Zero é "nada a ver".
+fn combina(a: &Quem, puro: bool, q: &Quem) -> u32 {
+    if !a.id.is_empty() && a.id.eq_ignore_ascii_case(&q.id) {
+        return 100;
+    }
+    let (x, y) = (a.exe.to_lowercase(), q.exe.to_lowercase());
+    let (nx, ny) = (arquivo_de(&x), arquivo_de(&y));
+    if x.is_empty() || y.is_empty() || GENERICOS.contains(&nx) || GENERICOS.contains(&ny) {
+        return 0;
+    }
+    let extra = if puro { 10 } else { 0 };
+    if x == y {
+        return 80 + extra;
+    }
+    let pasta = |s: &str| s.rsplit_once('\\').map(|p| p.0.to_string()).unwrap_or_default();
+    let (px, py) = (pasta(&x), pasta(&y));
+    if nx == ny {
+        // só o nome do programa (atalho que passa por um atualizador), ou outra versão ao lado
+        let vizinhas = !px.is_empty() && pasta(&px) == pasta(&py) && px.matches('\\').count() > 2;
+        return if px.is_empty() || vizinhas { 60 + extra } else { 0 };
+    }
+    // um auxiliar guardado dentro da pasta do programa principal, com o nome dele no começo
+    let raiz = nx.trim_end_matches(".exe");
+    let dentro = px.matches('\\').count() > 1 && py.starts_with(&format!("{px}\\")) && !px.starts_with("c:\\windows");
+    if dentro && raiz.len() > 3 && ny.starts_with(raiz) {
+        return 40 + extra;
+    }
+    0
 }
 
 /// Na primeira vez, a dock começa com o que já estava preso na barra de tarefas.
@@ -385,7 +492,7 @@ pub fn importar() -> Vec<Fixado> {
             .unwrap_or_default();
         arqs.sort_by_key(|p| std::fs::metadata(p).and_then(|m| m.created()).ok());
         for a in arqs {
-            if let Some(f) = ler_atalho(&a) {
+            if let Some((f, _)) = ler_atalho(&a) {
                 if !v.iter().any(|o: &Fixado| o.nome == f.nome) {
                     v.push(f);
                 }
@@ -430,5 +537,31 @@ pub fn esvaziar_lixeira() {
     // sem opções extras: o próprio Windows pergunta antes de apagar
     unsafe {
         let _ = SHEmptyRecycleBinW(None, PCWSTR::null(), 0);
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    fn nota(atalho: &str, puro: bool, janela: &str) -> u32 {
+        let q = |e: &str| Quem { id: String::new(), exe: e.into() };
+        combina(&q(atalho), puro, &q(janela))
+    }
+
+    #[test]
+    fn atalho_certo_para_cada_janela() {
+        let vm = r"C:\Program Files (x86)\VB\Voicemeeter\voicemeeter8.exe";
+        assert!(nota(vm, true, vm) > nota(vm, false, vm));
+        let steam = r"C:\Program Files (x86)\Steam\Steam.exe";
+        assert!(nota(steam, true, r"C:\Program Files (x86)\Steam\bin\cef\cef.win64\steamwebhelper.exe") > 0);
+        // um jogo dentro da pasta do Steam não é o Steam
+        assert_eq!(nota(steam, true, r"C:\Program Files (x86)\Steam\steamapps\common\CS\game\cs2.exe"), 0);
+        // atualizador que só diz o nome do programa, e versões em pastas vizinhas
+        assert!(nota("Discord.exe", true, r"C:\Users\a\AppData\Local\Discord\app-1.0.9\Discord.exe") > 0);
+        let v = |n: &str| format!(r"C:\Users\a\AppData\Local\Discord\{n}\Discord.exe");
+        assert!(nota(&v("app-1"), true, &v("app-2")) > 0);
+        assert_eq!(nota(r"C:\Apps\Um\launcher.exe", true, r"C:\Jogos\Dois\launcher.exe"), 0);
+        assert_eq!(nota(r"C:\Windows\System32\cmd.exe", true, r"C:\Windows\System32\cmd.exe"), 0);
     }
 }

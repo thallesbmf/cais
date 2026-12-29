@@ -40,6 +40,8 @@ pub enum Ev {
     JanelasMudaram,
     /// Um botão do mouse desceu em qualquer lugar da tela.
     CliqueGlobal,
+    /// Outro programa minimizou uma janela nossa.
+    Minimizada(HWND),
     Encerrar,
 }
 
@@ -110,6 +112,7 @@ unsafe extern "system" fn procedimento(h: HWND, m: u32, w: WPARAM, l: LPARAM) ->
             return unsafe { DefWindowProcW(h, m, w, l) };
         }
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+        WM_SIZE if w.0 as u32 == SIZE_MINIMIZED => anotar(Ev::Minimizada(h)),
         WM_TIMER => anotar(Ev::Relogio(w.0)),
         WM_DISPLAYCHANGE | WM_DPICHANGED => anotar(Ev::TelaMudou),
         WM_SETTINGCHANGE | WM_THEMECHANGED | WM_DWMCOLORIZATIONCOLORCHANGED => {
@@ -259,6 +262,16 @@ impl Camada {
             if sim {
                 self.para_cima();
             }
+        }
+    }
+
+    /// Desfaz um "minimizar" vindo de fora: a ilha e a dock não têm para onde ir.
+    pub fn restaurar(&self) {
+        if self.visivel {
+            unsafe {
+                let _ = ShowWindow(self.h, SW_SHOWNOACTIVATE);
+            }
+            self.para_cima();
         }
     }
 

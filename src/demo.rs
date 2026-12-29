@@ -55,6 +55,16 @@ pub fn cenas(c: &mut Cais) {
         (Painel::Ajustes, "08_ajustes"),
     ] {
         ilha.abrir(p, est, serv);
+        if p == Painel::Som {
+            let s = |nome: &str, detalhe: &str, atual| crate::audio::Saida { id: String::new(), nome: nome.into(), detalhe: detalhe.into(), atual };
+            ilha.fingir_saidas(vec![
+                s("VB-Audio Voicemeeter VAIO 1", "Alto-falantes", true),
+                s("VB-Audio Voicemeeter VAIO 2", "Alto-falantes", false),
+                s("24G2W1G4", "AMD High Definition Audio Device", false),
+                s("Wireless Controller", "Fone de ouvido do headset", false),
+                s("GS512 usb speaker", "", false),
+            ]);
+        }
         assentar(ilha, est, n, 400);
     }
     ilha.fechar();

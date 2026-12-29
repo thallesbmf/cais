@@ -540,6 +540,14 @@ impl Cais {
                 self.ilha.clique_global();
                 self.menu.clique_global();
             }
+            Ev::Minimizada(h) => {
+                for c in [&self.ilha.cam, &self.dock.cam, &self.dock.gatilho] {
+                    if c.h == h {
+                        c.restaurar();
+                    }
+                }
+                (self.ilha.sujo, self.dock.sujo) = (true, true);
+            }
             Ev::TelaMudou => self.rever_monitor(),
             Ev::AjusteMudou => {
                 est.acento = sistema::acento();
@@ -617,8 +625,8 @@ impl Cais {
                 Nova::Rede(r) => est.rede = r,
                 Nova::Radios { wifi, bluetooth } => (est.wifi, est.bluetooth) = (wifi, bluetooth),
                 Nova::Brilho(b) => est.brilho = b,
-                Nova::Detalhe { chave, nome, icone } => {
-                    self.dock.detalhe(chave, nome, icone);
+                Nova::Detalhe { chave, ficha } => {
+                    self.dock.detalhe(chave, ficha);
                     continue;
                 }
                 Nova::Bandeja(r) => {
