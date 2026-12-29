@@ -277,13 +277,15 @@ impl Widgets {
         (w.mouse, w.sujo) = (None, true);
     }
 
-    pub fn baixo(&mut self, q: Qual, cfg: &Config, mon: &Monitor) {
+    /// `px` e `py`: o ponto do clique dentro da janela. O mouse já pode ter andado desde então.
+    pub fn baixo(&mut self, q: Qual, px: i32, py: i32, cfg: &Config, mon: &Monitor) {
         let (x, y, ..) = self.lugar(q, cfg, mon);
         let w = &mut self.v[q as usize];
         w.apertado = w.mouse.and_then(|p| w.zonas.iter().find(|z| z.r.tem(p))).map(|z| z.acao);
         if w.apertado.is_none() {
-            let m = janela::mouse();
-            w.pego = Some(((m.0 - x, m.1 - y), m, false));
+            let folga = (FOLGA * w.e).ceil() as i32;
+            let dentro = (px - folga, py - folga);
+            w.pego = Some((dentro, (x + dentro.0, y + dentro.1), false));
         }
     }
 
