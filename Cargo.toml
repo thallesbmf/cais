@@ -1,6 +1,6 @@
 [package]
 name = "cais"
-version = "0.8.2"
+version = "0.8.3"
 edition = "2021"
 rust-version = "1.82"
 description = "Ilha e dock para o Windows 11, leves, em Rust"
