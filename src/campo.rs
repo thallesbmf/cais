@@ -50,7 +50,7 @@ impl Campo {
 
     fn trocar(&mut self, novo: impl Iterator<Item = char>) {
         let (a, b) = self.selecao();
-        let v: Vec<char> = novo.filter(|c| !c.is_control()).take(256).collect();
+        let v: Vec<char> = novo.filter(|c| !c.is_control()).take(2000).collect();
         self.cursor = a + v.len();
         self.ancora = self.cursor;
         self.letras.splice(a..b, v);
@@ -146,7 +146,8 @@ impl Campo {
 
 const TEXTO: u32 = 13; // CF_UNICODETEXT
 
-fn colar() -> String {
+/// A primeira linha do texto copiado.
+pub fn colar() -> String {
     unsafe {
         if OpenClipboard(None).is_err() {
             return String::new();

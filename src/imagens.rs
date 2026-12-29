@@ -2,7 +2,10 @@
 //! Os pixels ficam em B,G,R,A, a mesma ordem das telas.
 use tiny_skia::{IntSize, Pixmap};
 use windows::core::*;
+use windows::Win32::Foundation::{HGLOBAL, RECT};
+use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Graphics::Imaging::*;
+use windows::Win32::System::Com::StructuredStorage::CreateStreamOnHGlobal;
 use windows::Win32::System::Com::*;
 
 fn fabrica() -> Result<IWICImagingFactory> {
@@ -187,7 +190,6 @@ fn de_bits(mut v: Vec<u8>, w: i32, h: i32) -> Option<Pixmap> {
     IntSize::from_wh(w as u32, h as u32).and_then(|t| Pixmap::from_vec(v, t))
 }
 
-use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::UI::WindowsAndMessaging::{DrawIconEx, DI_NORMAL, HICON};
 
 pub fn do_bitmap(b: HBITMAP) -> Option<Pixmap> {
@@ -277,5 +279,82 @@ mod testes {
         bloco(&mut p, 236, 0, 256, 256, 255);
         bloco(&mut p, 110, 110, 146, 146, 255);
         assert!(enquadrar(p).unwrap().width() >= 256);
+    }
+}
+
+/// Uma foto de um pedaço da tela, em JPEG, com no máximo `max` pixels de largura.
+pub fn foto_da_tela(r: RECT, max: i32) -> Option<Vec<u8>> {
+    let (w, h) = (r.right - r.left, r.bottom - r.top);
+    if w <= 0 || h <= 0 {
+        return None;
+    }
+    let (l, a) = if w > max { (max, h * max / w) } else { (w, h) };
+    let mut b = vec![0u8; (l * a * 4) as usize];
+    unsafe {
+        let tela = GetDC(None);
+        let dc = CreateCompatibleDC(Some(tela));
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: l, biHeight: -a, biPlanes: 1, biBitCount: 32, ..Default::default() },
+            ..Default::default()
+        };
+        let mut p = std::ptr::null_mut();
+        let foto = CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut p, None, 0);
+        if let Ok(f) = &foto {
+            let antes = SelectObject(dc, (*f).into());
+            SetStretchBltMode(dc, HALFTONE);
+            let _ = StretchBlt(dc, 0, 0, l, a, Some(tela), r.left, r.top, w, h, ROP_CODE(SRCCOPY.0 | CAPTUREBLT.0));
+            let _ = GdiFlush();
+            std::ptr::copy_nonoverlapping(p as *const u8, b.as_mut_ptr(), b.len());
+            SelectObject(dc, antes);
+            let _ = DeleteObject((*f).into());
+        }
+        let _ = DeleteDC(dc);
+        ReleaseDC(None, tela);
+        foto.ok()?;
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let r = em_jpeg(&b, l as u32, a as u32).inspect_err(|e| crate::log!("foto da tela: {e}")).ok();
+        CoUninitialize();
+        r
+    }
+}
+
+fn em_jpeg(b: &[u8], w: u32, h: u32) -> Result<Vec<u8>> {
+    unsafe {
+        let f = fabrica()?;
+        let img = f.CreateBitmapFromMemory(w, h, &GUID_WICPixelFormat32bppBGR, w * 4, b)?;
+        let s = CreateStreamOnHGlobal(HGLOBAL::default(), true)?;
+        let c = f.CreateEncoder(&GUID_ContainerFormatJpeg, std::ptr::null())?;
+        c.Initialize(&s, WICBitmapEncoderNoCache)?;
+        let mut q = None;
+        c.CreateNewFrame(&mut q, std::ptr::null_mut())?;
+        let q = q.ok_or_else(Error::empty)?;
+        q.Initialize(None)?;
+        q.SetSize(w, h)?;
+        let mut forma = GUID_WICPixelFormat24bppBGR;
+        q.SetPixelFormat(&mut forma)?;
+        let certo = WICConvertBitmapSource(&forma, &img)?;
+        q.WriteSource(&certo, std::ptr::null())?;
+        q.Commit()?;
+        c.Commit()?;
+        let mut fim = 0u64;
+        s.Seek(0, STREAM_SEEK_CUR, Some(&mut fim))?;
+        s.Seek(0, STREAM_SEEK_SET, None)?;
+        let mut v = vec![0u8; fim as usize];
+        let mut n = 0;
+        s.Read(v.as_mut_ptr() as *mut _, v.len() as u32, Some(&mut n)).ok()?;
+        v.truncate(n as usize);
+        Ok(v)
+    }
+}
+
+#[cfg(test)]
+mod testes_da_foto {
+    #[test]
+    fn jpeg_de_verdade() {
+        unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+        }
+        let v = super::em_jpeg(&[120u8; 64 * 48 * 4], 64, 48).unwrap();
+        assert!(v.len() > 100 && v[..3] == [0xFF, 0xD8, 0xFF]);
     }
 }

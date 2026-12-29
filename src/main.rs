@@ -14,6 +14,7 @@ mod busca;
 mod campo;
 mod canto;
 mod casca;
+mod claude;
 mod config;
 mod cristal;
 mod cursor;
@@ -27,12 +28,15 @@ mod imagens;
 mod inicio;
 mod janela;
 mod janelas_abertas;
+mod mascote;
 mod menu;
+mod json;
 mod mesa;
 mod midia;
 mod notas;
 mod registro;
 mod sistema;
+mod tarefas;
 mod teclado;
 mod texto;
 mod trabalho;
@@ -83,6 +87,8 @@ const BATIDA: usize = 2;
 const LISTA: usize = 3;
 
 /// Teclas de volume do teclado, com e sem Shift, Ctrl ou Alt apertados junto.
+/// Ctrl+Shift+Espaço, para falar com o assistente.
+const ATALHO_IA: u32 = 900;
 const TECLAS_SOM: [VIRTUAL_KEY; 3] = [VK_VOLUME_UP, VK_VOLUME_DOWN, VK_VOLUME_MUTE];
 const JUNTO: [HOT_KEY_MODIFIERS; 4] = [HOT_KEY_MODIFIERS(0), MOD_SHIFT, MOD_CONTROL, MOD_ALT];
 
@@ -112,6 +118,11 @@ pub struct Estado {
     pub quieto: bool,
     /// Quantos aparelhos estão contando a bateria.
     pub baterias: usize,
+    pub cargas: Vec<baterias::Carga>,
+    /// O fim da chave da API, quando há uma guardada.
+    pub ia_chave: Option<String>,
+    /// A pessoa acabou de responder se o assistente pode fazer algo.
+    pub ia_permitiu: Option<bool>,
 }
 
 impl Estado {
@@ -137,6 +148,9 @@ impl Estado {
             notas: vec![],
             quieto: false,
             baterias: 0,
+            cargas: vec![],
+            ia_chave: claude::fim_da_chave(),
+            ia_permitiu: None,
         };
         e.atualizar_relogio();
         e
@@ -163,6 +177,7 @@ pub struct Servicos {
     pub casca: Sender<Pedido>,
     mesa: std::cell::OnceCell<Sender<mesa::Pedido>>,
     notas: std::cell::OnceCell<Option<Sender<notas::Pedido>>>,
+    claude: std::cell::OnceCell<claude::Linha>,
     avisa: Avisa,
 }
 
@@ -177,11 +192,35 @@ impl Servicos {
         self.notas.get_or_init(|| notas::iniciar(self.avisa.clone())).as_ref()
     }
 
+    /// A conversa com o Claude. O fio dela nasce na primeira pergunta.
+    fn linha_do_claude(&self) -> &claude::Linha {
+        self.claude.get_or_init(|| claude::iniciar(self.avisa.clone(), tarefas::ferramentas()))
+    }
+
+    pub fn claude(&self, p: claude::Pedido) {
+        self.linha_do_claude().mandar(p);
+    }
+
+    pub fn recado_ao_claude(&self) -> Sender<claude::Pedido> {
+        self.linha_do_claude().recado()
+    }
+
+    pub fn parar_claude(&self) {
+        self.linha_do_claude().parar();
+    }
+
     pub fn notas(&self, p: notas::Pedido) {
         if let Some(tx) = self.ler_notas() {
             let _ = tx.send(p);
         }
     }
+}
+
+/// A qual parte do farolzinho uma janela pertence.
+fn parte_do_faro(f: &mut Option<mascote::Mascote>, h: HWND) -> Option<(&mut mascote::Mascote, mascote::Parte)> {
+    let f = f.as_mut()?;
+    let p = f.dono(h)?;
+    Some((f, p))
 }
 
 unsafe extern "system" fn janelas_mudaram(_: HWINEVENTHOOK, e: u32, h: HWND, o: i32, f: i32, _: u32, _: u32) {
@@ -347,11 +386,20 @@ struct Cais {
     baterias: Option<Sender<()>>,
     /// O último minuto que os widgets mostraram.
     minuto: u16,
+    /// Tarefas do assistente esperando um sim.
+    ia_espera: std::collections::VecDeque<tarefas::Espera>,
+    lembretes: Vec<(Instant, String)>,
+    /// O farolzinho, quando a pessoa quer ele na tela.
+    faro: Option<mascote::Mascote>,
+    /// De quais aparelhos ele já avisou que a bateria está no fim.
+    faro_avisou: Vec<String>,
+    /// O atalho do assistente está registrado.
+    atalho_ia: bool,
 }
 
 impl Cais {
     fn novo() -> Result<Cais> {
-        for c in [w!("CaisCentral"), w!("CaisIlha"), w!("CaisDock"), w!("CaisBorda"), w!("CaisMenu"), w!("CaisInicio"), w!("CaisTroca"), w!("CaisWidget"), cristal::CLASSE, botoes::CLASSE] {
+        for c in [w!("CaisCentral"), w!("CaisIlha"), w!("CaisDock"), w!("CaisBorda"), w!("CaisMenu"), w!("CaisInicio"), w!("CaisTroca"), w!("CaisWidget"), w!("CaisFaro"), cristal::CLASSE, botoes::CLASSE] {
             janela::registrar_classe(c);
         }
         let central = janela::criar_central(w!("CaisCentral"))?;
@@ -368,6 +416,7 @@ impl Cais {
             casca: casca::iniciar(avisa.clone()),
             mesa: Default::default(),
             notas: Default::default(),
+            claude: Default::default(),
             avisa: avisa.clone(),
         };
         est.som = serv.audio.nivel();
@@ -428,6 +477,11 @@ impl Cais {
             })?,
             baterias: None,
             minuto: 99,
+            ia_espera: Default::default(),
+            lembretes: vec![],
+            faro: None,
+            faro_avisou: vec![],
+            atalho_ia: false,
         })
     }
 
@@ -703,6 +757,15 @@ impl Cais {
             }
             _ => {}
         }
+        if self.est.cfg.ia != self.atalho_ia {
+            self.atalho_ia = self.est.cfg.ia;
+            unsafe {
+                match self.atalho_ia {
+                    true => _ = RegisterHotKey(Some(self.central), ATALHO_IA as i32, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, VK_SPACE.0 as u32),
+                    false => _ = UnregisterHotKey(Some(self.central), ATALHO_IA as i32),
+                }
+            }
+        }
         let quer = self.est.cfg.teclas_som;
         if quer == self.teclas_som {
             return;
@@ -749,6 +812,7 @@ impl Cais {
 
         let (mut batendo, mut ouvindo) = (false, false);
         let (mut m_ilha, mut m_dock, mut m_menu, mut m_inicio, mut m_botoes, mut m_troca, mut m_widget) = (false, false, false, false, false, false, false);
+        let mut m_faro = false;
         let mut antes = Instant::now();
         loop {
             teclado::estou_vivo();
@@ -771,6 +835,9 @@ impl Cais {
                     return self.sair(&ganchos);
                 }
             }
+            if let Some(sim) = self.est.ia_permitiu.take() {
+                self.permissao(sim);
+            }
             if std::mem::take(&mut self.est.dock_mudou) {
                 self.aplicar_dock();
             }
@@ -780,14 +847,18 @@ impl Cais {
 
             let quer = self.ilha.quer_teclado();
             self.ilha.cam.focar(quer);
+            if let Some(f) = &mut self.faro {
+                let quer = f.quer_teclado(&self.est);
+                f.focar(quer);
+            }
 
             // estes dois só ficam ligados enquanto alguém precisa deles
-            let quer = self.ilha.painel.is_some() || self.menu.aberto();
+            let quer = self.ilha.painel.is_some() || self.menu.aberto() || self.faro.as_ref().is_some_and(|f| f.conversando());
             if quer != ouvindo {
                 ouvindo = quer;
                 janela::ouvir_cliques(self.central, quer);
             }
-            let quer = self.ilha.precisa_batida(&self.est) || self.inicio.aberto || self.botoes.ocupado() || self.dock.precisa_batida() || self.troca.aberta || self.canto.esperando();
+            let quer = self.ilha.precisa_batida(&self.est) || self.inicio.aberto || self.botoes.ocupado() || self.dock.precisa_batida() || self.troca.aberta || self.canto.esperando() || self.faro.as_ref().is_some_and(|f| f.precisa_batida());
             if quer != batendo {
                 batendo = quer;
                 unsafe {
@@ -799,9 +870,15 @@ impl Cais {
             }
 
             let agora = Instant::now();
-            let andando = m_ilha || m_dock || m_menu || m_inicio || m_botoes || m_troca || m_widget;
+            let andando = m_ilha || m_dock || m_menu || m_inicio || m_botoes || m_troca || m_widget || m_faro;
             let dt = if andando { agora.duration_since(antes).as_secs_f32().min(0.05) } else { 0.016 };
             antes = agora;
+            if std::mem::take(&mut self.ilha.ia.mudou) {
+                self.ilha.sujo = true;
+                if let Some(f) = &mut self.faro {
+                    f.mudou();
+                }
+            }
             let (est, tipos, mon) = (&self.est, &self.tipos, &self.mon);
             m_ilha = self.ilha.cam.visivel() && (m_ilha || self.ilha.sujo || self.ilha.retoque) && self.ilha.quadro(est, tipos, mon, dt);
             if self.menu.sujo || m_menu {
@@ -841,7 +918,14 @@ impl Cais {
             if m_widget || self.widgets.sujo() {
                 m_widget = self.widgets.quadro(est, tipos, mon, dt);
             }
-            if m_ilha || m_dock || m_menu || m_inicio || m_botoes || m_troca || m_widget {
+            if let Some(f) = self.faro.as_mut() {
+                if m_faro || f.quer_quadro() {
+                    m_faro = f.quadro(est, &mut self.ilha.ia, self.ilha.painel == Some(Painel::Assistente), tipos, mon, dt);
+                }
+            } else {
+                m_faro = false;
+            }
+            if m_ilha || m_dock || m_menu || m_inicio || m_botoes || m_troca || m_widget || m_faro {
                 unsafe {
                     let _ = DwmFlush();
                 }
@@ -888,6 +972,7 @@ impl Cais {
         self.rever_teclas();
         self.rever_notas();
         self.rever_widgets();
+        self.rever_faro();
         self.botoes.redesenhar();
         self.rever_cursor();
         let sem_barra = self.est.cfg.dock && self.est.cfg.sem_barra;
@@ -979,6 +1064,13 @@ impl Cais {
             barra_windows::calar();
         }
         self.widgets.assentar();
+        if let Some(f) = &mut self.faro {
+            f.esconder(cheia);
+            let c = !cheia && self.est.cfg.faro_abaixa && janelas_abertas::cobrem(f.lugar());
+            if c != f.coberto {
+                (f.coberto, f.sujo) = (c, true);
+            }
+        }
         self.seguir_frente();
         if self.est.cfg.botoes {
             self.botoes.conferir(&self.est.cfg, &self.serv);
@@ -1019,6 +1111,9 @@ impl Cais {
         }
         (self.ilha.sujo, self.dock.sujo, self.conferir) = (true, true, true);
         self.widgets.sujar_todos();
+        if let Some(f) = &mut self.faro {
+            f.mudou();
+        }
     }
 
     /// Devolve `true` para encerrar o app.
@@ -1125,6 +1220,32 @@ impl Cais {
                 self.menu_no_mouse(v);
             }
 
+            Ev::Move(h, x, y) if let Some((f, p)) = parte_do_faro(&mut self.faro, h) => f.moveu(p, x, y, &mut est.cfg, &self.mon),
+            Ev::Sai(h) if let Some((f, p)) = parte_do_faro(&mut self.faro, h) => f.saiu(p),
+            Ev::Baixo(h, x, y) if let Some((f, p)) = parte_do_faro(&mut self.faro, h) => f.baixo(p, x, y),
+            Ev::Cima(h, ..) if let Some((f, p)) = parte_do_faro(&mut self.faro, h) => {
+                let (a, mudou) = f.cima(p, &mut est.cfg, &self.mon);
+                if f.conversando() && self.ilha.painel.is_some() {
+                    self.ilha.fechar();
+                }
+                if mudou {
+                    est.cfg.salvar();
+                }
+                if let Some(a) = a {
+                    self.ilha.agir_ia(a, est, serv);
+                }
+            }
+            Ev::Roda(h, d) if let Some((_, mascote::Parte::Balao)) = parte_do_faro(&mut self.faro, h) => self.ilha.rolar_ia(d as f32 / 120.0),
+            Ev::Direito(h, ..) if let Some((_, mascote::Parte::Corpo)) = parte_do_faro(&mut self.faro, h) => {
+                self.menu_no_mouse(vec![
+                    Linha::nova("Conversar", Some(Ico::Faisca), M::FaroConversar),
+                    Linha::nova("Fazer uma graça", Some(Ico::Estrela), M::FaroGraca),
+                    Linha::Risco,
+                    Linha::nova("Ajustes do Faro", Some(Ico::Engrenagem), M::FaroAjustes),
+                    Linha::nova("Tirar da tela", Some(Ico::Fechar), M::FaroEsconder),
+                ]);
+            }
+
             Ev::SemFoco(h) if h == ini => self.fechar_inicio(),
             Ev::Aviso(AVISO_INICIO) => self.alternar_inicio(),
             Ev::Aviso(AVISO_ARQUIVOS) => {
@@ -1140,8 +1261,19 @@ impl Cais {
                     self.saida_inicio(s);
                 }
             }
+            Ev::Letra(c) if let Some(f) = self.faro.as_mut().filter(|f| f.quer_teclado(est)) => {
+                f.digitou();
+                self.ilha.letra_ia(c);
+            }
             Ev::Letra(c) => self.ilha.letra(c),
-            Ev::Tecla(k) => self.ilha.tecla(k, serv),
+            Ev::Tecla(k) if let Some(f) = self.faro.as_mut().filter(|f| f.quer_teclado(est)) => {
+                f.digitou();
+                if self.ilha.tecla_ia(k, est, serv) {
+                    f.fechar();
+                }
+            }
+            Ev::Tecla(k) => self.ilha.tecla(k, est, serv),
+            Ev::SemFoco(h) if let Some((f, mascote::Parte::Balao)) = parte_do_faro(&mut self.faro, h) => f.perdeu_teclado(),
             Ev::SemFoco(h) if h == ilha => {
                 if self.ilha.quer_teclado() {
                     self.ilha.fechar();
@@ -1160,6 +1292,9 @@ impl Cais {
                 self.canto.batida();
                 self.ilha.batida(est, serv);
                 self.dock.batida();
+                if let Some(f) = &mut self.faro {
+                    f.batida();
+                }
                 if self.inicio.aberto {
                     self.inicio.batida();
                 }
@@ -1207,9 +1342,15 @@ impl Cais {
             Ev::Direito(h, ..) if self.botoes.dono(h) => self.botoes.direito(h),
             Ev::CliqueGlobal => {
                 self.ilha.clique_global();
+                if let Some(f) = &mut self.faro {
+                    f.clique_global();
+                }
                 self.menu.clique_global();
             }
             Ev::Minimizada(h) => {
+                if let Some(f) = self.faro.as_ref().filter(|f| f.janelas().contains(&h)) {
+                    f.para_cima();
+                }
                 for c in [&self.ilha.cam, &self.dock.cam, &self.dock.gatilho] {
                     if c.h == h {
                         c.restaurar();
@@ -1245,6 +1386,9 @@ impl Cais {
                 }
                 self.reservado = 0;
                 est.dock_mudou = true;
+            }
+            Ev::Atalho(ATALHO_IA) => {
+                self.alternar_conversa();
             }
             Ev::Atalho(n) => {
                 match (n - 1) % 4 {
@@ -1286,6 +1430,10 @@ impl Cais {
             }
         }
         self.ilha.sujo |= self.est.atualizar_relogio();
+        self.ver_lembretes();
+        if let Some(f) = &mut self.faro {
+            f.pulso(sistema::sem_mexer(), self.ilha.ia.ocupado, &self.est);
+        }
         // atrás de um jogo ou de uma janela maximizada, ninguém vê os widgets
         let coberto = unsafe {
             let f = GetForegroundWindow();
@@ -1397,10 +1545,16 @@ impl Cais {
                 }
                 Nova::Baterias(v) => {
                     est.baterias = v.len();
+                    est.cargas = v.clone();
                     self.widgets.chegaram(v);
                     self.rever_widgets();
+                    self.avisar_baterias();
                 }
                 Nova::Quieto => est.quieto = notas::quieto(),
+                Nova::Claude(p) => {
+                    self.passo_do_claude(p);
+                    continue;
+                }
                 Nova::Vidro(v) => {
                     self.widgets.vidro = v.clone();
                     self.widgets.sujar_todos();
@@ -1486,6 +1640,21 @@ impl Cais {
                 self.est.cfg.ponteiro ^= true;
                 self.est.cfg.salvar();
                 self.rever_widgets();
+            }
+            M::FaroConversar => self.alternar_conversa(),
+            M::FaroGraca => {
+                if let Some(f) = &mut self.faro {
+                    f.qualquer_graca(self.est.midia.tocando);
+                }
+            }
+            M::FaroAjustes => {
+                self.abrir_ajustes(false);
+                self.ilha.aba = ilha::Aba::Ia;
+            }
+            M::FaroEsconder => {
+                self.est.cfg.faro = false;
+                self.est.cfg.salvar();
+                self.rever_faro();
             }
             M::WidgetAjustes => {
                 self.abrir_ajustes(false);

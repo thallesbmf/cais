@@ -140,6 +140,17 @@ pub struct Config {
     pub bateria_medio: bool,
     /// O ponteiro dos segundos no relógio.
     pub ponteiro: bool,
+    /// O assistente na ilha, com o Claude.
+    pub ia: bool,
+    /// O farolzinho na tela.
+    pub faro: bool,
+    /// Onde ele fica: a distância do meio dele até o lado e dos pés até o chão.
+    pub faro_lugar: Lugar,
+    pub faro_tam: f32,
+    /// Dança, acena e olha em volta de vez em quando.
+    pub faro_gracas: bool,
+    /// Desce e só espia quando uma janela cobre o lugar dele.
+    pub faro_abaixa: bool,
     pub fixados: Vec<Fixado>,
     /// Os apps presos na barra do Windows já foram trazidos uma vez.
     pub importou: bool,
@@ -190,6 +201,12 @@ impl Default for Config {
             widgets_tam: 1.0,
             bateria_medio: true,
             ponteiro: true,
+            ia: true,
+            faro: false,
+            faro_lugar: Lugar { ligado: true, esquerda: false, x: 74.0, baixo: true, y: 0.0 },
+            faro_tam: 1.0,
+            faro_gracas: true,
+            faro_abaixa: true,
             fixados: vec![],
             importou: false,
         }
@@ -262,6 +279,12 @@ impl Config {
                 "widgets_tamanho" => c.widgets_tam = v.parse::<f32>().unwrap_or(1.0).clamp(0.8, 1.6),
                 "bateria_formato" => c.bateria_medio = v != "pequeno",
                 "relogio_segundos" => c.ponteiro = sim,
+                "ia" => c.ia = sim,
+                "faro" => c.faro = sim,
+                "faro_lugar" => c.faro_lugar = Lugar::ler(v).unwrap_or(c.faro_lugar),
+                "faro_tamanho" => c.faro_tam = v.parse::<f32>().unwrap_or(1.0).clamp(0.7, 1.7),
+                "faro_gracas" => c.faro_gracas = sim,
+                "faro_abaixa" => c.faro_abaixa = sim,
                 "importou" => c.importou = sim,
                 "fixado" => c.fixados.extend(Fixado::ler(v)),
                 _ => {
@@ -336,6 +359,8 @@ impl Config {
         }
         let formato = if self.bateria_medio { "medio" } else { "pequeno" };
         s += &format!("widgets_tamanho = {:.2}\nbateria_formato = {formato}\nrelogio_segundos = {}\n", self.widgets_tam, b(self.ponteiro));
+        s += &format!("ia = {}\nfaro = {}\nfaro_lugar = {}\nfaro_tamanho = {:.2}\n", b(self.ia), b(self.faro), self.faro_lugar.texto(), self.faro_tam);
+        s += &format!("faro_gracas = {}\nfaro_abaixa = {}\n", b(self.faro_gracas), b(self.faro_abaixa));
         for f in &self.fixados {
             s += &format!("fixado = {}\n", f.texto());
         }

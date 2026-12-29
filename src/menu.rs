@@ -32,6 +32,11 @@ pub enum M {
     WidgetFormato(bool),
     WidgetSegundos,
     WidgetAjustes,
+    /// Do Faro.
+    FaroConversar,
+    FaroGraca,
+    FaroAjustes,
+    FaroEsconder,
     WidgetTirar(crate::widget::Qual),
     Sair,
 }

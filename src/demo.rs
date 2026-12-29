@@ -131,6 +131,21 @@ pub fn cenas(c: &mut Cais) {
     ilha.aba = crate::ilha::Aba::Widgets;
     est.baterias = 3;
     assentar(ilha, est, "39_ajustes_widgets", 400);
+    ilha.aba = crate::ilha::Aba::Ia;
+    est.ia_chave = Some("k9Qz".into());
+    assentar(ilha, est, "42_ajustes_ia", 400);
+    est.cfg.faro = true;
+    assentar(ilha, est, "42_ajustes_faro", 400);
+    est.cfg.faro = false;
+    ilha.fechar();
+    est.ia_chave = None;
+    ilha.abrir(Painel::Assistente, est, serv);
+    assentar(ilha, est, "43_ia_sem_chave", 400);
+    est.ia_chave = Some("k9Qz".into());
+    for n in 0..4 {
+        ilha.fingir_ia(tipos, n);
+        assentar(ilha, est, &format!("{}_ia", 44 + n), 400);
+    }
     ilha.fechar();
     assentar(ilha, est, "10_fechada", 400);
     // uma foto de mentira: um rosto feito de duas bolas
@@ -245,6 +260,46 @@ pub fn cenas(c: &mut Cais) {
         }
         log!("relógio: {:.3} ms por quadro", t.elapsed().as_secs_f64() * 10.0);
         c.est.escuro = true;
+    }
+    // o farolzinho, em cada situação, e a conversa ao lado dele
+    if let Ok(mut f) = crate::mascote::Mascote::novo() {
+        use crate::ilha::assistente::Conversa;
+        c.est.cfg.faro_tam = 2.0;
+        let mut ia = Conversa::default();
+        c.est.cfg.faro_abaixa = true;
+        for n in 0..17 {
+            f.cena(n);
+            ia.ocupado = n == 3 || (12..16).contains(&n);
+            for _ in 0..45 {
+                f.quadro(&c.est, &mut ia, false, &c.tipos, &c.mon, 0.012);
+                std::thread::sleep(Duration::from_millis(12));
+            }
+            if (12..16).contains(&n) {
+                f.cena(n);
+                std::thread::sleep(Duration::from_millis(40));
+                f.quadro(&c.est, &mut ia, false, &c.tipos, &c.mon, 0.001);
+            }
+            f.salvar(&format!("50_faro_{n:02}"));
+        }
+        f.coberto = false;
+        c.est.cfg.faro_tam = 1.0;
+        f.cena(0);
+        f.quadro(&c.est, &mut ia, false, &c.tipos, &c.mon, 0.016);
+        log!("faro: corpo, rosto e luz: {:.3?} ms", f.medir_custo(&c.mon, &c.tipos, c.est.acento));
+        let roda = |f: &mut crate::mascote::Mascote, ia: &mut Conversa, nome: &str| {
+            for _ in 0..60 {
+                f.quadro(&c.est, ia, false, &c.tipos, &c.mon, 0.016);
+                std::thread::sleep(Duration::from_millis(9));
+            }
+            f.salvar(&format!("{nome}_f"));
+            f.salvar_balao(&format!("{nome}_balao"));
+        };
+        f.avisar("K-Snake X11 está com 12% de bateria. Bom pôr para carregar.", None);
+        roda(&mut f, &mut ia, "51_recado");
+        c.ilha.fingir_ia(&c.tipos, 2);
+        std::mem::swap(&mut ia, &mut c.ilha.ia);
+        f.conversar(true);
+        roda(&mut f, &mut ia, "52_conversa");
     }
     let t = Instant::now();
     for _ in 0..100 {

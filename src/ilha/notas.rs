@@ -200,6 +200,13 @@ impl Ilha {
                     A::NotaDaLista(i) => (i < est.notas.len()).then(|| est.notas.remove(i)),
                     _ => da_tela().map(|i| est.notas.remove(i)).or_else(|| self.mural.atual.clone()),
                 };
+                if n.as_ref().is_some_and(|n| n.e_nossa()) {
+                    self.recolher_nota();
+                    if n.is_some_and(|n| n.titulo == "Faro") {
+                        self.abrir(Painel::Assistente, est, serv);
+                    }
+                    return;
+                }
                 if let Some(n) = n {
                     serv.notas(Pedido::Abrir(Box::new(n.clone())));
                     serv.notas(Pedido::Tirar(Box::new(n)));
