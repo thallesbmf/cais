@@ -9,6 +9,7 @@ use windows::Devices::Bluetooth::*;
 use windows::Devices::Enumeration::DeviceInformation;
 use windows::Storage::Streams::DataReader;
 use windows::Win32::Devices::DeviceAndDriverInstallation::*;
+use windows::Win32::Devices::HumanInterfaceDevice::*;
 use windows::Win32::Devices::Properties::DEVPROPTYPE;
 use windows::Win32::Foundation::*;
 use windows::Win32::Storage::FileSystem::*;
@@ -59,9 +60,22 @@ fn propriedade<const N: usize>(no: u32, chave: &DEVPROPKEY) -> Option<[u8; N]> {
     (r == CR_SUCCESS && n as usize == N).then_some(b)
 }
 
-/// O nível de cada aparelho físico que contou a bateria ao Windows.
-fn niveis_do_windows() -> Vec<(GUID, f32)> {
-    let mut v: Vec<(GUID, f32)> = vec![];
+/// O nível que um aparelho contou ao Windows.
+struct Nivel {
+    grupo: GUID,
+    /// Como o Windows chama o aparelho; nos de Bluetooth, tem o endereço dele no meio.
+    id: String,
+    nivel: f32,
+}
+
+impl Nivel {
+    fn e_de(&self, a: &bluetooth::Aparelho) -> bool {
+        self.grupo == a.grupo || a.endereco.len() == 12 && self.id.contains(&a.endereco)
+    }
+}
+
+fn niveis_do_windows() -> Vec<Nivel> {
+    let mut v: Vec<Nivel> = vec![];
     for familia in [w!("BTHENUM"), w!("BTHLE"), w!("BTHLEDEVICE"), w!("HID")] {
         // 1 = só esta família; 0x100 = só os presentes
         let (modo, mut n) = (0x101, 0u32);
@@ -88,8 +102,8 @@ fn niveis_do_windows() -> Vec<(GUID, f32)> {
                 u16::from_le_bytes([g[6], g[7]]),
                 [g[8], g[9], g[10], g[11], g[12], g[13], g[14], g[15]],
             );
-            if nivel <= 100 && !v.iter().any(|x| x.0 == g) {
-                v.push((g, nivel as f32 / 100.0));
+            if nivel <= 100 {
+                v.push(Nivel { grupo: g, id: id.to_string().to_uppercase(), nivel: nivel as f32 / 100.0 });
             }
         }
     }
@@ -122,36 +136,46 @@ fn bateria_do_controle(produto: u32, r: &[u8]) -> Option<(f32, bool)> {
     Some(((n * 0.1 + if n < 10.0 { 0.05 } else { 0.0 }).min(1.0), no_cabo && n < 11.0))
 }
 
-/// Lê um relatório do controle, só olhando: quem mais estiver usando continua normal.
-fn ler_relatorio(caminho: &HSTRING) -> Option<Vec<u8>> {
+/// Um pedido ao aparelho, com prazo. Devolve quantos bytes passaram.
+fn com_prazo(h: HANDLE, ms: u32, faz: impl FnOnce(*mut OVERLAPPED) -> Result<()>) -> Option<usize> {
     unsafe {
-        let h = CreateFileW(caminho, GENERIC_READ.0, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, None).ok()?;
-        let mut r = None;
-        if let Ok(e) = CreateEventW(None, true, false, None) {
-            let mut o = OVERLAPPED { hEvent: e, ..Default::default() };
-            let (mut b, mut n) = (vec![0u8; 547], 0);
-            let pediu = ReadFile(h, Some(&mut b), None, Some(&mut o));
-            if pediu.is_ok() || GetLastError() == ERROR_IO_PENDING {
-                if WaitForSingleObject(e, 250) != WAIT_OBJECT_0 {
+        let e = CreateEventW(None, true, false, None).ok()?;
+        let (mut o, mut n) = (OVERLAPPED { hEvent: e, ..Default::default() }, 0);
+        let foi = match faz(&mut o) {
+            Err(e) if e.code() != ERROR_IO_PENDING.to_hresult() => false,
+            _ => {
+                if WaitForSingleObject(e, ms) != WAIT_OBJECT_0 {
                     let _ = CancelIo(h);
                 }
-                // espera o cancelamento terminar: até lá, o sistema ainda pode escrever em `b`
-                if GetOverlappedResult(h, &o, &mut n, true).is_ok() && n > 0 {
-                    b.truncate(n as usize);
-                    r = Some(b);
-                }
+                // espera o cancelamento terminar: até lá, o sistema ainda pode mexer no que foi passado
+                GetOverlappedResult(h, &o, &mut n, true).is_ok()
             }
-            let _ = CloseHandle(e);
-        }
-        let _ = CloseHandle(h);
-        r
+        };
+        let _ = CloseHandle(e);
+        foi.then_some(n as usize)
     }
 }
 
-fn controles() -> Vec<Carga> {
+/// Abre um aparelho HID sem tirar ele de ninguém. `acesso` 0 só pergunta o que ele é.
+fn abrir(caminho: &HSTRING, acesso: u32) -> Option<Owned<HANDLE>> {
+    unsafe {
+        let h = CreateFileW(caminho, acesso, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, None).ok()?;
+        Some(Owned::new(h))
+    }
+}
+
+fn ler_relatorio(h: HANDLE, ms: u32) -> Option<Vec<u8>> {
+    let mut b = vec![0u8; 547];
+    let n = com_prazo(h, ms, |o| unsafe { ReadFile(h, Some(&mut b), None, Some(o)) })?;
+    b.truncate(n);
+    (n > 0).then_some(b)
+}
+
+/// Os caminhos dos aparelhos HID ligados agora: teclados, mouses, controles e seus receptores.
+fn aparelhos_hid() -> Vec<HSTRING> {
     let hid = GUID::from_u128(0x4d1e55b2_f16f_11cf_88cb_001111000030);
     let mut n = 0;
-    let b = unsafe {
+    unsafe {
         if CM_Get_Device_Interface_List_SizeW(&mut n, &hid, PCWSTR::null(), CM_GET_DEVICE_INTERFACE_LIST_PRESENT) != CR_SUCCESS || n < 2 {
             return vec![];
         }
@@ -159,13 +183,30 @@ fn controles() -> Vec<Carga> {
         if CM_Get_Device_Interface_ListW(&hid, PCWSTR::null(), &mut b, CM_GET_DEVICE_INTERFACE_LIST_PRESENT) != CR_SUCCESS {
             return vec![];
         }
-        b
-    };
+        b.split(|c| *c == 0).filter(|s| !s.is_empty()).map(HSTRING::from_wide).collect()
+    }
+}
+
+/// Para que serve um aparelho HID, e o tamanho do que ele manda e recebe.
+fn sobre(h: HANDLE) -> Option<HIDP_CAPS> {
+    unsafe {
+        let mut p = PHIDP_PREPARSED_DATA::default();
+        if !HidD_GetPreparsedData(h, &mut p) {
+            return None;
+        }
+        let mut c = HIDP_CAPS::default();
+        let ok = HidP_GetCaps(p, &mut c) == HIDP_STATUS_SUCCESS;
+        let _ = HidD_FreePreparsedData(p);
+        ok.then_some(c)
+    }
+}
+
+fn controles(hid: &[HSTRING]) -> Vec<Carga> {
     let mut v: Vec<Carga> = vec![];
-    for p in b.split(|c| *c == 0).filter(|s| !s.is_empty()) {
-        let s = String::from_utf16_lossy(p).to_ascii_lowercase();
+    for p in hid {
+        let s = p.to_string().to_ascii_lowercase();
         let Some(produto) = [0x05C4u32, 0x09CC, 0x0CE6, 0x0DF2].into_iter().find(|p| s.contains("054c") && s.contains(&format!("pid_{p:04x}")) || s.contains("054c") && s.contains(&format!("pid&{p:04x}"))) else { continue };
-        if let Some((nivel, carregando)) = ler_relatorio(&HSTRING::from_wide(p)).and_then(|r| bateria_do_controle(produto, &r)) {
+        if let Some((nivel, carregando)) = abrir(p, GENERIC_READ.0).and_then(|h| ler_relatorio(*h, 250)).and_then(|r| bateria_do_controle(produto, &r)) {
             v.push(Carga { nome: if matches!(produto, 0x0CE6 | 0x0DF2) { "Controle PS5" } else { "Controle PS4" }.into(), de: De::Bluetooth(Tipo::Joystick), nivel, carregando, lida: None });
         }
     }
@@ -195,6 +236,61 @@ fn do_xbox() -> Vec<Carga> {
             ok.then(|| Carga { nome: "Controle Xbox".into(), de: De::Bluetooth(Tipo::Joystick), nivel: [0.05, 0.3, 0.65, 1.0][i.nivel as usize], carregando: false, lida: None })
         })
         .collect()
+}
+
+// ------------------------------------------------------------------ mouse K-Snake X11
+
+/// Ele só conta a bateria a quem pergunta, por um canal próprio do receptor (ou do cabo).
+fn canal_do_mouse(hid: &[HSTRING]) -> Option<&HSTRING> {
+    hid.iter().find(|p| {
+        let s = p.to_string().to_ascii_lowercase();
+        ["vid_a8a5&pid_2255", "vid_a8a4&pid_2255"].iter().any(|m| s.contains(m))
+            && abrir(p, 0).and_then(|h| sobre(*h)).is_some_and(|c| (c.UsagePage, c.Usage) == (0xFF01, 0x10))
+    })
+}
+
+/// O nível e se está carregando, na resposta do mouse ou no aviso que ele manda sozinho.
+fn bateria_do_mouse(r: &[u8]) -> Option<(f32, bool)> {
+    let r = if r.first() == Some(&0) { &r[1..] } else { r };
+    let i = match (r.first()?, r.get(1)?) {
+        (0xAA, 0x30) => 8,
+        (0xAA, 0xFA) if r.get(8) == Some(&0xD0) => 9,
+        _ => return None,
+    };
+    let (n, carregando) = (*r.get(i)?, *r.get(i + 1)?);
+    matches!(n, 1..=100).then(|| (n as f32 / 100.0, carregando == 1))
+}
+
+fn perguntar_ao_mouse(canal: &HSTRING) -> Option<(f32, bool)> {
+    let h = abrir(canal, GENERIC_READ.0 | GENERIC_WRITE.0)?;
+    let mut p = [0u8; 65];
+    p[1..8].copy_from_slice(&[0x55, 0x30, 0xA5, 0x0B, 0x2E, 1, 1]);
+    com_prazo(*h, 300, |o| unsafe { WriteFile(*h, Some(&p), None, Some(o)) })?;
+    // no meio podem vir outros avisos dele
+    for _ in 0..8 {
+        let r = ler_relatorio(*h, 300)?;
+        crate::registro::detalhar(|| format!("bateria do mouse: {:02X?}", &r[..r.len().min(14)]));
+        if let Some(b) = bateria_do_mouse(&r) {
+            return Some(b);
+        }
+    }
+    None
+}
+
+/// Um jogo, um vídeo ou uma apresentação ocupando a tela toda.
+fn tela_cheia() -> bool {
+    use windows::Win32::UI::Shell::*;
+    matches!(unsafe { SHQueryUserNotificationState() }, Ok(QUNS_BUSY | QUNS_RUNNING_D3D_FULL_SCREEN | QUNS_PRESENTATION_MODE))
+}
+
+/// Há quanto tempo ninguém mexe no mouse nem no teclado.
+fn sem_mexer() -> Duration {
+    use windows::Win32::UI::Input::KeyboardAndMouse::*;
+    let mut i = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+    unsafe {
+        let _ = GetLastInputInfo(&mut i);
+        Duration::from_millis(windows::Win32::System::SystemInformation::GetTickCount().wrapping_sub(i.dwTime) as u64)
+    }
 }
 
 // ------------------------------------------------------------------ perguntar direto por Bluetooth
@@ -302,6 +398,11 @@ struct Vigia {
     celular: Option<Carga>,
     /// Depois de ele não responder, espera um pouco para perguntar de novo.
     perguntar_em: Instant,
+    /// A última resposta do mouse, e quando perguntar de novo.
+    mouse: Option<Carga>,
+    mouse_em: Instant,
+    /// Os aparelhos já foram anotados no diário detalhado.
+    anotou: bool,
 }
 
 /// Fica a leitura mais nova de cada celular; o resto é tudo de agora.
@@ -316,6 +417,36 @@ fn juntar(mut v: Vec<Carga>, celulares: Vec<Carga>) -> Vec<Carga> {
 }
 
 impl Vigia {
+    /// A bateria do mouse muda devagar: basta perguntar de vez em quando, numa hora em que ele não
+    /// está em uso. A pergunta passa pelo mesmo rádio dos movimentos.
+    fn ver_mouse(&mut self, hid: &[HSTRING]) -> Option<Carga> {
+        let Some(canal) = canal_do_mouse(hid) else {
+            self.mouse = None;
+            return None;
+        };
+        if Instant::now() >= self.mouse_em && !tela_cheia() {
+            for _ in 0..12 {
+                if sem_mexer() > Duration::from_millis(600) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(300));
+            }
+            let r = perguntar_ao_mouse(canal);
+            crate::registro::detalhar(|| format!("bateria do mouse: {r:?}"));
+            if let Some((nivel, carregando)) = r {
+                self.mouse = Some(Carga { nome: "K-Snake X11".into(), de: De::Bluetooth(Tipo::Mouse), nivel, carregando, lida: Some(SystemTime::now()) });
+            }
+            self.mouse_em = Instant::now() + if r.is_some() { VOLTA * 5 } else { VOLTA };
+        }
+        let mut c = self.mouse.clone()?;
+        let idade = c.lida?.elapsed().unwrap_or_default();
+        // dormindo ele não responde: a última resposta continua valendo
+        if idade < VOLTA * 30 {
+            c.lida = None;
+        }
+        (idade < VALE).then_some(c)
+    }
+
     fn olhar(&mut self) -> Vec<Carga> {
         let mut v: Vec<Carga> = vec![];
         if let Some(b) = crate::sistema::bateria() {
@@ -325,12 +456,26 @@ impl Vigia {
         let pareados = bluetooth::listar().unwrap_or_default();
         crate::registro::detalhar(|| format!("baterias: {} no Windows, {} aparelhos, {} ligados", niveis.len(), pareados.len(), pareados.iter().filter(|a| a.conectado).count()));
         for a in pareados.iter().filter(|a| a.conectado) {
-            if let Some((_, n)) = niveis.iter().find(|n| n.0 == a.grupo) {
-                v.push(Carga { nome: a.nome.clone(), de: De::Bluetooth(a.tipo), nivel: *n, carregando: false, lida: None });
+            if let Some(n) = niveis.iter().find(|n| n.e_de(a)) {
+                v.push(Carga { nome: a.nome.clone(), de: De::Bluetooth(a.tipo), nivel: n.nivel, carregando: false, lida: None });
             }
         }
+        let hid = aparelhos_hid();
+        if !std::mem::replace(&mut self.anotou, true) {
+            for a in &pareados {
+                crate::registro::detalhar(|| format!("Bluetooth: {a:?}"));
+            }
+            for n in &niveis {
+                crate::registro::detalhar(|| format!("bateria no Windows: {:.0}% de {} {:?}", n.nivel * 100.0, n.id, n.grupo));
+            }
+            for p in &hid {
+                let c = abrir(p, 0).and_then(|h| sobre(*h)).map(|c| (c.UsagePage, c.Usage, c.InputReportByteLength, c.OutputReportByteLength, c.FeatureReportByteLength));
+                crate::registro::detalhar(|| format!("bateria, aparelho HID: {} {c:04X?}", p.to_string().chars().take(60).collect::<String>()));
+            }
+        }
+        v.extend(self.ver_mouse(&hid));
         // o controle também pode estar na lista do Bluetooth
-        for c in controles() {
+        for c in controles(&hid) {
             if !v.iter().any(|x| x.de == c.de) {
                 v.push(c);
             }
@@ -369,7 +514,7 @@ pub fn iniciar(avisa: Avisa) -> Sender<()> {
             unsafe {
                 let _ = windows::Win32::System::WinRT::RoInitialize(windows::Win32::System::WinRT::RO_INIT_MULTITHREADED);
             }
-            let mut w = Vigia { celular: None, perguntar_em: Instant::now() };
+            let mut w = Vigia { celular: None, perguntar_em: Instant::now(), mouse: None, mouse_em: Instant::now(), anotou: false };
             loop {
                 avisa.mandar(Nova::Baterias(w.olhar()));
                 if rx.recv_timeout(VOLTA) == Err(RecvTimeoutError::Disconnected) {
@@ -403,6 +548,29 @@ mod testes {
         assert_eq!(bateria_do_controle(0x05C4, &r).map(|x| ((x.0 * 100.0).round(), x.1)), Some((35.0, false)));
         // relatório curto, sem bateria
         assert_eq!(bateria_do_controle(0x09CC, &r[..10]), None);
+    }
+
+    #[test]
+    fn mouse_k_snake() {
+        let mut r = vec![0u8; 65];
+        (r[1], r[2], r[9], r[10]) = (0xAA, 0x30, 85, 1);
+        assert_eq!(bateria_do_mouse(&r), Some((0.85, true)));
+        (r[2], r[9], r[10], r[11]) = (0xFA, 0xD0, 42, 0);
+        assert_eq!(bateria_do_mouse(&r), Some((0.42, false)));
+        // aviso de outra coisa, e mouse dormindo
+        r[9] = 1;
+        assert_eq!(bateria_do_mouse(&r), None);
+        (r[2], r[9]) = (0x30, 0);
+        assert_eq!(bateria_do_mouse(&r), None);
+        assert_eq!(bateria_do_mouse(&[0]), None);
+    }
+
+    #[test]
+    fn nivel_achado_pelo_endereco() {
+        let n = Nivel { grupo: GUID::zeroed(), id: "BTHENUM\\{0000111E-0000-1000-8000-00805F9B34FB}_LOCALMFG&0002\\7&1&0&41420A0B0C0D_C00000000".into(), nivel: 0.7 };
+        let a = |e: &str| bluetooth::Aparelho { grupo: GUID::from_u128(7), endereco: e.into(), ..Default::default() };
+        assert!(n.e_de(&a("41420A0B0C0D")));
+        assert!(!n.e_de(&a("41420A0B0C0E")) && !n.e_de(&a("")));
     }
 
     #[test]

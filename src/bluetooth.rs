@@ -28,10 +28,13 @@ pub struct Aparelho {
     pub liga: bool,
     /// O aparelho físico, para o Windows.
     pub grupo: GUID,
+    /// O endereço dele, só os números: "41420A0B0C0D".
+    pub endereco: String,
 }
 
 const LIGADO: &str = "System.Devices.Aep.IsConnected";
 const GRUPO: &str = "System.Devices.Aep.ContainerId";
+const ENDERECO: &str = "System.Devices.Aep.DeviceAddress";
 const MAIOR: &str = "System.Devices.Aep.Bluetooth.Cod.Major";
 const MENOR: &str = "System.Devices.Aep.Bluetooth.Cod.Minor";
 const CARA: &str = "System.Devices.Aep.Bluetooth.Le.Appearance";
@@ -61,7 +64,7 @@ pub fn listar() -> Result<Vec<Aparelho>> {
                   System.Devices.Aep.ProtocolId:=\"{bb7bb05e-5972-42b5-94fc-76eaa7084d49}\") AND \
                   System.Devices.Aep.IsPaired:=System.StructuredQueryType.Boolean#True";
     let campos: windows_collections::IIterable<HSTRING> =
-        [LIGADO, GRUPO, MAIOR, MENOR, CARA].map(|s| HSTRING::from(s)).to_vec().into();
+        [LIGADO, GRUPO, ENDERECO, MAIOR, MENOR, CARA].map(|s| HSTRING::from(s)).to_vec().into();
     let achados = DeviceInformation::FindAllAsyncWithKindAqsFilterAndAdditionalProperties(
         &HSTRING::from(filtro),
         &campos,
@@ -84,11 +87,15 @@ pub fn listar() -> Result<Vec<Aparelho>> {
         let grupo = valor(GRUPO)
             .and_then(|x| x.cast::<IPropertyValue>().ok()?.GetGuid().ok())
             .unwrap_or_default();
-        let conectado = valor(LIGADO)
-            .and_then(|x| x.cast::<IReference<bool>>().ok()?.Value().ok())
-            .unwrap_or(false);
+        let endereco = valor(ENDERECO)
+            .and_then(|x| x.cast::<IPropertyValue>().ok()?.GetString().ok())
+            .map(|s| s.to_string().to_uppercase().replace(':', ""))
+            .unwrap_or_default();
+        // um fone tocando está ligado, diga a lista o que disser
+        let conectado = valor(LIGADO).and_then(|x| x.cast::<IReference<bool>>().ok()?.Value().ok()).unwrap_or(false)
+            || grupo != GUID::zeroed() && saidas.iter().any(|s| s.0 == grupo && s.1);
         let mut t = tipo(numero(MAIOR).unwrap_or(0), numero(MENOR).unwrap_or(0), numero(CARA).unwrap_or(0));
-        let liga = grupo != GUID::zeroed() && saidas.contains(&grupo);
+        let liga = grupo != GUID::zeroed() && saidas.iter().any(|s| s.0 == grupo);
         if liga && t == Tipo::Outro {
             t = Tipo::Som;
         }
@@ -101,7 +108,7 @@ pub fn listar() -> Result<Vec<Aparelho>> {
                     a.tipo = t;
                 }
             }
-            None => v.push(Aparelho { nome, conectado, tipo: t, liga, grupo }),
+            None => v.push(Aparelho { nome, conectado, tipo: t, liga, grupo, endereco }),
         }
     }
     v.sort_by_key(|a| (!a.conectado, !a.liga, a.nome.to_lowercase()));
@@ -129,9 +136,10 @@ fn cada_saida(mut f: impl FnMut(&IMMDeviceEnumerator, &IMMDevice, GUID)) {
     }
 }
 
-fn saidas_por_grupo() -> Vec<GUID> {
+/// O aparelho de cada saída, e se ela está ligada agora.
+fn saidas_por_grupo() -> Vec<(GUID, bool)> {
     let mut v = vec![];
-    cada_saida(|_, _, g| v.push(g));
+    cada_saida(|_, d, g| v.push((g, unsafe { d.GetState() } == Ok(DEVICE_STATE_ACTIVE))));
     v
 }
 

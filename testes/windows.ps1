@@ -100,7 +100,7 @@ $ilha = [M]::FindWindow("CaisIlha", "Cais - ilha"); $dock = [M]::FindWindow("Cai
 "ilha visivel: $([M]::IsWindowVisible($ilha)), dock visivel: $([M]::IsWindowVisible($dock))"
 if (Barra) { $falhas += "a barra do Windows continuou na tela" }
 $r = New-Object M+R; [M]::GetWindowRect($ilha, [ref]$r) | Out-Null
-$cx = [int](($r.l + $r.r) / 2); $cy = $r.t + 24; $base = $tela.Height
+$cx = [int](($r.l + $r.r) / 2); $cy = $r.t + 18; $base = $tela.Height
 Foto "1-geral"
 # outro programa tenta minimizar a ilha
 [F]::ShowWindow($ilha, 6) | Out-Null; Start-Sleep 1
@@ -119,7 +119,7 @@ Mover 300 400
 Get-Process | Where-Object { $_.ProcessName -like "*notepad*" } | Stop-Process -Force; Start-Sleep 2
 Clique ($cx + 40) $cy; Foto "7-calendario"
 Clique 60 200
-Clique ($cx + 40) $cy "d"; Clique ($cx - 85) ($r.t + 76); Foto "8-ajustes-dock"
+Clique ($cx + 40) $cy "d"; Clique ($cx - 85) ($r.t + 70); Foto "8-ajustes-dock"
 Clique 60 200
 
 # vidro: uma janela listrada atras da dock
@@ -159,7 +159,7 @@ $ni = New-Object System.Windows.Forms.NotifyIcon
 $ni.Icon = [System.Drawing.SystemIcons]::Shield; $ni.Text = "Programa de teste"; $ni.Visible = $true
 Start-Sleep 2; [System.Windows.Forms.Application]::DoEvents()
 [M]::GetWindowRect($ilha, [ref]$r) | Out-Null
-Clique ($r.r - 64) $cy; Mover ($cx - 115) ($r.t + 78); Foto "a-bandeja"
+Clique ($r.r - 64) $cy; Mover ($cx - 115) ($r.t + 72); Foto "a-bandeja"
 Clique 60 200; $ni.Visible = $false; $ni.Dispose()
 
 Add-Type @"
@@ -212,7 +212,7 @@ Mover 60 300
 UmAviso "Primeira" "A central ainda esta acordando"; Start-Sleep 5; Foto "zc-primeira"
 # na maquina de teste o Nao incomodar vem ligado: desliga pela lua do painel
 [M]::GetWindowRect($ilha, [ref]$r) | Out-Null; $sino = $r.r - 91; Clique $sino $cy; Foto "zd-lista"
-Clique ($cx + 158) ($r.t + 35); Mover 60 300; Foto "ze-lua"; Clique 60 200; Start-Sleep 1
+Clique ($cx + 158) ($r.t + 29); Mover 60 300; Foto "ze-lua"; Clique 60 200; Start-Sleep 1
 UmAviso "Marina" "Chegou! Ta na portaria, desce aqui &amp; traz a chave" "<image placement='appLogoOverride' hint-crop='circle' src='$rosto'/>" "um"
 Start-Sleep -Milliseconds 1500; Foto "zf-nota"; $jw = [N]::Janelas(); "janelas do Windows: $jw"
 if ($jw -match "ShellExperienceHost [\d-]+,(-?\d+)-[\d-]+,[\d-]+ A VISTA" -and [int]$Matches[1] -lt $tela.Height) { $falhas += "o aviso do Windows ficou na tela" }
@@ -220,19 +220,19 @@ Start-Sleep -Milliseconds 2800; $jw = [N]::Janelas()
 if ($jw -match "ShellExperienceHost [\d-]+,(-?\d+)-[\d-]+,[\d-]+ A VISTA" -and [int]$Matches[1] -lt $tela.Height) { $falhas += "o aviso do Windows voltou para a tela"; "voltou: $jw" }
 Start-Sleep 5
 UmAviso "Banco" "Seu codigo de confirmacao: 482913. Nao passe para ninguem."
-Start-Sleep -Milliseconds 1500; Foto "zg-nota-codigo"; Clique ($cx - 62) ($r.t + 94); "copiado: '$(Copiado)'"
+Start-Sleep -Milliseconds 1500; Foto "zg-nota-codigo"; Clique ($cx - 62) ($r.t + 88); "copiado: '$(Copiado)'"
 if ((Copiado) -ne "482913") { $falhas += "o botao de copiar o codigo nao copiou" }
 Mover 60 300; Start-Sleep 7
 # clicar abre o que o app pediu
 Aviso "<toast activationType='protocol' launch='ms-settings:display'><visual><binding template='ToastGeneric'><text>Monitor</text><text>Clique para ver os ajustes da tela</text></binding></visual></toast>"
-Start-Sleep -Milliseconds 1500; Clique $cx ($r.t + 40); Start-Sleep 5; "clique na nota: na frente '$([Q]::Titulo([F]::GetForegroundWindow()))'"; Foto "zh-clique"
+Start-Sleep -Milliseconds 1500; Clique $cx ($r.t + 34); Start-Sleep 5; "clique na nota: na frente '$([Q]::Titulo([F]::GetForegroundWindow()))'"; Foto "zh-clique"
 Get-Process SystemSettings -ErrorAction SilentlyContinue | Stop-Process -Force; Mover 60 300; Start-Sleep 2
 Aviso "<toast scenario='reminder'><visual><binding template='ToastGeneric'><text>Lembrete</text><text>Este fica com o Windows</text></binding></visual><actions><action content='Ok' arguments='ok'/></actions></toast>"
 Start-Sleep 3; Foto "zi-lembrete"; $jw = [N]::Janelas(); "janelas com o lembrete: $jw"
 if ($jw -match "ShellExperienceHost [\d-]+,(-?\d+)-[\d-]+,[\d-]+ A VISTA" -and [int]$Matches[1] -ge $tela.Height) { $falhas += "o lembrete sumiu da tela" }
 [M]::GetWindowRect($ilha, [ref]$r) | Out-Null; Clique $sino $cy; Foto "zj-lista-cheia"
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File testes\aviso.ps1 -Contar
-Clique ($cx + 101) ($r.t + 35); Start-Sleep 2; Foto "zk-limpa"
+Clique ($cx + 101) ($r.t + 29); Start-Sleep 2; Foto "zk-limpa"
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File testes\aviso.ps1 -Contar; Clique 60 200
 "--- o que o Cais viu"; Get-Content "$(Split-Path (Resolve-Path $Exe))\diagnostico.txt" -Encoding utf8 | Select-String "apareceu |aviso do Windows" | Select-Object -Last 40 | ForEach-Object { $_.Line }
 Get-Content "$env:LOCALAPPDATA\Cais\cais.log" -Encoding utf8 | Select-String "notifica|incomodar" | ForEach-Object { $_.Line }

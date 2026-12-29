@@ -88,6 +88,32 @@ impl<'a, A: Copy + PartialEq> Ui<'a, A> {
         }
     }
 
+    /// A curva que liga o alto da tela à lateral de uma forma encostada nele. `x` é a lateral;
+    /// `lado`, -1 para a esquerda e 1 para a direita.
+    pub fn orelha(&mut self, x: f32, lado: f32, tam: f32, c: Color, risco: Color) {
+        if tam * self.e < 0.5 {
+            return;
+        }
+        let (x, t, y) = (self.px(x), tam * self.e, self.py(0.0));
+        let mut b = PathBuilder::new();
+        // entra um pouco na forma, para cobrir o contorno dela
+        b.move_to(x - lado * 1.5, y);
+        b.line_to(x + lado * t, y);
+        b.quad_to(x, y, x, y + t);
+        b.line_to(x - lado * 1.5, y + t);
+        b.close();
+        if let Some(f) = b.finish() {
+            self.forma(&f, Transform::identity(), c);
+        }
+        let mut b = PathBuilder::new();
+        b.move_to(x + lado * t, y - 0.5);
+        b.quad_to(x - lado * 0.5, y, x - lado * 0.5, y + t);
+        if let Some(f) = b.finish() {
+            let tinta = self.tinta(risco);
+            self.p.stroke_path(&f, &tinta, &Stroke { width: 1.0, ..Default::default() }, Transform::identity(), self.recorte.as_ref());
+        }
+    }
+
     /// Troca o que havia em um pedaço por uma cor lisa, até a beirada dos pixels.
     pub fn apagar(&mut self, r: Ret, c: Color) {
         let q = self.em_tela(r);
