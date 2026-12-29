@@ -1,0 +1,772 @@
+//! A dock: apps fixados e abertos, com a onda de zoom que segue o mouse.
+use std::sync::Arc;
+use std::time::Instant;
+use tiny_skia::{Pixmap, Transform};
+use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::UI::Input::KeyboardAndMouse::VK_LWIN;
+use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+
+use crate::anim::*;
+use crate::apps::{self, Fixado, Quem};
+use crate::casca::Pedido;
+use crate::config::Config;
+use crate::grafico::*;
+use crate::icones::Ico;
+use crate::imagens::Icone;
+use crate::janela::{self, Camada, Monitor};
+use crate::texto::*;
+use crate::ui::*;
+use crate::vidro;
+use crate::{Estado, Servicos};
+
+const VAO: f32 = 5.0;
+const BORDA_X: f32 = 9.0;
+const EM_CIMA: f32 = 8.0;
+const EM_BAIXO: f32 = 10.0;
+const CHAO: f32 = 8.0;
+const ETIQUETA: f32 = 40.0;
+const PULO: f32 = 0.62;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Tipo {
+    Inicio,
+    App,
+    Linha,
+    Lixeira,
+}
+
+pub struct Item {
+    pub tipo: Tipo,
+    pub quem: Quem,
+    pub nome: String,
+    pub abrir: String,
+    pub fixado: bool,
+    pub janelas: Vec<HWND>,
+    pub icone: Option<Arc<Icone>>,
+    pub chave: u32,
+    aparece: Mola,
+    saindo: bool,
+    pula_desde: Option<Instant>,
+    pula_ate: Option<Instant>,
+    atencao: bool,
+    desvio: Mola,
+    /// centro e tamanho no último quadro
+    cx: f32,
+    lado: f32,
+}
+
+impl Item {
+    fn novo(tipo: Tipo, chave: u32) -> Item {
+        Item {
+            tipo,
+            quem: Quem::default(),
+            nome: String::new(),
+            abrir: String::new(),
+            fixado: false,
+            janelas: vec![],
+            icone: None,
+            chave,
+            aparece: Mola::nova(0.0, 300.0, 26.0).fina(),
+            saindo: false,
+            pula_desde: None,
+            pula_ate: None,
+            atencao: false,
+            desvio: Mola::nova(0.0, 420.0, 32.0),
+            cx: 0.0,
+            lado: 0.0,
+        }
+    }
+
+    /// Altura do pulo agora (0 a 1). `None` quando já pode parar.
+    fn altura_pulo(&mut self, agora: Instant) -> Option<f32> {
+        let ini = self.pula_desde?;
+        let t = agora.duration_since(ini).as_secs_f32() / PULO;
+        let acabou = self.pula_ate.is_none_or(|a| agora >= a);
+        // para sempre no chão, nunca no meio do salto
+        if acabou && t.fract() < 0.06 && t > 0.9 {
+            self.pula_desde = None;
+            return None;
+        }
+        let f = t.fract();
+        Some(4.0 * f * (1.0 - f))
+    }
+
+    fn pular(&mut self, segundos: f32) {
+        let agora = Instant::now();
+        if self.pula_desde.is_none() {
+            self.pula_desde = Some(agora);
+        }
+        self.pula_ate = Some(agora + std::time::Duration::from_secs_f32(segundos));
+    }
+}
+
+/// O que um clique na dock pede para quem cuida dela.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Gesto {
+    Nada,
+    /// Abrir o menu do item, com o centro dele e o alto do ícone em pixels da tela.
+    Menu(Option<u32>, i32, i32),
+    /// A ordem ou a lista de fixados mudou.
+    Fixados,
+}
+
+pub struct Dock {
+    pub cam: Camada,
+    /// Tira invisível na borda de baixo, que chama a dock de volta.
+    pub gatilho: Camada,
+    pub itens: Vec<Item>,
+    proxima_chave: u32,
+    mouse: Option<(f32, f32)>,
+    mx: f32,
+    ativo: Mola,
+    desce: Mola,
+    pub coberta: bool,
+    pub cheia: bool,
+    /// O menu está aberto: a dock espera ele fechar para se esconder.
+    pub segura: bool,
+    zonas: Vec<Zona<u32>>,
+    apertada: Option<(u32, f32, f32)>,
+    arrastando: Option<u32>,
+    pub vidro: Option<Arc<Pixmap>>,
+    lixeira_cheia: bool,
+    primeira: bool,
+    pub sujo: bool,
+    e: f32,
+    larg_px: i32,
+    alt: f32,
+    placa: Ret,
+}
+
+impl Dock {
+    pub fn nova(cam: Camada, gatilho: Camada) -> Dock {
+        Dock {
+            cam,
+            gatilho,
+            itens: vec![],
+            proxima_chave: 1,
+            mouse: None,
+            mx: 0.0,
+            ativo: Mola::nova(0.0, 260.0, 27.0).fina(),
+            desce: Mola::nova(1.0, 260.0, 27.0).fina(),
+            coberta: false,
+            cheia: false,
+            segura: false,
+            zonas: vec![],
+            apertada: None,
+            arrastando: None,
+            vidro: None,
+            lixeira_cheia: false,
+            primeira: true,
+            sujo: true,
+            e: 1.0,
+            larg_px: 1,
+            alt: 1.0,
+            placa: Ret::default(),
+        }
+    }
+
+    fn criar(&mut self, tipo: Tipo) -> Item {
+        self.proxima_chave += 1;
+        Item::novo(tipo, self.proxima_chave)
+    }
+
+    fn por_chave(&self, c: u32) -> Option<usize> {
+        self.itens.iter().position(|i| i.chave == c)
+    }
+
+    pub fn item(&self, c: u32) -> Option<&Item> {
+        self.itens.iter().find(|i| i.chave == c)
+    }
+
+    // ------------------------------------------------------------ lista
+
+    /// Monta a dock com os apps fixados (ao abrir e quando os ajustes mudam).
+    pub fn montar(&mut self, cfg: &Config, serv: &Servicos) {
+        let mut antigos = std::mem::take(&mut self.itens);
+        let mut pega = |s: &mut Dock, tipo: Tipo, q: Option<&Quem>| {
+            let i = antigos.iter().position(|i| i.tipo == tipo && q.is_none_or(|q| i.quem == *q));
+            i.map(|i| antigos.remove(i)).unwrap_or_else(|| s.criar(tipo))
+        };
+        let mut v = vec![pega(self, Tipo::Inicio, None)];
+        v[0].nome = "Iniciar".into();
+        for f in &cfg.fixados {
+            let mut i = pega(self, Tipo::App, Some(&f.quem));
+            (i.quem, i.nome, i.abrir, i.fixado) = (f.quem.clone(), f.nome.clone(), f.abrir.clone(), true);
+            v.push(i);
+        }
+        antigos.retain(|i| i.tipo == Tipo::App && !i.janelas.is_empty());
+        for mut i in antigos {
+            i.fixado = false;
+            v.push(i);
+        }
+        if cfg.lixeira {
+            let mut l = self.criar(Tipo::Linha);
+            l.chave = u32::MAX - 1;
+            v.push(l);
+            let mut x = self.criar(Tipo::Lixeira);
+            (x.nome, x.abrir) = ("Lixeira".into(), "shell:RecycleBinFolder".into());
+            v.push(x);
+        }
+        self.itens = v;
+        self.arrumar_linha();
+        for i in &mut self.itens {
+            i.aparece.ir(1.0);
+            if self.primeira {
+                i.aparece.saltar(1.0);
+            }
+        }
+        self.pedir_icones(serv);
+        self.sujo = true;
+    }
+
+    fn pedir_icones(&mut self, serv: &Servicos) {
+        for i in &self.itens {
+            let q = match i.tipo {
+                Tipo::App if i.icone.is_none() => i.quem.clone(),
+                Tipo::Lixeira => Quem::default(),
+                _ => continue,
+            };
+            let abrir = if i.tipo == Tipo::Lixeira { apps::LIXEIRA.to_string() } else { i.abrir.clone() };
+            let _ = serv.casca.send(Pedido::Detalhe {
+                chave: i.chave,
+                abrir,
+                quem: q,
+                janela: i.janelas.first().map(|h| h.0 as isize).unwrap_or(0),
+            });
+        }
+    }
+
+    /// A linha entre fixados e abertos só existe quando há abertos que não estão fixados.
+    fn arrumar_linha(&mut self) {
+        const MEIO: u32 = u32::MAX;
+        let quer = self.itens.iter().any(|i| i.tipo == Tipo::App && !i.fixado && !i.saindo);
+        let tem = self.por_chave(MEIO);
+        match (quer, tem) {
+            (true, None) => {
+                let onde = self
+                    .itens
+                    .iter()
+                    .position(|i| i.tipo == Tipo::App && !i.fixado)
+                    .unwrap_or(self.itens.len());
+                let mut l = Item::novo(Tipo::Linha, MEIO);
+                l.aparece.ir(1.0);
+                self.itens.insert(onde, l);
+            }
+            (true, Some(k)) => {
+                self.itens[k].saindo = false;
+                self.itens[k].aparece.ir(1.0);
+                let l = self.itens.remove(k);
+                let onde = self.itens.iter().position(|i| i.tipo == Tipo::App && !i.fixado).unwrap_or(k);
+                self.itens.insert(onde, l);
+            }
+            (false, Some(k)) => {
+                self.itens[k].saindo = true;
+                self.itens[k].aparece.ir(0.0);
+            }
+            _ => {}
+        }
+    }
+
+    /// Distribui as janelas abertas pelos apps.
+    pub fn atualizar(&mut self, abertas: Vec<(HWND, Quem)>, serv: &Servicos) {
+        let antes: Vec<(u32, usize)> = self.itens.iter().map(|i| (i.chave, i.janelas.len())).collect();
+        for i in &mut self.itens {
+            i.janelas.clear();
+        }
+        for (h, q) in abertas {
+            let achou = self.itens.iter_mut().find(|i| i.tipo == Tipo::App && !i.saindo && apps::mesmo(&i.quem, &q));
+            if let Some(i) = achou {
+                i.janelas.push(h);
+                if i.quem.exe.is_empty() {
+                    i.quem.exe = q.exe;
+                }
+                continue;
+            }
+            let mut i = self.criar(Tipo::App);
+            i.nome = apps::arquivo_de(&q.exe).trim_end_matches(".exe").to_string();
+            i.abrir = if q.id.is_empty() { q.exe.clone() } else { format!("shell:AppsFolder\\{}", q.id) };
+            (i.quem, i.janelas) = (q, vec![h]);
+            i.aparece.ir(1.0);
+            if self.primeira {
+                i.aparece.saltar(1.0);
+            }
+            let fim = self.itens.iter().rposition(|x| x.tipo == Tipo::App).map(|p| p + 1).unwrap_or(1);
+            let _ = serv.casca.send(Pedido::Detalhe {
+                chave: i.chave,
+                abrir: String::new(),
+                quem: i.quem.clone(),
+                janela: h.0 as isize,
+            });
+            self.itens.insert(fim, i);
+        }
+        for i in &mut self.itens {
+            if i.tipo != Tipo::App {
+                continue;
+            }
+            let eram = antes.iter().find(|a| a.0 == i.chave).map(|a| a.1).unwrap_or(0);
+            if i.janelas.len() > eram {
+                i.pula_ate = None; // abriu: termina o pulo em que está e para
+            }
+            if i.janelas.is_empty() {
+                i.atencao = false;
+                if !i.fixado && i.pula_desde.is_none() {
+                    i.saindo = true;
+                    i.aparece.ir(0.0);
+                }
+            }
+        }
+        self.primeira = false;
+        self.arrumar_linha();
+        self.sujo = true;
+    }
+
+    /// Confere de tempos em tempos, para o caso de um aviso do Windows ter se perdido.
+    pub fn atualizar_se_mudou(&mut self, abertas: Vec<(HWND, Quem)>, serv: &Servicos) {
+        let tenho: usize = self.itens.iter().map(|i| i.janelas.len()).sum();
+        let iguais = tenho == abertas.len() && abertas.iter().all(|(h, _)| self.itens.iter().any(|i| i.janelas.contains(h)));
+        if !iguais {
+            self.atualizar(abertas, serv);
+        }
+    }
+
+    pub fn detalhe(&mut self, chave: u32, nome: Option<String>, icone: Option<Icone>) {
+        if let Some(k) = self.por_chave(chave) {
+            let i = &mut self.itens[k];
+            if let (Some(n), false, Tipo::App) = (nome, i.fixado, i.tipo) {
+                i.nome = n;
+            }
+            if let Some(x) = icone {
+                i.icone = Some(Arc::new(x));
+            }
+            self.sujo = true;
+        }
+    }
+
+    pub fn lixeira(&mut self, cheia: bool, serv: &Servicos) {
+        if cheia != self.lixeira_cheia {
+            self.lixeira_cheia = cheia;
+            self.pedir_icones(serv);
+        }
+    }
+
+    /// Um app piscou pedindo atenção.
+    pub fn chamou(&mut self, h: HWND) {
+        if let Some(i) = self.itens.iter_mut().find(|i| i.janelas.contains(&h)) {
+            if unsafe { GetForegroundWindow() } != h && !i.atencao {
+                i.atencao = true;
+                i.pular(PULO * 2.5);
+                self.sujo = true;
+            }
+        }
+    }
+
+    pub fn veio_para_frente(&mut self, h: HWND) {
+        if let Some(i) = self.itens.iter_mut().find(|i| i.janelas.contains(&h)) {
+            self.sujo |= i.atencao;
+            i.atencao = false;
+        }
+    }
+
+    pub fn fixados(&self) -> Vec<Fixado> {
+        self.itens
+            .iter()
+            .filter(|i| i.tipo == Tipo::App && i.fixado)
+            .map(|i| Fixado { nome: i.nome.clone(), abrir: i.abrir.clone(), quem: i.quem.clone() })
+            .collect()
+    }
+
+    pub fn fixar(&mut self, c: u32, sim: bool) {
+        let Some(k) = self.por_chave(c) else { return };
+        let mut i = self.itens.remove(k);
+        i.fixado = sim;
+        if !sim && i.janelas.is_empty() {
+            i.saindo = true;
+            i.aparece.ir(0.0);
+        }
+        let ultimo_fixado = self.itens.iter().rposition(|x| x.fixado).map(|p| p + 1).unwrap_or(1);
+        let onde = match (sim, i.saindo) {
+            (true, _) => ultimo_fixado,
+            (_, true) => k,
+            _ => self.itens.iter().rposition(|x| x.tipo == Tipo::App).map(|p| p + 1).unwrap_or(1),
+        };
+        self.itens.insert(onde.min(self.itens.len()), i);
+        self.arrumar_linha();
+        self.sujo = true;
+    }
+
+    // ------------------------------------------------------------ mouse
+
+    fn em_pontos(&self, x: i32, y: i32) -> (f32, f32) {
+        ((x as f32 - self.larg_px as f32 / 2.0) / self.e, y as f32 / self.e)
+    }
+
+    fn zona_em(&self, p: (f32, f32)) -> Option<u32> {
+        self.zonas.iter().rev().find(|z| z.r.tem(p)).map(|z| z.acao)
+    }
+
+    pub fn moveu(&mut self, x: i32, y: i32) {
+        let p = self.em_pontos(x, y);
+        if self.mouse.is_none() {
+            self.mx = p.0;
+        }
+        self.mouse = Some(p);
+        if let Some((c, x0, _)) = self.apertada {
+            if self.arrastando.is_none() && (p.0 - x0).abs() > 7.0 && self.item(c).is_some_and(|i| i.tipo == Tipo::App) {
+                self.arrastando = Some(c);
+            }
+        }
+        if let Some(c) = self.arrastando {
+            self.levar(c, p.0);
+        }
+        self.sujo = true;
+    }
+
+    /// Troca o app arrastado de lugar com o vizinho quando passa do meio dele.
+    fn levar(&mut self, c: u32, x: f32) {
+        let Some(k) = self.por_chave(c) else { return };
+        let grupo = self.itens[k].fixado;
+        let troca = [k.checked_sub(1), Some(k + 1)].into_iter().flatten().find(|j| {
+            self.itens.get(*j).is_some_and(|v| {
+                v.tipo == Tipo::App && v.fixado == grupo && if *j < k { x < v.cx } else { x > v.cx }
+            })
+        });
+        if let Some(j) = troca {
+            let d = self.itens[k].cx - self.itens[j].cx;
+            self.itens[j].desvio.saltar(-d);
+            self.itens[j].desvio.ir(0.0);
+            self.itens.swap(k, j);
+            self.itens[j].cx -= d;
+            self.itens[k].cx += d;
+        }
+    }
+
+    pub fn saiu(&mut self) {
+        if self.apertada.is_none() {
+            self.mouse = None;
+        }
+        self.sujo = true;
+    }
+
+    pub fn baixo(&mut self, x: i32, y: i32) {
+        let p = self.em_pontos(x, y);
+        self.apertada = self.zona_em(p).map(|c| (c, p.0, p.1));
+        self.sujo = true;
+    }
+
+    pub fn cima(&mut self, x: i32, y: i32, serv: &Servicos) -> Gesto {
+        let p = self.em_pontos(x, y);
+        self.sujo = true;
+        let Some((c, ..)) = self.apertada.take() else { return Gesto::Nada };
+        if self.arrastando.take().is_some() {
+            // soltar bem acima da dock tira o app dela
+            if p.1 < self.placa.y - 50.0 && self.item(c).is_some_and(|i| i.fixado) {
+                self.fixar(c, false);
+            }
+            return Gesto::Fixados;
+        }
+        if self.zona_em(p) == Some(c) {
+            self.clicar(c, serv);
+        }
+        Gesto::Nada
+    }
+
+    fn clicar(&mut self, c: u32, serv: &Servicos) {
+        let Some(k) = self.por_chave(c) else { return };
+        match self.itens[k].tipo {
+            Tipo::Inicio => janela::teclas(&[VK_LWIN]),
+            Tipo::Lixeira => {
+                let _ = serv.casca.send(Pedido::Abrir(self.itens[k].abrir.clone()));
+            }
+            Tipo::App => {
+                let i = &mut self.itens[k];
+                let frente = unsafe { GetForegroundWindow() };
+                i.atencao = false;
+                match i.janelas.len() {
+                    0 => self.lancar(c, serv),
+                    1 if i.janelas[0] == frente => apps::minimizar(frente),
+                    1 => apps::trazer(i.janelas[0]),
+                    // várias janelas: cada clique traz a próxima
+                    n => {
+                        let j = i.janelas.iter().position(|h| *h == frente).map(|_| n - 1).unwrap_or(0);
+                        apps::trazer(i.janelas[j]);
+                    }
+                }
+            }
+            Tipo::Linha => {}
+        }
+    }
+
+    /// Abre o app (ou mais uma janela dele).
+    pub fn lancar(&mut self, c: u32, serv: &Servicos) {
+        let Some(k) = self.por_chave(c) else { return };
+        let i = &mut self.itens[k];
+        i.pular(if i.janelas.is_empty() { 7.0 } else { PULO });
+        let _ = serv.casca.send(Pedido::Abrir(i.abrir.clone()));
+        self.sujo = true;
+    }
+
+    pub fn meio(&mut self, x: i32, y: i32, serv: &Servicos) {
+        if let Some(c) = self.zona_em(self.em_pontos(x, y)) {
+            if self.item(c).is_some_and(|i| i.tipo == Tipo::App) {
+                self.lancar(c, serv);
+            }
+        }
+    }
+
+    pub fn direito(&self, x: i32, y: i32) -> Gesto {
+        let p = self.em_pontos(x, y);
+        let c = self.zona_em(p);
+        let alvo = c.and_then(|c| self.item(c)).filter(|i| i.tipo != Tipo::Linha);
+        let cx = alvo.map(|i| i.cx).unwrap_or(p.0);
+        let topo = alvo.map(|i| self.placa.y + self.placa.h - EM_BAIXO - i.lado).unwrap_or(self.placa.y);
+        Gesto::Menu(
+            alvo.map(|i| i.chave),
+            self.cam.x + ((cx * self.e) + self.larg_px as f32 / 2.0) as i32,
+            self.cam.y + (topo.min(self.placa.y) * self.e) as i32,
+        )
+    }
+
+    // ------------------------------------------------------------ desenho
+
+    /// O pedaço da tela que a dock ocupa quando está à vista.
+    pub fn lugar(&self, mon: &Monitor, cfg: &Config) -> RECT {
+        let l = (self.placa.w.max(200.0) / 2.0 * mon.escala) as i32;
+        let h = ((cfg.dock_tam + EM_CIMA + EM_BAIXO + CHAO) * mon.escala) as i32;
+        RECT { left: mon.cx() - l, right: mon.cx() + l, top: mon.tudo.bottom - h, bottom: mon.tudo.bottom }
+    }
+
+    pub fn escondida(&self) -> bool {
+        self.desce.v > 0.98 && self.desce.alvo == 1.0
+    }
+
+    pub fn quadro(&mut self, est: &Estado, tipos: &Tipos, mon: &Monitor, dt: f32) -> bool {
+        use crate::config::Esconder;
+        let cfg = &est.cfg;
+        self.e = mon.escala;
+        let e = self.e;
+        let agora = Instant::now();
+        let (tam, zoom) = (cfg.dock_tam, cfg.dock_zoom);
+        let mut mexe = false;
+
+        let sobre = self.mouse.is_some() || self.segura || self.apertada.is_some();
+        let pulando = self.itens.iter().any(|i| i.pula_desde.is_some());
+        let esconder = match cfg.dock_modo {
+            Esconder::Nunca => false,
+            Esconder::SobJanelas => self.coberta,
+            Esconder::Sempre => true,
+        } && !sobre
+            && !pulando;
+        self.desce.ir(if esconder || self.cheia { 1.0 } else { 0.0 });
+        mexe |= self.desce.passo(dt);
+        self.ativo.ir(if self.mouse.is_some() && self.arrastando.is_none() && !self.segura { 1.0 } else { 0.0 });
+        mexe |= self.ativo.passo(dt);
+        for i in &mut self.itens {
+            mexe |= i.aparece.passo(dt) | i.desvio.passo(dt);
+        }
+        self.itens.retain(|i| !(i.saindo && i.aparece.v < 0.02));
+
+        // larguras em repouso, e depois com a onda
+        let base: Vec<f32> = self
+            .itens
+            .iter()
+            .map(|i| if i.tipo == Tipo::Linha { 15.0 } else { tam + VAO } * i.aparece.v.max(0.0))
+            .collect();
+        let total: f32 = base.iter().sum();
+        if let Some(m) = self.mouse {
+            let alvo = m.0;
+            self.mx += (alvo - self.mx) * (1.0 - (-dt * 45.0).exp());
+            if (alvo - self.mx).abs() > 0.1 {
+                mexe = true;
+            } else {
+                self.mx = alvo;
+            }
+        }
+        let m = self.mx.clamp(-total / 2.0, total / 2.0);
+        let alcance = 2.8 * (tam + VAO);
+        let mut x = -total / 2.0;
+        let mut escalas = vec![];
+        let (mut antes_do_mouse, mut soma) = (None, 0.0);
+        for (i, w) in base.iter().enumerate() {
+            let c = x + w / 2.0;
+            let d = ((m - c).abs() / alcance).min(1.0);
+            let onda = (d * std::f32::consts::FRAC_PI_2).cos().powi(2);
+            let s = if self.itens[i].tipo == Tipo::Linha { 1.0 } else { 1.0 + (zoom - 1.0) * onda * self.ativo.v };
+            if antes_do_mouse.is_none() && m <= x + w {
+                antes_do_mouse = Some(soma + if *w > 0.0 { (m - x) / w } else { 0.0 } * w * s);
+            }
+            soma += w * s;
+            escalas.push(s);
+            x += w;
+        }
+        // o ponto sob o mouse fica parado; o resto se abre para os lados
+        let ini = m - antes_do_mouse.unwrap_or(soma);
+
+        let alt_placa = tam + EM_CIMA + EM_BAIXO;
+        self.alt = tam * zoom.max(1.0) + EM_CIMA + EM_BAIXO + CHAO + ETIQUETA + 6.0;
+        let desce = self.desce.v * (alt_placa + CHAO + 14.0);
+        let placa = Ret::novo(ini - BORDA_X, self.alt - CHAO - alt_placa + desce, soma + 2.0 * BORDA_X, alt_placa);
+        self.placa = placa;
+        let sobra = (total * 0.5 * (zoom - 1.0)).clamp(60.0, 260.0) + 40.0;
+        let larg_px = ((total + 2.0 * (BORDA_X + sobra)) * e / 2.0).ceil() as i32 * 2;
+        let alt_px = (self.alt * e).ceil() as i32;
+        self.larg_px = larg_px;
+        let (px, py) = (mon.cx() - larg_px / 2, mon.tudo.bottom - alt_px);
+
+        let mut zonas = vec![];
+        let mut cam = std::mem::replace(&mut self.cam, Camada::vazia());
+        let mouse = self.mouse;
+        let sob = mouse.and_then(|p| self.zona_em(p));
+        let raio = (alt_placa * 0.30).clamp(12.0, 26.0);
+        cam.quadro(px, py, larg_px, alt_px, |mut p| {
+            let na_tela = Ret::novo(placa.x * e + larg_px as f32 / 2.0, placa.y * e, placa.w * e, placa.h * e);
+            sombra(&mut p, na_tela, raio * e, 22.0 * e, 5.0 * e, 0.30);
+            let mut ui: Ui<u32> = Ui::nova(p, e, larg_px as f32 / 2.0, 0.0, mouse, tipos);
+            // do vidro até a borda da tela também conta como dock
+            ui.caixa(Ret::novo(placa.x, placa.y + placa.h - 4.0, placa.w, CHAO + 4.0), 0.0, cor(0, 0.005));
+            let vidro = self.vidro.as_deref().filter(|_| cfg.dock_vidro);
+            match vidro {
+                Some(v) => {
+                    let k = vidro::PASSO as f32;
+                    let t = Transform::from_row(k, 0.0, 0.0, k, (mon.tudo.left - px) as f32, (mon.tudo.top - py) as f32);
+                    ui.preencher(placa, raio, v, t);
+                    let (tinta, forca) = if est.escuro { (0x0C0C12, 0.36) } else { (0xF6F6FA, 0.42) };
+                    ui.caixa(placa, raio, cor(tinta, forca));
+                }
+                None if est.escuro => ui.caixa(placa, raio, cor(0x1B1B20, 0.92)),
+                None => ui.caixa(placa, raio, cor(0xEDEDF2, 0.92)),
+            }
+            ui.contorno(placa, raio, 1.0, branco(if est.escuro { 0.16 } else { 0.45 }));
+
+            let chao = placa.y + placa.h - EM_BAIXO;
+            let mut x = ini;
+            let mut etiqueta = None;
+            let mut levado = None;
+            for (k, i) in self.itens.iter_mut().enumerate() {
+                let w = base[k] * escalas[k];
+                let ap = i.aparece.v.clamp(0.0, 1.0);
+                let mut cx = x + w / 2.0 + i.desvio.v;
+                x += w;
+                if i.tipo == Tipo::Linha {
+                    let h = tam * 0.62;
+                    let c = if est.escuro { branco(0.24 * ap) } else { cor(0x000000, 0.20 * ap) };
+                    ui.caixa(Ret::novo(cx - 0.5, placa.y + (alt_placa - h) / 2.0, 1.0, h), 0.0, c);
+                    (i.cx, i.lado) = (cx, 0.0);
+                    continue;
+                }
+                let lado = tam * escalas[k] * ap;
+                let mut y = chao - lado;
+                if let Some(h) = i.altura_pulo(agora) {
+                    y -= h * tam * 0.52;
+                }
+                let r = Ret::novo(x - w, placa.y.min(chao - lado) - 2.0, w, self.alt - placa.y.min(chao - lado) + 2.0);
+                if self.desce.alvo == 0.0 {
+                    zonas.push(Zona { r, acao: i.chave, arrasta: false });
+                }
+                if self.arrastando == Some(i.chave) {
+                    cx = mouse.map(|m| m.0).unwrap_or(cx);
+                    y = mouse.map(|m| (m.1 - lado * 0.6).min(chao - lado)).unwrap_or(y);
+                    levado = Some((k, cx, y, lado));
+                    i.cx = x - w / 2.0;
+                    i.lado = lado;
+                    continue;
+                }
+                (i.cx, i.lado) = (cx, lado);
+                let aperto = self.apertada.is_some_and(|a| a.0 == i.chave) && sob == Some(i.chave);
+                ui.alfa = ap * if aperto { 0.72 } else { 1.0 };
+                pintar(&mut ui, i, est, Ret::novo(cx - lado / 2.0, y, lado, lado));
+                ui.alfa = 1.0;
+                if !i.janelas.is_empty() {
+                    let c = match i.atencao {
+                        true => cor(0xFF9F0A, ap),
+                        false if est.escuro => branco(0.85 * ap),
+                        false => cor(0x000000, 0.60 * ap),
+                    };
+                    ui.circulo(cx, placa.y + placa.h - 5.0, if i.atencao { 2.6 } else { 2.0 }, c);
+                }
+                if sob == Some(i.chave) && !self.segura {
+                    etiqueta = Some((i.nome.clone(), cx, chao - lado));
+                }
+            }
+            if let Some((k, cx, y, lado)) = levado {
+                let fora = y + lado * 0.6 < placa.y - 50.0 && self.itens[k].fixado;
+                ui.alfa = if fora { 0.6 } else { 1.0 };
+                pintar(&mut ui, &self.itens[k], est, Ret::novo(cx - lado / 2.0, y, lado, lado));
+                ui.alfa = 1.0;
+                if fora {
+                    etiqueta = Some(("Soltar tira da dock".into(), cx, y));
+                }
+            }
+            if let Some((nome, cx, topo)) = etiqueta {
+                let l = tipos.linha(&nome, 12.5, MEDIO, 260.0).larg;
+                let r = Ret::novo(cx - l / 2.0 - 11.0, (topo - 36.0).max(1.0), l + 22.0, 27.0);
+                ui.alfa = degrau(0.2, 0.8, self.ativo.v.max(if self.arrastando.is_some() { 1.0 } else { 0.0 }));
+                ui.caixa(r, 9.0, cor(0x17171B, 0.94));
+                ui.contorno(r, 9.0, 1.0, branco(0.14));
+                ui.texto_meio(&nome, r.cx(), r.cy(), 12.5, MEDIO, branco(0.96), 260.0);
+            }
+        });
+        self.cam = cam;
+        self.zonas = zonas;
+        self.sujo = false;
+        mexe || self.itens.iter().any(|i| i.pula_desde.is_some())
+    }
+
+    /// Põe a tira de chamada no lugar certo; ela só aparece com a dock escondida.
+    pub fn ajeitar_gatilho(&mut self, mon: &Monitor, sim: bool) {
+        if sim && !self.gatilho.visivel() {
+            let l = ((self.placa.w + 120.0) * self.e) as i32;
+            self.gatilho.quadro(mon.cx() - l / 2, mon.tudo.bottom - 2, l, 2, |mut p| {
+                p.data_mut().chunks_exact_mut(4).for_each(|p| p[3] = 1);
+            });
+        }
+        self.gatilho.mostrar(sim);
+    }
+
+    /// O mouse encostou na borda de baixo.
+    pub fn chamada(&mut self) {
+        let (x, _) = janela::mouse();
+        self.mouse = Some(((x - self.cam.x) as f32 / self.e - self.larg_px as f32 / 2.0 / self.e, self.alt - 1.0));
+        self.mx = self.mouse.unwrap_or_default().0;
+        self.sujo = true;
+    }
+
+    /// Confere se o mouse ainda está mesmo em cima (a dock pode ter subido debaixo dele).
+    pub fn conferir_mouse(&mut self) {
+        if self.mouse.is_none() || self.apertada.is_some() || self.desce.v > 0.02 {
+            return;
+        }
+        let (x, y) = janela::mouse();
+        let p = self.em_pontos(x - self.cam.x, y - self.cam.y);
+        let r = Ret { h: self.alt - self.placa.y, ..self.placa };
+        if !r.folga(6.0).tem(p) && self.zona_em(p).is_none() {
+            self.mouse = None;
+            self.sujo = true;
+        }
+    }
+
+    pub fn sob_mouse(&self) -> bool {
+        self.mouse.is_some()
+    }
+}
+
+fn pintar(ui: &mut Ui<u32>, i: &Item, est: &Estado, r: Ret) {
+    match (i.tipo, &i.icone) {
+        (Tipo::Inicio, _) => {
+            let m = r.w * 0.05;
+            let q = r.folga(-m);
+            ui.gradiente(q, q.w * 0.24, entre(est.acento, 0xFFFFFF, 0.22), entre(est.acento, 0x000000, 0.18));
+            ui.icone(Ico::Grade, q.cx(), q.cy(), q.w * 0.56, branco(1.0));
+        }
+        (_, Some(x)) => {
+            let img = x.para(r.w * ui.e).clone();
+            ui.imagem(&img, r, 0.0);
+        }
+        // enquanto o ícone não chega: um quadro com a inicial
+        _ => {
+            let q = r.folga(-r.w * 0.05);
+            ui.caixa(q, q.w * 0.24, if est.escuro { branco(0.20) } else { cor(0x5B5B66, 0.85) });
+            let l: String = i.nome.chars().take(1).collect::<String>().to_uppercase();
+            ui.texto_meio(&l, q.cx(), q.cy(), q.w * 0.44, FORTE, branco(0.95), q.w);
+        }
+    }
+}

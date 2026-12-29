@@ -56,24 +56,29 @@ struct Busca {
 unsafe extern "system" fn cada(h: HWND, l: LPARAM) -> BOOL {
     let b = unsafe { &mut *(l.0 as *mut Busca) };
     unsafe {
-        if !IsWindowVisible(h).as_bool() || IsIconic(h).as_bool() {
+        // só contam janelas de programas: camadas invisíveis de jogos e gravadores ficam de fora
+        if IsIconic(h).as_bool() || !crate::apps::merece_botao(h) || e_nossa(h) || transparente(h) {
             return true.into();
         }
-        let ex = GetWindowLongW(h, GWL_EXSTYLE) as u32;
-        if ex & (WS_EX_TOOLWINDOW.0 | WS_EX_TRANSPARENT.0) != 0 || e_nossa(h) {
-            return true.into();
-        }
-        let r = moldura(h);
-        let a = b.alvo;
-        if r.left >= a.right || r.right <= a.left || r.top >= a.bottom || r.bottom <= a.top {
-            return true.into();
-        }
-        if do_windows(h) || escondida_pelo_sistema(h) {
-            return true.into();
-        }
-        b.achou = true;
     }
-    false.into()
+    let (r, a) = (moldura(h), b.alvo);
+    b.achou = r.left < a.right && r.right > a.left && r.top < a.bottom && r.bottom > a.top;
+    (!b.achou).into()
+}
+
+/// Deixa os cliques passarem ou está com a opacidade em zero.
+fn transparente(h: HWND) -> bool {
+    unsafe {
+        let ex = GetWindowLongW(h, GWL_EXSTYLE) as u32;
+        if ex & WS_EX_TRANSPARENT.0 != 0 {
+            return true;
+        }
+        let (mut alfa, mut modo) = (255u8, LAYERED_WINDOW_ATTRIBUTES_FLAGS(0));
+        ex & WS_EX_LAYERED.0 != 0
+            && GetLayeredWindowAttributes(h, None, Some(&mut alfa), Some(&mut modo)).is_ok()
+            && modo.0 & LWA_ALPHA.0 != 0
+            && alfa == 0
+    }
 }
 
 /// Alguma janela aberta passa por cima deste pedaço da tela?

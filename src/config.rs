@@ -1,4 +1,5 @@
 //! Ajustes, guardados em um texto simples: %LOCALAPPDATA%\Cais\ajustes.txt
+use crate::apps::Fixado;
 use std::path::PathBuf;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -6,6 +7,14 @@ pub enum Titulo {
     AoTrocar,
     Sempre,
     Nunca,
+}
+
+/// Quando a dock sai de vista.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Esconder {
+    Nunca,
+    SobJanelas,
+    Sempre,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -17,11 +26,38 @@ pub struct Config {
     pub barrinhas: bool,
     pub titulo: Titulo,
     pub tamanho: f32,
+    pub dock: bool,
+    pub dock_modo: Esconder,
+    pub dock_tam: f32,
+    pub dock_zoom: f32,
+    pub dock_vidro: bool,
+    pub lixeira: bool,
+    /// Esconde a barra de tarefas do Windows enquanto a dock está ligada.
+    pub sem_barra: bool,
+    pub fixados: Vec<Fixado>,
+    /// Os apps presos na barra do Windows já foram trazidos uma vez.
+    pub importou: bool,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Config { recolher: true, segundos: false, data: true, barrinhas: true, titulo: Titulo::AoTrocar, tamanho: 1.0 }
+        Config {
+            recolher: true,
+            segundos: false,
+            data: true,
+            barrinhas: true,
+            titulo: Titulo::AoTrocar,
+            tamanho: 1.0,
+            dock: true,
+            dock_modo: Esconder::SobJanelas,
+            dock_tam: 50.0,
+            dock_zoom: 1.5,
+            dock_vidro: true,
+            lixeira: true,
+            sem_barra: true,
+            fixados: vec![],
+            importou: false,
+        }
     }
 }
 
@@ -50,6 +86,21 @@ impl Config {
                     }
                 }
                 "tamanho" => c.tamanho = v.parse::<f32>().unwrap_or(1.0).clamp(0.8, 1.6),
+                "dock" => c.dock = sim,
+                "dock_esconder" => {
+                    c.dock_modo = match v {
+                        "nunca" => Esconder::Nunca,
+                        "sempre" => Esconder::Sempre,
+                        _ => Esconder::SobJanelas,
+                    }
+                }
+                "dock_tamanho" => c.dock_tam = v.parse::<f32>().unwrap_or(50.0).clamp(32.0, 80.0),
+                "dock_zoom" => c.dock_zoom = v.parse::<f32>().unwrap_or(1.5).clamp(1.0, 2.2),
+                "dock_vidro" => c.dock_vidro = sim,
+                "lixeira" => c.lixeira = sim,
+                "sem_barra" => c.sem_barra = sim,
+                "importou" => c.importou = sim,
+                "fixado" => c.fixados.extend(Fixado::ler(v)),
                 _ => {}
             }
         }
@@ -63,7 +114,12 @@ impl Config {
             Titulo::Sempre => "sempre",
             Titulo::Nunca => "nunca",
         };
-        let s = format!(
+        let d = match self.dock_modo {
+            Esconder::Nunca => "nunca",
+            Esconder::SobJanelas => "sob janelas",
+            Esconder::Sempre => "sempre",
+        };
+        let mut s = format!(
             "recolher = {}\nsegundos = {}\ndata = {}\nbarrinhas = {}\ntitulo = {}\ntamanho = {:.2}\n",
             b(self.recolher),
             b(self.segundos),
@@ -72,6 +128,20 @@ impl Config {
             t,
             self.tamanho,
         );
+        s += &format!(
+            "dock = {}\ndock_esconder = {}\ndock_tamanho = {:.0}\ndock_zoom = {:.2}\ndock_vidro = {}\nlixeira = {}\nsem_barra = {}\nimportou = {}\n",
+            b(self.dock),
+            d,
+            self.dock_tam,
+            self.dock_zoom,
+            b(self.dock_vidro),
+            b(self.lixeira),
+            b(self.sem_barra),
+            b(self.importou),
+        );
+        for f in &self.fixados {
+            s += &format!("fixado = {}\n", f.texto());
+        }
         if let Err(e) = std::fs::write(arquivo(), s) {
             crate::log!("não salvou os ajustes: {e}");
         }

@@ -3,8 +3,10 @@ use super::*;
 use crate::trabalho::TipoRede;
 use std::sync::Arc;
 
-pub fn cenas(ilha: &mut Ilha, est: &mut Estado, tipos: &Tipos, mon: &Monitor, serv: &Servicos) -> Result<()> {
-    let mut assentar = |ilha: &mut Ilha, est: &Estado, nome: &str, max: i32| {
+pub fn cenas(c: &mut Cais) {
+    let Cais { ilha, est, tipos, mon, serv, .. } = c;
+    let (tipos, mon, serv) = (&*tipos, &*mon, &*serv);
+    let assentar = |ilha: &mut Ilha, est: &Estado, nome: &str, max: i32| {
         for _ in 0..max {
             if !ilha.quadro(est, tipos, mon, 1.0 / 60.0) {
                 break;
@@ -60,5 +62,8 @@ pub fn cenas(ilha: &mut Ilha, est: &mut Estado, tipos: &Tipos, mon: &Monitor, se
     assentar(ilha, est, "10_fechada", 400);
     ilha.coberta = true;
     assentar(ilha, est, "11_linha", 400);
-    Ok(())
+    ilha.coberta = false;
+    ilha.aba_dock = true;
+    ilha.abrir(Painel::Ajustes, est, serv);
+    assentar(ilha, est, "12_ajustes_dock", 400);
 }
