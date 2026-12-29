@@ -76,7 +76,7 @@ public static class K {
 "@
 # o ponteiro do mouse de agora, em numeros
 function Ponteiro {
-  $b = New-Object System.Drawing.Bitmap 96, 96; $g = [System.Drawing.Graphics]::FromImage($b); $g.Clear([System.Drawing.Color]::SteelBlue)
+  $b = New-Object System.Drawing.Bitmap 96, 96, ([System.Drawing.Imaging.PixelFormat]::Format24bppRgb); $g = [System.Drawing.Graphics]::FromImage($b); $g.Clear([System.Drawing.Color]::SteelBlue)
   $dc = $g.GetHdc(); [K]::Desenha($dc, 32512, 8, 8); [K]::Desenha($dc, 32649, 48, 48); $g.ReleaseHdc($dc)
   $m = New-Object System.IO.MemoryStream; $b.Save($m, [System.Drawing.Imaging.ImageFormat]::Bmp); $g.Dispose(); $b.Dispose()
   [BitConverter]::ToString([System.Security.Cryptography.SHA1]::HashData($m.ToArray())).Substring(0, 11)
@@ -130,7 +130,7 @@ Mover 60 300; Start-Sleep 3
 $q = Get-Process -Id $p.Id; $antes = $q.TotalProcessorTime.TotalMilliseconds; Start-Sleep 10; $q.Refresh()
 "processador parado, antes de tudo, em 10 s: $([math]::Round($q.TotalProcessorTime.TotalMilliseconds - $antes)) ms"
 # o ponteiro em movimento, quadro a quadro
-$tira = New-Object System.Drawing.Bitmap 1008, 336; $gt = [System.Drawing.Graphics]::FromImage($tira); $gt.Clear([System.Drawing.Color]::SteelBlue)
+$tira = New-Object System.Drawing.Bitmap 1008, 336, ([System.Drawing.Imaging.PixelFormat]::Format24bppRgb); $gt = [System.Drawing.Graphics]::FromImage($tira); $gt.Clear([System.Drawing.Color]::SteelBlue)
 $gt.FillRectangle([System.Drawing.Brushes]::White, 0, 0, 1008, 84)
 function Quadro($k) { $dc = $gt.GetHdc(); [K]::Desenha($dc, 32512, 24 + ($k % 12) * 84, 20 + [math]::Floor($k / 12) * 84); $gt.ReleaseHdc($dc) }
 [M]::SetCursorPos(200, 500) | Out-Null; Start-Sleep -Milliseconds 600; Quadro 0
@@ -274,8 +274,9 @@ if ($arq -eq 0) { $falhas += "Windows+E nao abriu a janela de Arquivos" } else {
   Tecla 0x0D; Start-Sleep 2; "Enter entra na pasta: '$([Q]::Titulo($arq))'"
   Combina 0x12 0x25; Start-Sleep 2; "Alt+seta volta: '$([Q]::Titulo($arq))'"
   Clique ($q.l + 90) ($q.t + 12 + 30 + 75); Start-Sleep 1
-  $x = $q.r - 20 - 58 - 14 - 190 - 26 - 34 - 64 - 16; Clique $x ($q.t + 27); Start-Sleep 1; Foto "u-detalhes"
-  Clique ($q.l + 90) ($q.t + 12 + 210 + 30 + 45); Start-Sleep 2; "disco: '$([Q]::Titulo($arq))'"
+  Clique ($q.l + 90) ($q.t + 12 + 210 + 30 + 45); Start-Sleep 1
+  Clique ($q.r - 8 - 386) ($q.t + 27); Start-Sleep 1; Foto "u-detalhes"
+  "disco: '$([Q]::Titulo($arq))'"
   Combina 0x11 0x46; 0x48, 0x4F, 0x53, 0x54, 0x53 | ForEach-Object { Tecla $_ 40 }; Start-Sleep 6; "busca: '$([Q]::Titulo($arq))'"; Foto "v-busca"
   Tecla 0x1B; Start-Sleep 2; "Esc volta: '$([Q]::Titulo($arq))'"
   Clique ($q.r - 260) ($q.b - 90) "d"; Start-Sleep 1; Foto "w-menu"; Tecla 0x1B; Start-Sleep 1
