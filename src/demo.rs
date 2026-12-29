@@ -128,6 +128,9 @@ pub fn cenas(c: &mut Cais) {
     assentar(ilha, est, "21_ajustes_mouse", 400);
     ilha.aba = crate::ilha::Aba::Notas;
     assentar(ilha, est, "26_ajustes_avisos", 400);
+    ilha.aba = crate::ilha::Aba::Widgets;
+    est.baterias = 3;
+    assentar(ilha, est, "39_ajustes_widgets", 400);
     ilha.fechar();
     assentar(ilha, est, "10_fechada", 400);
     // uma foto de mentira: um rosto feito de duas bolas
@@ -196,6 +199,30 @@ pub fn cenas(c: &mut Cais) {
         c.troca.fingir(v(n), so_icones, &c.mon);
         c.troca.quadro(c.est.acento, true, &c.tipos, &c.mon, 0.016);
         c.troca.cam.salvar(&format!("{nome}.bgra"));
+    }
+    // widget de bateria, sobre um papel de parede de mentira
+    {
+        use crate::baterias::{Carga, De};
+        use crate::bluetooth::Tipo;
+        let mut v = tiny_skia::Pixmap::new(240, 135).unwrap();
+        for (i, p) in v.data_mut().chunks_exact_mut(4).enumerate() {
+            let c = crate::grafico::entre(0x2A3FB8, 0x9A7BEA, (i % 240) as f32 / 240.0 * 0.6 + (i / 240) as f32 / 135.0 * 0.4);
+            (p[2], p[1], p[0], p[3]) = ((c >> 16) as u8, (c >> 8) as u8, c as u8, 255);
+        }
+        let v = Some(Arc::new(v));
+        let q = |nome: &str, t, nivel, carregando, min: u64| Carga { nome: nome.into(), de: De::Bluetooth(t), nivel, carregando, lida: Some(std::time::SystemTime::now() - Duration::from_secs(min * 60)) };
+        let todas = [q("iPhone", Tipo::Celular, 0.83, false, 0), q("Fone", Tipo::Som, 0.55, true, 0), q("Controle PS5", Tipo::Joystick, 0.18, false, 0), q("Mouse", Tipo::Mouse, 0.07, false, 0), q("Notebook", Tipo::Computador, 1.0, false, 25)];
+        for (n, medio, escuro, nome) in [(1, false, true, "34_bateria_uma"), (4, false, true, "35_bateria_quatro"), (3, true, true, "36_bateria_fila"), (5, true, false, "37_bateria_fila_clara"), (2, false, false, "38_bateria_duas_clara")] {
+            c.est.cfg.bateria_medio = medio;
+            c.widget.vidro = v.clone();
+            c.widget.chegaram(todas[if n == 2 { 3 } else { 0 }..].iter().take(n).cloned().collect());
+            for _ in 0..200 {
+                if !c.widget.quadro(&c.est.cfg, escuro, &c.tipos, &c.mon, 0.016) {
+                    break;
+                }
+            }
+            c.widget.cam.salvar(&format!("{nome}.bgra"));
+        }
     }
     let t = Instant::now();
     for _ in 0..100 {

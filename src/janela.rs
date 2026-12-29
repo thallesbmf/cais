@@ -275,14 +275,27 @@ pub struct Camada {
     pub alfa: f32,
     /// Quem estava na frente antes de esta janela pedir o teclado.
     antes: Option<HWND>,
+    /// Mora na área de trabalho, por baixo das outras janelas.
+    no_fundo: bool,
 }
 
 impl Camada {
     pub fn nova(classe: PCWSTR, titulo: PCWSTR) -> Result<Camada> {
+        Self::criar(classe, titulo, WS_EX_TOPMOST)
+    }
+
+    /// Uma janela que fica logo acima do papel de parede.
+    pub fn da_mesa(classe: PCWSTR, titulo: PCWSTR) -> Result<Camada> {
+        let mut c = Self::criar(classe, titulo, WINDOW_EX_STYLE(0))?;
+        c.no_fundo = true;
+        Ok(c)
+    }
+
+    fn criar(classe: PCWSTR, titulo: PCWSTR, mais: WINDOW_EX_STYLE) -> Result<Camada> {
         unsafe {
             let inst = GetModuleHandleW(None)?;
             let h = CreateWindowExW(
-                WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                WS_EX_LAYERED | mais | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
                 classe,
                 titulo,
                 WS_POPUP,
@@ -295,13 +308,13 @@ impl Camada {
                 Some(inst.into()),
                 None,
             )?;
-            Ok(Camada { h, tela: None, x: 0, y: 0, visivel: false, alfa: 1.0, antes: None })
+            Ok(Camada { h, tela: None, x: 0, y: 0, visivel: false, alfa: 1.0, antes: None, no_fundo: false })
         }
     }
 
     /// Um lugar vago, para emprestar a janela de verdade durante o desenho.
     pub fn vazia() -> Camada {
-        Camada { h: HWND::default(), tela: None, x: 0, y: 0, visivel: false, alfa: 1.0, antes: None }
+        Camada { h: HWND::default(), tela: None, x: 0, y: 0, visivel: false, alfa: 1.0, antes: None, no_fundo: false }
     }
 
     pub fn visivel(&self) -> bool {
@@ -367,6 +380,9 @@ impl Camada {
     }
 
     pub fn para_cima(&self) {
+        if self.no_fundo {
+            return crate::widget::assentar(self.h);
+        }
         unsafe {
             let _ = SetWindowPos(self.h, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         }
