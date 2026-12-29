@@ -87,9 +87,11 @@ pub fn cenas(c: &mut Cais) {
     ilha.coberta = true;
     assentar(ilha, est, "11_linha", 400);
     ilha.coberta = false;
-    ilha.aba_dock = true;
+    ilha.aba = crate::ilha::Aba::Dock;
     ilha.abrir(Painel::Ajustes, est, serv);
     assentar(ilha, est, "12_ajustes_dock", 400);
+    ilha.aba = crate::ilha::Aba::Janelas;
+    assentar(ilha, est, "19_ajustes_janelas", 400);
     let t = Instant::now();
     for _ in 0..200 {
         ilha.quadro(est, tipos, mon, 0.0);

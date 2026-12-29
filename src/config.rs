@@ -40,6 +40,13 @@ pub struct Config {
     pub inicio: bool,
     /// Esconde a barra de tarefas do Windows enquanto a dock está ligada.
     pub sem_barra: bool,
+    /// Bolinhas no lugar dos botões das janelas.
+    pub botoes: bool,
+    /// A ordem do Mac (vermelha primeiro) ou a do Windows (vermelha no canto).
+    pub botoes_mac: bool,
+    /// Cinza até o mouse chegar perto.
+    pub botoes_cinza: bool,
+    pub botoes_tam: f32,
     pub fixados: Vec<Fixado>,
     /// Os apps presos na barra do Windows já foram trazidos uma vez.
     pub importou: bool,
@@ -64,6 +71,10 @@ impl Default for Config {
             lixeira: true,
             inicio: true,
             sem_barra: true,
+            botoes: true,
+            botoes_mac: false,
+            botoes_cinza: false,
+            botoes_tam: 13.0,
             fixados: vec![],
             importou: false,
         }
@@ -111,6 +122,10 @@ impl Config {
                 "lixeira" => c.lixeira = sim,
                 "inicio" => c.inicio = sim,
                 "sem_barra" => c.sem_barra = sim,
+                "botoes" => c.botoes = sim,
+                "botoes_ordem" => c.botoes_mac = v == "mac",
+                "botoes_cinza" => c.botoes_cinza = sim,
+                "botoes_tamanho" => c.botoes_tam = v.parse::<f32>().unwrap_or(13.0).clamp(9.0, 20.0),
                 "importou" => c.importou = sim,
                 "fixado" => c.fixados.extend(Fixado::ler(v)),
                 _ => {}
@@ -153,6 +168,13 @@ impl Config {
             b(self.inicio),
             b(self.sem_barra),
             b(self.importou),
+        );
+        s += &format!(
+            "botoes = {}\nbotoes_ordem = {}\nbotoes_cinza = {}\nbotoes_tamanho = {:.0}\n",
+            b(self.botoes),
+            if self.botoes_mac { "mac" } else { "windows" },
+            b(self.botoes_cinza),
+            self.botoes_tam,
         );
         for f in &self.fixados {
             s += &format!("fixado = {}\n", f.texto());

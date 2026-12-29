@@ -1,0 +1,702 @@
+//! Bolinhas no lugar dos botões de minimizar, maximizar e fechar das janelas.
+//!
+//! Nada é colocado dentro dos outros programas: cada janela ganha uma janelinha nossa por cima
+//! do lugar dos botões, pintada com a cor da barra de título dela. Um clique vira o mesmo pedido
+//! que o botão de verdade faria.
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+use tiny_skia::Color;
+use windows::core::*;
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, VK_LWIN, VK_Z};
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+use crate::anim::*;
+use crate::config::Config;
+use crate::grafico::*;
+use crate::janela::Camada;
+use crate::janelas_abertas::{classe, escondida_pelo_sistema, moldura, transparente};
+use crate::texto::Tipos;
+use crate::trabalho::Tarefa;
+use crate::ui::*;
+use crate::Servicos;
+
+pub const CLASSE: PCWSTR = w!("CaisBotoes");
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum B {
+    Fechar,
+    Minimizar,
+    Maximizar,
+}
+
+/// Onde ficam os botões de verdade de uma janela, contando do canto de cima à direita.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct Medida {
+    pub esquerda: i32,
+    pub direita: i32,
+    pub alto: i32,
+    pub minimiza: bool,
+    pub maximiza: bool,
+}
+
+/// O que se descobriu de uma janela.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Achado {
+    Botoes(Medida),
+    /// Não tem botões do Windows, ou eles são desenhados pelo próprio programa.
+    Nada,
+    /// Não respondeu a tempo; vale perguntar de novo depois.
+    Ocupada,
+}
+
+fn botao(v: u32) -> bool {
+    matches!(v, HTCLOSE | HTMAXBUTTON | HTMINBUTTON)
+}
+
+fn perguntar(h: HWND, l: LPARAM) -> std::result::Result<u32, Achado> {
+    let mut v = 0usize;
+    unsafe {
+        SetLastError(WIN32_ERROR(0));
+        if SendMessageTimeoutW(h, WM_NCHITTEST, WPARAM(0), l, SMTO_ABORTIFHUNG, 80, Some(&mut v)).0 != 0 {
+            return Ok(v as u32);
+        }
+        // programas abertos como administrador não aceitam perguntas de quem não é
+        Err(if GetLastError() == ERROR_ACCESS_DENIED { Achado::Nada } else { Achado::Ocupada })
+    }
+}
+
+/// O que há neste ponto da tela, segundo a janela ou o pedaço dela que cuida dali.
+fn em(h: HWND, x: i32, y: i32) -> std::result::Result<u32, Achado> {
+    let l = LPARAM(((y as u16 as u32) << 16 | x as u16 as u32) as isize);
+    let v = perguntar(h, l)?;
+    if botao(v) {
+        return Ok(v);
+    }
+    let mut p = POINT { x, y };
+    let f = unsafe {
+        let _ = ScreenToClient(h, &mut p);
+        ChildWindowFromPointEx(h, p, CWP_SKIPINVISIBLE | CWP_SKIPDISABLED | CWP_SKIPTRANSPARENT)
+    };
+    if f.is_invalid() || f == h {
+        return Ok(v);
+    }
+    perguntar(f, l)
+}
+
+/// Pergunta para a janela o que há em cada ponto do canto. Fica no fio de trabalho: uma janela
+/// ocupada pode demorar para responder.
+pub fn medir(h: isize) -> Achado {
+    varrer(HWND(h as *mut _)).unwrap_or_else(|a| a)
+}
+
+fn varrer(h: HWND) -> std::result::Result<Achado, Achado> {
+    let r = moldura(h);
+    let e = unsafe { GetDpiForWindow(h) }.max(96) as f32 / 96.0;
+    let px = |v: f32| (v * e) as i32;
+    let y = r.top + px(14.0);
+    // de 8 em 8 pontos, da direita para a esquerda
+    let (mut achados, mut vazios) = (vec![], 0);
+    let mut x = r.right - px(6.0);
+    while x > r.left + px(24.0) && x > r.right - px(260.0) {
+        match em(h, x, y)? {
+            v if botao(v) => {
+                achados.push((x, v));
+                vazios = 0;
+            }
+            _ if achados.is_empty() && x < r.right - px(60.0) => return Ok(Achado::Nada),
+            _ => vazios += 1,
+        }
+        if vazios > 3 && !achados.is_empty() {
+            break;
+        }
+        x -= px(8.0).max(4);
+    }
+    let (Some(&(xf, _)), Some(&(mut esq, _)), Some(&(mut dir, _))) = (achados.iter().find(|a| a.1 == HTCLOSE), achados.last(), achados.first()) else {
+        return Ok(Achado::Nada);
+    };
+    // acerta as pontas pixel a pixel
+    while esq > r.left && botao(em(h, esq - 1, y)?) {
+        esq -= 1;
+    }
+    while dir + 1 < r.right && botao(em(h, dir + 1, y)?) {
+        dir += 1;
+    }
+    let mut baixo = y;
+    while baixo < r.top + px(60.0) && em(h, xf, baixo + 1)? == HTCLOSE {
+        baixo += 1;
+    }
+    let tem = |q: u32| achados.iter().any(|a| a.1 == q);
+    let m = Medida {
+        esquerda: r.right - esq,
+        direita: (r.right - dir - 1).max(0),
+        alto: baixo + 1 - r.top,
+        minimiza: tem(HTMINBUTTON),
+        maximiza: tem(HTMAXBUTTON),
+    };
+    // coisas estranhas (barras de ferramentas, botões gigantes) ficam como estão
+    let normal = m.alto >= px(16.0) && m.alto <= px(56.0) && m.esquerda >= px(20.0) && m.esquerda <= px(240.0);
+    Ok(if normal { Achado::Botoes(m) } else { Achado::Nada })
+}
+
+struct Um {
+    dona: HWND,
+    cam: Camada,
+    m: Medida,
+    e: f32,
+    maximizada: bool,
+    lugar: RECT,
+    /// Cor da barra de título, linha por linha.
+    fundo: Vec<u32>,
+    /// Quando olhar a cor de novo, e quantas vezes: ela muda aos poucos quando a janela troca
+    /// de estado.
+    olhar: Option<(Instant, u8)>,
+    aparece: Suave,
+    realce: Suave,
+    mouse: Option<(f32, f32)>,
+    apertada: Option<B>,
+    zonas: Vec<Zona<B>>,
+    /// Outra janela passa por cima dos botões.
+    coberta: bool,
+    por_cima: bool,
+    sujo: bool,
+}
+
+/// O que se sabe de cada janela, para não medir de novo sem motivo.
+struct Ficha {
+    /// Tamanho, estado, escala e tipo de borda de quando foi medida.
+    quando: (i32, bool, u32, u32),
+    medida: Option<Medida>,
+    pedida: bool,
+    /// Programas que demoram para montar a barra de título ganham mais algumas chances.
+    chances: u8,
+    de_novo: Option<Instant>,
+}
+
+#[derive(Default)]
+pub struct Botoes {
+    lista: Vec<Um>,
+    fichas: HashMap<isize, Ficha>,
+    /// Janela sendo arrastada agora.
+    arrasto: Option<HWND>,
+    frente: HWND,
+}
+
+fn cruza(a: &RECT, b: &RECT) -> bool {
+    a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
+}
+
+fn daqui(ms: u64) -> Instant {
+    Instant::now() + Duration::from_millis(ms)
+}
+
+fn sempre_no_topo(h: HWND) -> bool {
+    unsafe { GetWindowLongW(h, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0 }
+}
+
+struct Vista {
+    h: HWND,
+    r: RECT,
+    alvo: bool,
+}
+
+/// Janelas à vista, da mais alta para a mais baixa.
+fn a_vista() -> Vec<Vista> {
+    unsafe extern "system" fn cada(h: HWND, l: LPARAM) -> BOOL {
+        let v = unsafe { &mut *(l.0 as *mut Vec<Vista>) };
+        unsafe {
+            if !IsWindowVisible(h).as_bool() || IsIconic(h).as_bool() || transparente(h) || escondida_pelo_sistema(h) {
+                return true.into();
+            }
+            let mut p = 0;
+            GetWindowThreadProcessId(h, Some(&mut p));
+            let nossa = p == std::process::id();
+            let c = classe(h);
+            if nossa && matches!(c.as_str(), "CaisBotoes" | "CaisBorda" | "CaisVidro") {
+                return true.into();
+            }
+            let r = moldura(h);
+            if r.right <= r.left || r.bottom <= r.top {
+                return true.into();
+            }
+            let (estilo, ex) = (GetWindowLongW(h, GWL_STYLE) as u32, GetWindowLongW(h, GWL_EXSTYLE) as u32);
+            let do_sistema = matches!(c.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "Windows.UI.Core.CoreWindow" | "XamlExplorerHostIslandWindow");
+            // sem barra de título e do tamanho da tela: jogo ou vídeo em tela cheia
+            let cheia = estilo & WS_CAPTION.0 != WS_CAPTION.0 && {
+                let mut i = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+                let _ = GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut i);
+                let t = i.rcMonitor;
+                r.left <= t.left && r.top <= t.top && r.right >= t.right && r.bottom >= t.bottom
+            };
+            let grande = r.right - r.left >= 100 && r.bottom - r.top >= 40;
+            v.push(Vista { h, r, alvo: !nossa && !do_sistema && !cheia && grande && estilo & WS_SYSMENU.0 != 0 && ex & WS_EX_TOOLWINDOW.0 == 0 });
+        }
+        true.into()
+    }
+    let mut v: Vec<Vista> = vec![];
+    unsafe {
+        let _ = EnumWindows(Some(cada), LPARAM(&mut v as *mut _ as isize));
+    }
+    v
+}
+
+impl Um {
+    /// Some até a janela parar no lugar novo e a cor dela ser vista de novo. O Windows anima
+    /// essas mudanças, e as bolinhas chegariam antes da janela.
+    fn sumir(&mut self, ms: u64) {
+        self.aparece.saltar(0.0);
+        self.fundo.clear();
+        self.olhar = Some((daqui(ms), 2));
+        self.sujo = true;
+    }
+
+    /// Sem nada por cima, as bolinhas ficam acima de tudo: não piscam quando a janela ganha a
+    /// vez. Com algo por cima, ficam coladas na janela delas, e quem cobre a janela as cobre.
+    fn empilhar(&mut self) {
+        if !self.cam.visivel() {
+            return;
+        }
+        if !self.coberta {
+            if !std::mem::replace(&mut self.por_cima, true) {
+                self.cam.para_cima();
+            }
+            return;
+        }
+        let f = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+        unsafe {
+            let acima = || GetWindow(self.dona, GW_HWNDPREV).unwrap_or_default();
+            if acima() == self.cam.h {
+                return;
+            }
+            let alta = sempre_no_topo(self.dona);
+            if !alta {
+                let _ = SetWindowPos(self.cam.h, Some(HWND_NOTOPMOST), 0, 0, 0, 0, f);
+            }
+            let a = acima();
+            if !a.is_invalid() && a != self.cam.h && (alta || !sempre_no_topo(a)) {
+                let _ = SetWindowPos(self.cam.h, Some(a), 0, 0, 0, 0, f);
+            }
+        }
+        self.por_cima = false;
+    }
+}
+
+impl Botoes {
+    pub fn limpar(&mut self) {
+        self.lista.clear();
+        self.fichas.clear();
+        self.arrasto = None;
+    }
+
+    /// Os ajustes mudaram.
+    pub fn redesenhar(&mut self) {
+        self.lista.iter_mut().for_each(|u| u.sujo = true);
+    }
+
+    /// As cores do sistema mudaram.
+    pub fn cores(&mut self) {
+        self.lista.iter_mut().for_each(|u| u.olhar = Some((daqui(300), 3)));
+    }
+
+    pub fn dono(&self, h: HWND) -> bool {
+        self.lista.iter().any(|u| u.cam.h == h)
+    }
+
+    pub fn arrastando(&mut self, h: Option<HWND>) {
+        self.arrasto = h;
+        if h.is_none() {
+            for u in &mut self.lista {
+                u.olhar.get_or_insert((daqui(60), 1));
+            }
+        }
+    }
+
+    pub fn medida_chegou(&mut self, h: isize, a: Achado) {
+        let Some(f) = self.fichas.get_mut(&h) else { return };
+        f.pedida = false;
+        match a {
+            Achado::Botoes(m) => (f.medida, f.chances) = (Some(m), 0),
+            Achado::Nada | Achado::Ocupada => {
+                if a == Achado::Nada {
+                    f.medida = None;
+                }
+                if f.chances > 0 {
+                    f.chances -= 1;
+                    f.de_novo = Some(daqui(1500));
+                }
+            }
+        }
+    }
+
+    /// Confere quais janelas estão na tela, onde estão e o que cobre cada uma.
+    pub fn conferir(&mut self, cfg: &Config, serv: &Servicos) {
+        let vistas = a_vista();
+        let agora = Instant::now();
+        let frente = unsafe { GetForegroundWindow() };
+        let trocou = frente != self.frente;
+        let arrasto = self.arrasto;
+        self.fichas.retain(|k, _| unsafe { IsWindow(Some(HWND(*k as *mut _))) }.as_bool());
+        self.lista.retain(|u| vistas.iter().any(|v| v.h == u.dona && v.alvo));
+        for (n, v) in vistas.iter().enumerate().filter(|(_, v)| v.alvo) {
+            let maximizada = unsafe { IsZoomed(v.h) }.as_bool();
+            let dpi = unsafe { GetDpiForWindow(v.h) }.max(96);
+            let borda = unsafe { GetWindowLongW(v.h, GWL_STYLE) } as u32 & (WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX).0;
+            // a largura só importa para janelas estreitas, em que os botões podem se rearrumar
+            let quando = ((v.r.right - v.r.left).min(420), maximizada, dpi, borda);
+            let nova = Ficha { quando: Default::default(), medida: None, pedida: false, chances: 3, de_novo: None };
+            let f = self.fichas.entry(v.h.0 as isize).or_insert(nova);
+            let vez = f.de_novo.is_some_and(|t| agora >= t) || (trocou && v.h == frente);
+            if (f.quando != quando || vez) && !f.pedida && arrasto.is_none() {
+                if f.quando != quando {
+                    f.chances = f.chances.max(1);
+                }
+                (f.quando, f.pedida, f.de_novo) = (quando, true, None);
+                let _ = serv.trabalho.send(Tarefa::Botoes(v.h.0 as isize));
+            }
+            let Some(m) = f.medida else {
+                self.lista.retain(|u| u.dona != v.h);
+                continue;
+            };
+            let lugar = lugar(&v.r, &m, dpi as f32 / 96.0, cfg);
+            let k = match self.lista.iter().position(|u| u.dona == v.h) {
+                Some(k) => k,
+                None => {
+                    let Ok(cam) = Camada::nova(CLASSE, w!("Cais - botões")) else { continue };
+                    self.lista.push(Um {
+                        dona: v.h,
+                        cam,
+                        m,
+                        e: dpi as f32 / 96.0,
+                        maximizada,
+                        lugar,
+                        fundo: vec![],
+                        olhar: Some((daqui(170), 2)),
+                        aparece: Suave::nova(0.0, 16.0),
+                        realce: Suave::nova(0.0, 20.0),
+                        mouse: None,
+                        apertada: None,
+                        zonas: vec![],
+                        coberta: false,
+                        por_cima: true,
+                        sujo: true,
+                    });
+                    self.lista.len() - 1
+                }
+            };
+            let u = &mut self.lista[k];
+            if u.maximizada != maximizada || u.m != m {
+                (u.maximizada, u.m, u.e) = (maximizada, m, dpi as f32 / 96.0);
+                u.sumir(260);
+            } else if u.lugar != lugar && arrasto != Some(v.h) {
+                u.sumir(240);
+            }
+            if u.lugar != lugar {
+                (u.lugar, u.sujo) = (lugar, true);
+            }
+            if trocou && (u.dona == frente || u.dona == self.frente) {
+                u.olhar = Some((daqui(60), 3));
+                u.sujo = true;
+            }
+            let coberta = vistas[..n].iter().any(|o| cruza(&o.r, &lugar));
+            if u.coberta && !coberta {
+                u.olhar.get_or_insert((daqui(60), 1));
+            }
+            u.coberta = coberta;
+            u.empilhar();
+        }
+        self.frente = frente;
+    }
+
+    /// De tempos em tempos a barra de título da janela da frente pode mudar de cor (abas, sites).
+    pub fn pulso(&mut self) {
+        if let Some(u) = self.lista.iter_mut().find(|u| u.dona == self.frente) {
+            u.olhar.get_or_insert_with(|| (Instant::now(), 1));
+        }
+    }
+
+    /// Há uma cor para olhar daqui a pouco, ou algo se mexendo.
+    pub fn ocupado(&self) -> bool {
+        self.arrasto.is_some() || self.lista.iter().any(|u| u.sujo || u.olhar.is_some())
+    }
+
+    // ------------------------------------------------------------ mouse
+
+    fn com(&mut self, h: HWND) -> Option<&mut Um> {
+        self.lista.iter_mut().find(|u| u.cam.h == h)
+    }
+
+    pub fn moveu(&mut self, h: HWND, x: i32, y: i32) {
+        if let Some(u) = self.com(h) {
+            u.mouse = Some((x as f32 / u.e, y as f32 / u.e));
+            u.sujo = true;
+        }
+    }
+
+    pub fn saiu(&mut self, h: HWND) {
+        if let Some(u) = self.com(h) {
+            (u.mouse, u.apertada, u.sujo) = (None, None, true);
+        }
+    }
+
+    pub fn baixo(&mut self, h: HWND, x: i32, y: i32, dois: bool) {
+        let Some(u) = self.com(h) else { return };
+        let p = (x as f32 / u.e, y as f32 / u.e);
+        u.apertada = u.zonas.iter().find(|z| z.r.tem(p)).map(|z| z.acao);
+        u.sujo = true;
+        if u.apertada.is_none() {
+            // fora das bolinhas é barra de título: arrasta a janela, ou maximiza com dois cliques
+            let (dona, m) = (u.dona, crate::janela::mouse());
+            let l = LPARAM(((m.1 as u16 as u32) << 16 | m.0 as u16 as u32) as isize);
+            unsafe {
+                let _ = ReleaseCapture();
+                let _ = SetForegroundWindow(dona);
+                let _ = PostMessageW(Some(dona), if dois { WM_NCLBUTTONDBLCLK } else { WM_NCLBUTTONDOWN }, WPARAM(HTCAPTION as usize), l);
+            }
+        }
+    }
+
+    pub fn cima(&mut self, h: HWND, x: i32, y: i32) {
+        let Some(u) = self.com(h) else { return };
+        let p = (x as f32 / u.e, y as f32 / u.e);
+        let a = u.apertada.take();
+        u.sujo = true;
+        let Some(b) = u.zonas.iter().find(|z| z.r.tem(p)).map(|z| z.acao).filter(|b| a == Some(*b)) else { return };
+        let c = match b {
+            B::Fechar => SC_CLOSE,
+            B::Minimizar => SC_MINIMIZE,
+            B::Maximizar if u.maximizada => SC_RESTORE,
+            B::Maximizar => SC_MAXIMIZE,
+        };
+        unsafe {
+            if b != B::Minimizar {
+                let _ = SetForegroundWindow(u.dona);
+            }
+            let _ = PostMessageW(Some(u.dona), WM_SYSCOMMAND, WPARAM(c as usize), LPARAM(0));
+        }
+        if b != B::Fechar {
+            u.mouse = None;
+        }
+    }
+
+    pub fn direito(&mut self, h: HWND) {
+        // o menu da janela, no mesmo lugar em que o Windows abriria
+        let Some(u) = self.com(h) else { return };
+        let m = crate::janela::mouse();
+        let l = LPARAM(((m.1 as u16 as u32) << 16 | m.0 as u16 as u32) as isize);
+        let verde = u.mouse.is_some_and(|p| u.zonas.iter().any(|z| z.acao == B::Maximizar && z.r.tem(p)));
+        unsafe {
+            let _ = SetForegroundWindow(u.dona);
+            if verde {
+                // na verde, as divisões de tela do Windows 11
+                return crate::janela::teclas(&[VK_LWIN, VK_Z]);
+            }
+            // 0x313 abre o menu de sistema; é o que a barra de tarefas manda
+            let _ = PostMessageW(Some(u.dona), 0x313, WPARAM(0), l);
+        }
+    }
+
+    // ------------------------------------------------------------ desenho
+
+    pub fn quadro(&mut self, cfg: &Config, tipos: &Tipos, dt: f32) -> bool {
+        let agora = Instant::now();
+        let arrasto = self.arrasto;
+        let frente = self.frente;
+        let mut mexe = false;
+        for u in &mut self.lista {
+            if arrasto == Some(u.dona) {
+                let lugar = lugar(&moldura(u.dona), &u.m, u.e, cfg);
+                if lugar != u.lugar {
+                    u.lugar = lugar;
+                    if !u.sujo && !u.fundo.is_empty() {
+                        // só mudou de lugar: o desenho pronto serve
+                        u.cam.mover(lugar.left, lugar.top);
+                    } else {
+                        u.sujo = true;
+                    }
+                }
+            } else if let Some((_, vezes)) = u.olhar.filter(|o| agora >= o.0) {
+                u.olhar = (vezes > 1).then(|| (agora + Duration::from_millis(220), vezes - 1));
+                if let Some(f) = amostra(u) {
+                    if f != u.fundo {
+                        (u.fundo, u.sujo) = (f, true);
+                    }
+                }
+            }
+            let mostra = !u.fundo.is_empty();
+            u.aparece.ir(if mostra { 1.0 } else { 0.0 });
+            u.realce.ir(if u.mouse.is_some_and(|p| no_grupo(u, cfg, p)) || u.apertada.is_some() { 1.0 } else { 0.0 });
+            let m = u.aparece.passo(dt) | u.realce.passo(dt);
+            mexe |= m;
+            if u.sujo || m {
+                u.sujo = false;
+                if mostra {
+                    pintar(u, cfg, tipos, u.dona == frente);
+                }
+                if u.cam.visivel() != mostra {
+                    u.cam.mostrar(mostra);
+                    u.por_cima = true;
+                    u.empilhar();
+                }
+            }
+        }
+        mexe || arrasto.is_some()
+    }
+}
+
+/// Olha na tela a cor da barra de título, em uma faixa logo ao lado dos botões. De cada linha
+/// fica a cor do meio, da mais escura para a mais clara: um ícone ou uma letra ali não estraga.
+fn amostra(u: &Um) -> Option<Vec<u32>> {
+    let (larg, h) = ((26.0 * u.e) as i32, u.lugar.bottom - u.lugar.top);
+    let x = u.lugar.left - larg - (2.0 * u.e) as i32;
+    let y = (u.lugar.top + u.lugar.bottom) / 2;
+    unsafe {
+        // outra janela por cima daria a cor errada
+        let dela = |x| GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT) == u.dona;
+        if h <= 0 || h > 400 || !dela(x) || !dela(x + larg - 1) {
+            return None;
+        }
+        let mut t = Tela::nova(larg, h)?;
+        let dc = GetDC(None);
+        let ok = BitBlt(t.dc, 0, 0, larg, h, Some(dc), x, u.lugar.top, SRCCOPY);
+        ReleaseDC(None, dc);
+        ok.ok()?;
+        let _ = GdiFlush();
+        let mut v: Vec<u32> = t
+            .bytes()
+            .chunks_exact(larg as usize * 4)
+            .map(|l| {
+                let mut c: Vec<[u8; 3]> = l.chunks_exact(4).map(|p| [p[2], p[1], p[0]]).collect();
+                c.sort_unstable_by_key(|p| p[0] as u32 * 3 + p[1] as u32 * 6 + p[2] as u32);
+                let m = c[c.len() / 2];
+                (m[0] as u32) << 16 | (m[1] as u32) << 8 | m[2] as u32
+            })
+            .collect();
+        // as primeiras linhas são a borda da janela, que não é da barra
+        if v.len() > 3 {
+            (v[0], v[1]) = (v[2], v[2]);
+        }
+        Some(v)
+    }
+}
+
+const PASSO: f32 = 1.72;
+
+/// Pedaço da barra de título que as bolinhas ocupam: o dos botões, ou um pouco mais se elas não
+/// couberem nele.
+fn lugar(r: &RECT, m: &Medida, e: f32, cfg: &Config) -> RECT {
+    let n = if m.minimiza || m.maximiza { 2.0 } else { 0.0 };
+    let quer = ((cfg.botoes_tam * (n * PASSO + 1.0) + 20.0) * e) as i32;
+    RECT { left: r.right - m.esquerda.max(quer), top: r.top, right: r.right - m.direita, bottom: r.top + m.alto }
+}
+
+/// Centros das bolinhas, em pontos, da esquerda para a direita.
+fn centros(u: &Um, cfg: &Config) -> (Vec<(B, f32)>, f32, f32) {
+    let d = cfg.botoes_tam;
+    let mut v = if cfg.botoes_mac { vec![B::Fechar, B::Minimizar, B::Maximizar] } else { vec![B::Minimizar, B::Maximizar, B::Fechar] };
+    // diálogos sem minimizar nem maximizar ficam só com a vermelha
+    if !u.m.minimiza && !u.m.maximiza {
+        v = vec![B::Fechar];
+    }
+    let w = (u.lugar.right - u.lugar.left) as f32 / u.e;
+    let h = (u.lugar.bottom - u.lugar.top) as f32 / u.e;
+    let fim = w - (d * 0.5 + 12.0 - u.m.direita as f32 / u.e).max(d * 0.5 + 4.0);
+    let ini = fim - d * PASSO * (v.len() - 1) as f32;
+    (v.into_iter().enumerate().map(|(n, b)| (b, ini + d * PASSO * n as f32)).collect(), h / 2.0 + 0.5, d)
+}
+
+fn no_grupo(u: &Um, cfg: &Config, p: (f32, f32)) -> bool {
+    let (v, cy, d) = centros(u, cfg);
+    let (Some(a), Some(b)) = (v.first(), v.last()) else { return false };
+    p.0 > a.1 - d && p.0 < b.1 + d && (p.1 - cy).abs() < d * 1.1
+}
+
+fn pintar(u: &mut Um, cfg: &Config, tipos: &Tipos, frente: bool) {
+    let e = u.e;
+    let (w, h) = (u.lugar.right - u.lugar.left, u.lugar.bottom - u.lugar.top);
+    let (lista, cy, d) = centros(u, cfg);
+    let a = u.aparece.v.clamp(0.0, 1.0);
+    let canto = if u.maximizada || u.m.direita as f32 > 4.0 * e { 0.0 } else { 7.5 * e };
+    let mut zonas = vec![];
+    let mouse = u.mouse;
+    let mut cam = std::mem::replace(&mut u.cam, Camada::vazia());
+    cam.alfa = a;
+    let (fundo, lugar) = (&u.fundo, u.lugar);
+    let (realce, apertada, m) = (u.realce.v, u.apertada, u.m);
+    cam.quadro(lugar.left, lugar.top, w, h, |mut p| {
+        // a barra de título, sem os botões; um pixel de borda fica de fora
+        let borda = if canto > 0.0 { 1 } else { 0 };
+        for y in borda..h {
+            let c = fundo.get(y as usize).copied().unwrap_or(0);
+            let px = [c as u8, (c >> 8) as u8, (c >> 16) as u8, 255];
+            let ini = (y * w * 4) as usize;
+            for x in 0..w - borda {
+                let i = ini + (x * 4) as usize;
+                p.data_mut()[i..i + 4].copy_from_slice(&px);
+            }
+        }
+        if canto > 0.0 {
+            // acompanha o canto arredondado da janela
+            let r = canto;
+            for y in 0..(r as i32 + 1).min(h) {
+                for x in (w - r as i32 - 1).max(0)..w {
+                    let (dx, dy) = (x as f32 + 0.5 - (w as f32 - r), r - (y as f32 + 0.5));
+                    if dx > 0.0 && dy > 0.0 {
+                        let k = (r - 1.0 - (dx * dx + dy * dy).sqrt() + 0.5).clamp(0.0, 1.0);
+                        let i = ((y * w + x) * 4) as usize;
+                        p.data_mut()[i..i + 4].iter_mut().for_each(|b| *b = (*b as f32 * k) as u8);
+                    }
+                }
+            }
+        }
+        let claro = fundo.get(h as usize / 2).is_some_and(|c| (c & 255) + ((c >> 8) & 255) + ((c >> 16) & 255) > 384);
+        let mut ui: Ui<B> = Ui::nova(p, e, 0.0, 0.0, mouse, tipos);
+        for (b, cx) in &lista {
+            let pode = match b {
+                B::Fechar => true,
+                B::Minimizar => m.minimiza,
+                B::Maximizar => m.maximiza,
+            };
+            let viva = match b {
+                B::Fechar => 0xFF5F57,
+                B::Minimizar => 0xFEBC2E,
+                B::Maximizar => 0x28C840,
+            };
+            let morta: Color = if claro { cor(0x000000, 0.17) } else { branco(0.22) };
+            // sem foco, ou no modo cinza, a cor só aparece com o mouse perto
+            let forca = if !pode { 0.0 } else if frente && !cfg.botoes_cinza { 1.0 } else { realce };
+            ui.circulo(*cx, cy, d / 2.0, morta);
+            if forca > 0.0 {
+                ui.circulo(*cx, cy, d / 2.0, cor(viva, forca));
+                ui.circulo(*cx, cy, d / 2.0, cor(0x000000, if apertada == Some(*b) { 0.24 } else { 0.0 }));
+            }
+            if pode {
+                let q = Ret::novo(cx - d * PASSO / 2.0, cy - d, d * PASSO, d * 2.0);
+                ui.zona(q, *b);
+                if realce > 0.02 {
+                    simbolo(&mut ui, *b, *cx, cy, d, cor(0x000000, 0.56 * realce));
+                }
+            }
+        }
+        zonas = std::mem::take(&mut ui.zonas);
+    });
+    u.cam = cam;
+    u.zonas = zonas;
+}
+
+fn simbolo(ui: &mut Ui<B>, b: B, cx: f32, cy: f32, d: f32, c: Color) {
+    let (l, g) = (d * 0.27, (d * 0.105).max(1.0));
+    let mut traco = |x0: f32, y0: f32, x1: f32, y1: f32| ui.traco(cx + x0, cy + y0, cx + x1, cy + y1, g, c);
+    match b {
+        B::Fechar => {
+            traco(-l * 0.8, -l * 0.8, l * 0.8, l * 0.8);
+            traco(-l * 0.8, l * 0.8, l * 0.8, -l * 0.8);
+        }
+        B::Minimizar => traco(-l, 0.0, l, 0.0),
+        B::Maximizar => {
+            traco(-l, 0.0, l, 0.0);
+            traco(0.0, -l, 0.0, l);
+        }
+    }
+}

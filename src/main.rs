@@ -7,6 +7,7 @@ mod audio;
 mod bandeja;
 mod barra_windows;
 mod bluetooth;
+mod botoes;
 mod busca;
 mod campo;
 mod casca;
@@ -25,6 +26,7 @@ mod menu;
 mod midia;
 mod registro;
 mod sistema;
+mod teclado;
 mod texto;
 mod trabalho;
 mod ui;
@@ -139,8 +141,17 @@ pub struct Servicos {
     pub casca: Sender<Pedido>,
 }
 
-unsafe extern "system" fn janelas_mudaram(_: HWINEVENTHOOK, _: u32, _: HWND, _: i32, _: i32, _: u32, _: u32) {
-    janela::anotar(Ev::JanelasMudaram);
+unsafe extern "system" fn janelas_mudaram(_: HWINEVENTHOOK, e: u32, h: HWND, o: i32, f: i32, _: u32, _: u32) {
+    match e {
+        EVENT_SYSTEM_MOVESIZESTART => janela::anotar(Ev::Arrasto(Some(h))),
+        EVENT_SYSTEM_MOVESIZEEND => {
+            janela::anotar(Ev::Arrasto(None));
+            janela::anotar(Ev::JanelasMudaram);
+        }
+        // só a janela em si; botões e textos de dentro dela também avisam que andaram
+        EVENT_OBJECT_LOCATIONCHANGE if o != 0 || f != 0 || unsafe { GetForegroundWindow() } != h => {}
+        _ => janela::anotar(Ev::JanelasMudaram),
+    }
 }
 
 fn main() {
@@ -202,8 +213,9 @@ struct Cais {
     dock: Dock,
     menu: Menu,
     inicio: inicio::Inicio,
-    /// A atenção à tecla Windows está ligada.
-    tecla_inicio: bool,
+    /// Fio que cuida da tecla Windows, quando ligado.
+    tecla_inicio: Option<u32>,
+    botoes: botoes::Botoes,
     janelas: apps::Janelas,
     /// Como a barra do Windows estava antes de ser escondida.
     barra: Option<u32>,
@@ -215,6 +227,8 @@ struct Cais {
     ouve_bandeja: Option<u32>,
     /// A própria bandeja provoca um aviso de "barra nova": este não conta.
     ignora_barra_ate: Instant,
+    /// A janela da frente e o aviso de movimento dela.
+    seguida: (HWND, HWINEVENTHOOK),
     /// Quem faz os vidros. Fica sempre aberta: abrir e fechar custa mais que manter.
     oficina: Option<cristal::Oficina>,
     /// Jeito de fazer o vidro que serve neste computador, e se já foi conferido na tela.
@@ -225,7 +239,7 @@ struct Cais {
 
 impl Cais {
     fn novo() -> Result<Cais> {
-        for c in [w!("CaisCentral"), w!("CaisIlha"), w!("CaisDock"), w!("CaisBorda"), w!("CaisMenu"), w!("CaisInicio"), cristal::CLASSE] {
+        for c in [w!("CaisCentral"), w!("CaisIlha"), w!("CaisDock"), w!("CaisBorda"), w!("CaisMenu"), w!("CaisInicio"), cristal::CLASSE, botoes::CLASSE] {
             janela::registrar_classe(c);
         }
         let central = janela::criar_central(w!("CaisCentral"))?;
@@ -267,7 +281,8 @@ impl Cais {
             ),
             menu: Menu::novo(Camada::nova(w!("CaisMenu"), w!("Cais - menu"))?),
             inicio: inicio::Inicio::novo(Camada::nova(w!("CaisInicio"), w!("Cais - iniciar"))?, avisa.clone()),
-            tecla_inicio: false,
+            tecla_inicio: None,
+            botoes: Default::default(),
             janelas: Default::default(),
             barra: None,
             reservado: 0,
@@ -278,6 +293,7 @@ impl Cais {
             ignora_barra_ate: Instant::now(),
             oficina: cristal::Oficina::nova().inspect_err(|e| log!("sem vidro de verdade: {e}")).ok(),
             modo_vidro: (cristal::Modo::Compositor, false),
+            seguida: Default::default(),
             teclas_som: false,
         })
     }
@@ -404,9 +420,13 @@ impl Cais {
 
     /// Pega as teclas de volume, para o aviso ser o da ilha e não o do Windows.
     fn rever_teclas(&mut self) {
-        if self.est.cfg.inicio != self.tecla_inicio {
-            self.tecla_inicio = self.est.cfg.inicio;
-            janela::ouvir_tecla_inicio(self.central, self.tecla_inicio);
+        match (self.est.cfg.inicio, self.tecla_inicio) {
+            (true, None) => self.tecla_inicio = teclado::iniciar(self.central),
+            (false, Some(f)) => {
+                teclado::parar(f);
+                self.tecla_inicio = None;
+            }
+            _ => {}
         }
         let quer = self.est.cfg.teclas_som;
         if quer == self.teclas_som {
@@ -436,7 +456,7 @@ impl Cais {
             let _ = RegisterShellHookWindow(self.central);
             [
                 (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
-                (EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZEEND),
+                (EVENT_SYSTEM_MOVESIZESTART, EVENT_SYSTEM_MOVESIZEEND),
                 (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND),
             ]
             .map(|(a, b)| {
@@ -453,7 +473,7 @@ impl Cais {
         }
 
         let (mut batendo, mut ouvindo) = (false, false);
-        let (mut m_ilha, mut m_dock, mut m_menu, mut m_inicio) = (false, false, false, false);
+        let (mut m_ilha, mut m_dock, mut m_menu, mut m_inicio, mut m_botoes) = (false, false, false, false, false);
         let mut antes = Instant::now();
         loop {
             let mut m = MSG::default();
@@ -491,7 +511,7 @@ impl Cais {
                 ouvindo = quer;
                 janela::ouvir_cliques(self.central, quer);
             }
-            let quer = self.ilha.precisa_batida(&self.est) || self.inicio.aberto;
+            let quer = self.ilha.precisa_batida(&self.est) || self.inicio.aberto || self.botoes.ocupado();
             if quer != batendo {
                 batendo = quer;
                 unsafe {
@@ -503,7 +523,7 @@ impl Cais {
             }
 
             let agora = Instant::now();
-            let andando = m_ilha || m_dock || m_menu || m_inicio;
+            let andando = m_ilha || m_dock || m_menu || m_inicio || m_botoes;
             let dt = if andando { agora.duration_since(antes).as_secs_f32().min(0.05) } else { 0.016 };
             antes = agora;
             let (est, tipos, mon) = (&self.est, &self.tipos, &self.mon);
@@ -540,7 +560,8 @@ impl Cais {
                 m_dock = false;
             }
 
-            if m_ilha || m_dock || m_menu || m_inicio {
+            m_botoes = est.cfg.botoes && self.botoes.quadro(&est.cfg, tipos, dt);
+            if m_ilha || m_dock || m_menu || m_inicio || m_botoes {
                 unsafe {
                     let _ = DwmFlush();
                 }
@@ -567,6 +588,9 @@ impl Cais {
         if let Some(f) = self.ouve_bandeja.take() {
             bandeja::parar(f);
         }
+        if let Some(f) = self.tecla_inicio.take() {
+            teclado::parar(f);
+        }
         if self.reservado != 0 {
             barra_windows::liberar(self.central);
         }
@@ -580,6 +604,7 @@ impl Cais {
     fn aplicar_dock(&mut self) {
         self.rever_vidro();
         self.rever_teclas();
+        self.botoes.redesenhar();
         let cfg = &self.est.cfg;
         let sem_barra = cfg.dock && cfg.sem_barra;
         match (sem_barra, self.barra) {
@@ -664,6 +689,33 @@ impl Cais {
         if self.barra.is_some() {
             barra_windows::calar();
         }
+        self.seguir_frente();
+        if self.est.cfg.botoes {
+            self.botoes.conferir(&self.est.cfg, &self.serv);
+        } else {
+            self.botoes.limpar();
+        }
+    }
+
+    /// Ouve os movimentos só da janela da frente: maximizar pelo teclado ou com dois cliques não
+    /// passa por nenhum outro aviso, e ouvir todas daria trabalho à toa.
+    fn seguir_frente(&mut self) {
+        let h = if self.est.cfg.botoes { unsafe { GetForegroundWindow() } } else { HWND::default() };
+        if h == self.seguida.0 {
+            return;
+        }
+        unsafe {
+            if !self.seguida.1.is_invalid() {
+                let _ = UnhookWinEvent(self.seguida.1);
+            }
+            let mut p = 0;
+            let t = GetWindowThreadProcessId(h, Some(&mut p));
+            let e = EVENT_OBJECT_LOCATIONCHANGE;
+            self.seguida = (h, Default::default());
+            if t != 0 && p != std::process::id() {
+                self.seguida.1 = SetWinEventHook(e, e, None, Some(janelas_mudaram), p, t, WINEVENT_OUTOFCONTEXT);
+            }
+        }
     }
 
     fn rever_monitor(&mut self) {
@@ -739,7 +791,7 @@ impl Cais {
                 self.saida_inicio(s);
             }
             Ev::SemFoco(h) if h == ini => self.fechar_inicio(),
-            Ev::TeclaInicio => self.alternar_inicio(),
+            Ev::Aviso(AVISO_INICIO) => self.alternar_inicio(),
             Ev::Letra(c) if self.inicio.aberto => self.inicio.letra(c),
             Ev::Tecla(k) if self.inicio.aberto => {
                 if self.menu.aberto() {
@@ -786,6 +838,16 @@ impl Cais {
                 }
             },
             Ev::JanelasMudaram => self.conferir = true,
+            Ev::Arrasto(h) => self.botoes.arrastando(h),
+            Ev::Move(h, x, y) if self.botoes.dono(h) => self.botoes.moveu(h, x, y),
+            Ev::Sai(h) if self.botoes.dono(h) => self.botoes.saiu(h),
+            Ev::Baixo(h, x, y) if self.botoes.dono(h) => self.botoes.baixo(h, x, y, false),
+            Ev::Dois(h, x, y) if self.botoes.dono(h) => self.botoes.baixo(h, x, y, true),
+            Ev::Cima(h, x, y) if self.botoes.dono(h) => {
+                self.botoes.cima(h, x, y);
+                self.conferir = true;
+            }
+            Ev::Direito(h, ..) if self.botoes.dono(h) => self.botoes.direito(h),
             Ev::CliqueGlobal => {
                 self.ilha.clique_global();
                 self.menu.clique_global();
@@ -805,6 +867,7 @@ impl Cais {
                 est.hora.clear();
                 est.atualizar_relogio();
                 let _ = serv.casca.send(Pedido::Vidro(self.mon.tudo));
+                self.botoes.cores();
                 self.rever_vidro();
                 self.rever_monitor();
             }
@@ -851,6 +914,9 @@ impl Cais {
         self.conferir = true;
         self.dock.conferir_mouse();
         self.conferir_vidro();
+        if self.segundos % 2 == 0 {
+            self.botoes.pulso();
+        }
         self.ilha.sujo |= self.est.atualizar_relogio();
         if self.segundos % 5 == 0 {
             self.ilha.sujo |= bandeja::limpar(&mut self.est.bandeja);
@@ -895,6 +961,11 @@ impl Cais {
                 Nova::Rede(r) => est.rede = r,
                 Nova::Radios { wifi, bluetooth } => (est.wifi, est.bluetooth) = (wifi, bluetooth),
                 Nova::Brilho(b) => est.brilho = b,
+                Nova::Botoes(h, m) => {
+                    self.botoes.medida_chegou(h, m);
+                    self.conferir = true;
+                    continue;
+                }
                 Nova::Redes(l) => self.ilha.redes.chegou_wifi(l),
                 Nova::Aparelhos(v) => self.ilha.redes.chegaram_aparelhos(v),
                 Nova::Conexao { rede, erro } => {
@@ -926,7 +997,7 @@ impl Cais {
     }
 
     fn abrir_ajustes(&mut self, dock: bool) {
-        self.ilha.aba_dock = dock;
+        self.ilha.aba = if dock { ilha::Aba::Dock } else { ilha::Aba::Ilha };
         if self.ilha.painel != Some(Painel::Ajustes) {
             self.ilha.abrir(Painel::Ajustes, &self.est, &self.serv);
         }

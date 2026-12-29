@@ -135,6 +135,73 @@ Tecla 0x5B; Start-Sleep 2; "de novo: $([M]::IsWindowVisible($ini))"; Tecla 0x5B;
 "Windows+R: na frente $(NaFrente), menu do Cais $([M]::IsWindowVisible($ini))"; Foto "h-win-r"
 Tecla 0x1B; Start-Sleep 1
 
+# segurar a tecla Windows repete a tecla sem parar; nem assim o menu antigo pode abrir
+1..25 | ForEach-Object { [F]::keybd_event(0x5B, 0, 0, 0); Start-Sleep -Milliseconds 33 }; [F]::keybd_event(0x5B, 0, 2, 0); Start-Sleep 2
+"Windows segurada: na frente $(NaFrente), menu do Cais $([M]::IsWindowVisible($ini))"; Foto "k-segurada"
+if (-not [M]::IsWindowVisible($ini) -or (NaFrente) -ne "CaisInicio") { $falhas += "segurar a tecla Windows nao abriu o menu do Cais" }
+Tecla 0x5B; Start-Sleep 1
+
+# bolinhas no lugar dos botoes das janelas
+Add-Type @"
+using System; using System.Collections.Generic; using System.Runtime.InteropServices;
+public static class J {
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr p, IntPtr d, string c, string t);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out M.R r);
+  [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr d, int x, int y, int w, int a, uint f);
+  [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+  public static List<M.R> Bolinhas() {
+    var v = new List<M.R>(); IntPtr h = IntPtr.Zero;
+    while ((h = FindWindowEx(IntPtr.Zero, h, "CaisBotoes", null)) != IntPtr.Zero) { M.R r; if (IsWindowVisible(h) && GetWindowRect(h, out r)) v.Add(r); }
+    return v;
+  }
+}
+"@
+function Canto($h) { $q = New-Object M+R; [M]::GetWindowRect($h, [ref]$q) | Out-Null; $q }
+# a faixa de bolinhas desta janela: a que comeca na mesma altura e termina perto da mesma ponta
+function Faixa($h) { $q = Canto $h; [J]::Bolinhas() | Where-Object { [math]::Abs($_.t - $q.t) -le 10 -and [math]::Abs($_.r - $q.r) -le 12 } | Select-Object -First 1 }
+function Bolinha($h, $n) { $q = Faixa $h; if (-not $q) { return $null }; ($q.r - 18 - 22 * (2 - $n)), [int](($q.t + $q.b) / 2) }
+function Janela($nome) { (Get-Process | Where-Object { $_.ProcessName -like $nome -and $_.MainWindowHandle -ne 0 } | Select-Object -First 1).MainWindowHandle }
+function Descreve($h) { $q = Canto $h; $f = Faixa $h; "janela $($q.l),$($q.t)-$($q.r),$($q.b); bolinhas " + $(if ($f) { "$($f.l),$($f.t)-$($f.r),$($f.b)" } else { "nenhuma" }) }
+Start-Process notepad; Start-Sleep 4; $nb = Janela "*notepad*"
+[J]::SetWindowPos($nb, 0, 90, 130, 640, 380, 0x14) | Out-Null; Start-Sleep 2
+"Bloco de Notas: $(Descreve $nb)"; Mover 400 700; Foto "l-bolinhas"
+if (-not (Faixa $nb)) { $falhas += "o Bloco de Notas ficou sem bolinhas" } else {
+  $b = Bolinha $nb 2; Mover $b[0] $b[1]; Foto "m-bolinhas-mouse"
+  # arrastar pela barra de titulo de verdade
+  $q = Canto $nb; $x = $q.l + 200; $y = $q.t + 16
+  [M]::SetCursorPos($x, $y) | Out-Null; Start-Sleep -Milliseconds 200; [M]::mouse_event(2, 0, 0, 0, 0)
+  1..30 | ForEach-Object { [M]::SetCursorPos($x + $_ * 4, $y + $_ * 3) | Out-Null; Start-Sleep -Milliseconds 16 }
+  "arrastando: $(Descreve $nb)"; Foto "n-arrasto"; [M]::mouse_event(4, 0, 0, 0, 0); Start-Sleep 1; "solta: $(Descreve $nb)"
+  # e pelo espaco vazio ao lado das bolinhas
+  $q = Canto $nb; $w = Faixa $nb; $x = $w.l + 14; $y = [int](($w.t + $w.b) / 2)
+  [M]::SetCursorPos($x, $y) | Out-Null; Start-Sleep -Milliseconds 200; [M]::mouse_event(2, 0, 0, 0, 0); Start-Sleep -Milliseconds 80
+  1..20 | ForEach-Object { [M]::SetCursorPos($x - $_ * 5, $y + $_ * 2) | Out-Null; Start-Sleep -Milliseconds 16 }
+  [M]::mouse_event(4, 0, 0, 0, 0); Start-Sleep 1; $d = Canto $nb
+  "arrastada pelo espaco vazio: andou $($d.l - $q.l), $($d.t - $q.t)"
+  if ($d.l -eq $q.l) { $falhas += "o espaco ao lado das bolinhas nao arrasta a janela" }
+  # outra janela por cima cobre as bolinhas
+  Start-Process explorer "C:\Windows"; Start-Sleep 5; $ex = (New-Object -ComObject Shell.Application).Windows() | Select-Object -Last 1
+  if ($ex) { $he = [IntPtr]$ex.HWND; [J]::SetWindowPos($he, 0, 300, 160, 700, 420, 0x14) | Out-Null; [J]::SetForegroundWindow($he) | Out-Null; Start-Sleep 2; "Explorer: $(Descreve $he)"; Foto "o-duas-janelas"; $ex.Quit(); Start-Sleep 2 }
+  $b = Bolinha $nb 0; if ($b) { Clique $b[0] $b[1] }; "amarela: minimizada $([F]::IsIconic($nb))"
+  if (-not [F]::IsIconic($nb)) { $falhas += "a bolinha amarela nao minimizou" }
+  [F]::ShowWindow($nb, 9) | Out-Null; Start-Sleep 2
+  $b = Bolinha $nb 1; if ($b) { Clique $b[0] $b[1] }; Start-Sleep 1; "verde: maximizada $([J]::IsZoomed($nb)); $(Descreve $nb)"; Foto "p-maximizada"
+  if (-not [J]::IsZoomed($nb)) { $falhas += "a bolinha verde nao maximizou" }
+  $b = Bolinha $nb 1; if ($b) { Clique $b[0] $b[1] }; Start-Sleep 1; "verde de novo: maximizada $([J]::IsZoomed($nb))"
+  $b = Bolinha $nb 2; if ($b) { Clique $b[0] $b[1] }; Start-Sleep 1; "vermelha: janela aberta $([J]::IsWindow($nb))"
+  if ([J]::IsWindow($nb)) { $falhas += "a bolinha vermelha nao fechou" }
+}
+Get-Process | Where-Object { $_.ProcessName -like "*notepad*" } | Stop-Process -Force
+$edge = "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
+if (Test-Path $edge) {
+  Start-Process $edge "--no-first-run --no-default-browser-check --window-position=60,90 --window-size=800,500 about:blank"; Start-Sleep 9
+  $he = Janela "msedge"; if ($he) { "Edge: $(Descreve $he)"; Mover 400 700; Foto "q-edge" }
+  Get-Process msedge -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep 1
+}
+
 # jogo em tela cheia
 $f = New-Object System.Windows.Forms.Form
 $f.FormBorderStyle = "None"; $f.StartPosition = "Manual"; $f.Bounds = $tela; $f.BackColor = "DarkGreen"; $f.Text = "Jogo"
