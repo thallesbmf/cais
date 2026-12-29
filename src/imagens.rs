@@ -95,16 +95,31 @@ impl Icone {
     }
 }
 
+/// Onde o desenho começa e acaba, e quantos pontos ele tem. `margem` deixa a beirada de fora.
+fn area_do_desenho(img: &Pixmap, margem: u32) -> (u32, u32, u32, u32, u32) {
+    let (w, h) = (img.width(), img.height());
+    let (mut x0, mut y0, mut x1, mut y1, mut cheios) = (w, h, 0u32, 0u32, 0u32);
+    for (i, p) in img.data().chunks_exact(4).enumerate() {
+        let (x, y) = (i as u32 % w, i as u32 / w);
+        if p[3] > 24 && x >= margem && y >= margem && x + margem < w && y + margem < h {
+            (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x + 1), y1.max(y + 1));
+            cheios += 1;
+        }
+    }
+    (x0, y0, x1, y1, cheios)
+}
+
 /// Os ícones do Windows vêm com margens muito diferentes. Aqui todos ficam com o mesmo peso visual.
 fn enquadrar(img: Pixmap) -> Option<Pixmap> {
     let (w, h) = (img.width(), img.height());
-    let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0u32, 0u32);
-    let mut cheios = 0u32;
-    for (i, p) in img.data().chunks_exact(4).enumerate() {
-        if p[3] > 24 {
-            let (x, y) = (i as u32 % w, i as u32 / w);
-            (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x + 1), y1.max(y + 1));
-            cheios += 1;
+    let (mut x0, mut y0, mut x1, mut y1, mut cheios) = area_do_desenho(&img, 0);
+    if w >= 128 && w == h {
+        // Programas só com ícone pequeno: o Windows põe ele no meio de um quadro grande e vazio,
+        // com um risco fino em volta. Só o miolo interessa.
+        let d = area_do_desenho(&img, w / 12);
+        let risco = cheios - d.4;
+        if d.4 > 0 && (d.2 - d.0).max(d.3 - d.1) < w * 2 / 5 && risco < w * 12 {
+            (x0, y0, x1, y1, cheios) = d;
         }
     }
     if x1 <= x0 || y1 <= y0 {
@@ -203,4 +218,44 @@ pub fn do_icone(h: HICON, lado: i32) -> Option<Pixmap> {
         let _ = GdiFlush();
     }
     de_bits(t.bytes().to_vec(), lado, lado)
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    fn bloco(p: &mut Pixmap, x0: u32, y0: u32, x1: u32, y1: u32, a: u8) {
+        let w = p.width();
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let i = ((y * w + x) * 4) as usize;
+                p.data_mut()[i..i + 4].copy_from_slice(&[a, a, a, a]);
+            }
+        }
+    }
+
+    /// Largura do desenho, em partes do ícone todo.
+    fn ocupa(p: &Pixmap) -> f32 {
+        let a = area_do_desenho(p, 0);
+        (a.2 - a.0) as f32 / p.width() as f32
+    }
+
+    #[test]
+    fn icone_perdido_no_quadro_cresce() {
+        let mut p = Pixmap::new(256, 256).unwrap();
+        bloco(&mut p, 0, 0, 256, 2, 60);
+        bloco(&mut p, 0, 254, 256, 256, 60);
+        bloco(&mut p, 0, 0, 2, 256, 60);
+        bloco(&mut p, 254, 0, 256, 256, 60);
+        bloco(&mut p, 100, 105, 157, 150, 255);
+        assert!(ocupa(&enquadrar(p).unwrap()) > 0.85);
+        // um anel de verdade com um ponto no meio continua inteiro
+        let mut p = Pixmap::new(256, 256).unwrap();
+        bloco(&mut p, 0, 0, 256, 20, 255);
+        bloco(&mut p, 0, 236, 256, 256, 255);
+        bloco(&mut p, 0, 0, 20, 256, 255);
+        bloco(&mut p, 236, 0, 256, 256, 255);
+        bloco(&mut p, 110, 110, 146, 146, 255);
+        assert!(enquadrar(p).unwrap().width() >= 256);
+    }
 }

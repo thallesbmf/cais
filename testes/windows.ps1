@@ -41,6 +41,7 @@ using System; using System.Runtime.InteropServices;
 public static class F {
   [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c);
+  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
   [DllImport("user32.dll")] public static extern void keybd_event(byte k, byte s, uint f, IntPtr e);
   [DllImport("user32.dll")] public static extern bool SystemParametersInfo(uint a, uint b, IntPtr r, uint f);
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
@@ -68,6 +69,10 @@ if (Barra) { $falhas += "a barra do Windows continuou na tela" }
 $r = New-Object M+R; [M]::GetWindowRect($ilha, [ref]$r) | Out-Null
 $cx = [int](($r.l + $r.r) / 2); $cy = $r.t + 24; $base = $tela.Height
 Foto "1-geral"
+# outro programa tenta minimizar a ilha
+[F]::ShowWindow($ilha, 6) | Out-Null; Start-Sleep 1
+"ilha minimizada por fora continua minimizada: $([F]::IsIconic($ilha))"
+if ([F]::IsIconic($ilha)) { $falhas += "a ilha ficou minimizada" }
 Mover ($cx - 20) ($base - 35); Foto "2-zoom"
 Clique ($cx - 20) ($base - 35) "d"; Foto "3-menu"
 Clique 60 200

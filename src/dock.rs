@@ -7,7 +7,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::VK_LWIN;
 use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
 use crate::anim::*;
-use crate::apps::{self, Fixado, Quem};
+use crate::apps::{self, Ficha, Fixado, Quem};
 use crate::casca::Pedido;
 use crate::config::Config;
 use crate::grafico::*;
@@ -329,13 +329,18 @@ impl Dock {
         }
     }
 
-    pub fn detalhe(&mut self, chave: u32, nome: Option<String>, icone: Option<Icone>) {
+    pub fn detalhe(&mut self, chave: u32, f: Ficha) {
         if let Some(k) = self.por_chave(chave) {
             let i = &mut self.itens[k];
-            if let (Some(n), false, Tipo::App) = (nome, i.fixado, i.tipo) {
-                i.nome = n;
+            if i.tipo == Tipo::App && !i.fixado {
+                if let Some(n) = f.nome {
+                    i.nome = n;
+                }
+                if let Some(a) = f.abrir {
+                    i.abrir = a;
+                }
             }
-            if let Some(x) = icone {
+            if let Some(x) = f.icone {
                 i.icone = Some(Arc::new(x));
             }
             self.sujo = true;

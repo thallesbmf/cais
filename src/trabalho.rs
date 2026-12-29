@@ -10,7 +10,7 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::HMONITOR;
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
-use crate::imagens::Icone;
+use crate::apps::Ficha;
 use crate::janela::AVISO_NOVIDADE;
 use crate::midia::Midia;
 
@@ -35,7 +35,7 @@ pub enum Nova {
     Rede(Rede),
     Radios { wifi: Option<bool>, bluetooth: Option<bool> },
     Brilho(Option<f32>),
-    Detalhe { chave: u32, nome: Option<String>, icone: Option<Icone> },
+    Detalhe { chave: u32, ficha: Ficha },
     Vidro(Option<Arc<Pixmap>>),
     Lixeira(bool),
     Bandeja(crate::bandeja::Recado),

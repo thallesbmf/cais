@@ -113,6 +113,8 @@ pub struct Ilha {
     linha: Mola,
     /// Há uma janela ocupando o lugar da ilha.
     pub coberta: bool,
+    /// Desde quando a música toca sem nenhum som medido.
+    sem_som: Option<Instant>,
     zonas: Vec<Zona<A>>,
     mouse: Option<(f32, f32)>,
     apertada: Option<Zona<A>>,
@@ -178,6 +180,7 @@ impl Ilha {
             aviso_ate: None,
             linha: Mola::nova(0.0, 380.0, 32.0).fina(),
             coberta: false,
+            sem_som: None,
             zonas: vec![],
             mouse: None,
             apertada: None,
@@ -331,6 +334,11 @@ impl Ilha {
         self.sujo = true;
     }
 
+    #[cfg(feature = "demo")]
+    pub fn fingir_saidas(&mut self, v: Vec<Saida>) {
+        self.saidas = v;
+    }
+
     fn valores_chaves(&self, est: &Estado) -> [bool; 10] {
         let c = &est.cfg;
         [c.recolher, c.data, c.segundos, c.barrinhas, est.inicio, c.dock, c.sem_barra, c.dock_vidro, c.lixeira, c.bandeja]
@@ -361,7 +369,13 @@ impl Ilha {
             self.sujo = true;
         }
         if est.cfg.barrinhas && est.midia.ativa {
-            let p = if est.midia.tocando { serv.audio.pico().powf(0.7) } else { 0.0 };
+            let mut p = if est.midia.tocando { serv.audio.pico().powf(0.7) } else { 0.0 };
+            if p > 0.0 || !est.midia.tocando {
+                self.sem_som = None;
+            } else if self.sem_som.get_or_insert(agora).elapsed().as_secs_f32() > 2.5 {
+                // toca por um caminho que o Windows não mede: ondula de leve para não parecer parada
+                p = 0.40;
+            }
             let fase = agora.duration_since(self.aberta_em).as_secs_f32();
             for (i, b) in self.barras.iter_mut().enumerate() {
                 // cada barrinha reage de um jeito um pouco diferente à mesma força de som
@@ -1067,12 +1081,16 @@ impl Ilha {
             if ui.zona(r, A::Saida(n)) {
                 ui.caixa(r, 13.0, branco(0.10));
             }
-            let nome = s.nome.to_lowercase();
+            let nome = format!("{} {}", s.nome, s.detalhe).to_lowercase();
             let fone = ["fone", "head", "buds", "ear", "hands"].iter().any(|p| nome.contains(p));
             ui.circulo(r.x + 24.0, r.cy(), 13.0, if s.atual { cor(est.acento, 1.0) } else { branco(0.16) });
             let tinta = if s.atual { cor(tinta_sobre(est.acento), 1.0) } else { branco(0.9) };
             ui.icone(if fone { Ico::Fone } else { Ico::Caixa }, r.x + 24.0, r.cy(), 15.0, tinta);
-            ui.texto(&s.nome, r.x + 46.0, r.cy(), 13.0, if s.atual { FORTE } else { NORMAL }, branco(0.95), w - 104.0);
+            let sobe = if s.detalhe.is_empty() { 0.0 } else { 7.5 };
+            ui.texto(&s.nome, r.x + 46.0, r.cy() - sobe, 13.0, if s.atual { FORTE } else { NORMAL }, branco(0.95), w - 104.0);
+            if !s.detalhe.is_empty() {
+                ui.texto(&s.detalhe, r.x + 46.0, r.cy() + 8.5, 10.5, NORMAL, branco(0.5), w - 104.0);
+            }
             if s.atual {
                 ui.icone(Ico::Certo, r.x + r.w - 20.0, r.cy(), 14.0, branco(0.9));
             }

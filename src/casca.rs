@@ -31,11 +31,12 @@ pub fn iniciar(avisa: Avisa) -> Sender<Pedido> {
         .spawn(move || {
             com_casca(|| {
                 let mut origem = None;
+                let mut catalogo = apps::Catalogo::default();
                 while let Ok(p) = rx.recv() {
                     match p {
                         Pedido::Detalhe { chave, abrir, quem, janela } => {
-                            let (nome, icone) = apps::detalhar(&abrir, &quem, janela);
-                            avisa.mandar(Nova::Detalhe { chave, nome, icone });
+                            let ficha = apps::detalhar(&abrir, &quem, janela, &mut catalogo);
+                            avisa.mandar(Nova::Detalhe { chave, ficha });
                         }
                         // abrir pode esperar uma permissão do usuário: não segura a fila
                         Pedido::Abrir(o) => {
