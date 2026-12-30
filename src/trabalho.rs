@@ -65,6 +65,8 @@ pub enum Nova {
     Mare(i32),
     /// O Windows aceitou, ou não, a foto dela na tela de bloqueio dele.
     Foto(bool),
+    /// Uma cópia de um pedaço da tela, pedida pelas bolinhas das janelas.
+    Olho(crate::olho::Foto),
 }
 
 #[derive(Clone)]

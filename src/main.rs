@@ -41,6 +41,7 @@ mod mesas;
 mod midia;
 mod notas;
 mod numeros;
+mod olho;
 mod ponte;
 mod registro;
 mod sistema;
@@ -210,6 +211,7 @@ pub struct Servicos {
     pub trabalho: Sender<Tarefa>,
     pub casca: Sender<Pedido>,
     mesa: std::cell::OnceCell<Sender<mesa::Pedido>>,
+    olho: std::cell::OnceCell<Sender<olho::Pedido>>,
     notas: std::cell::OnceCell<Option<Sender<notas::Pedido>>>,
     claude: std::cell::OnceCell<claude::Linha>,
     avisa: Avisa,
@@ -219,6 +221,11 @@ impl Servicos {
     /// Pede algo sobre o volume dos programas. O fio que cuida disso nasce aqui, na primeira vez.
     pub fn mesa(&self, p: mesa::Pedido) {
         let _ = self.mesa.get_or_init(|| mesa::iniciar(self.avisa.clone())).send(p);
+    }
+
+    /// Pede uma cópia de um pedaço da tela. O fio que faz isso nasce no primeiro pedido.
+    pub fn olhar(&self, p: olho::Pedido) {
+        let _ = self.olho.get_or_init(|| olho::iniciar(self.avisa.clone())).send(p);
     }
 
     /// O fio que lê as notificações. Nasce na primeira vez em que alguém precisa dele.
@@ -536,6 +543,7 @@ impl Cais {
             trabalho: trabalho::iniciar(avisa.clone()),
             casca: casca::iniciar(avisa.clone()),
             mesa: Default::default(),
+            olho: Default::default(),
             notas: Default::default(),
             claude: Default::default(),
             avisa: avisa.clone(),
@@ -1375,7 +1383,7 @@ impl Cais {
                 m_dock = false;
             }
 
-            m_botoes = est.cfg.botoes && self.botoes.quadro(&est.cfg, tipos, dt);
+            m_botoes = est.cfg.botoes && self.botoes.quadro(&est.cfg, tipos, &self.serv, self.luz.janela(), dt);
             m_troca = (m_troca || self.troca.sujo) && self.troca.quadro(est.acento, est.escuro, tipos, mon, dt);
             m_luz = self.luz.quadro(dt);
             let gira = est.cfg.claude_ilha && est.claude.as_ref().is_some_and(|o| o.fim.is_none()) && !self.dock.cheia;
@@ -1558,7 +1566,7 @@ impl Cais {
         }
         self.seguir_frente();
         if self.est.cfg.botoes {
-            self.botoes.conferir(&self.est.cfg, &self.serv);
+            self.botoes.conferir(&self.est.cfg, &self.serv, self.luz.janela());
         } else {
             self.botoes.limpar();
         }
@@ -2122,6 +2130,10 @@ impl Cais {
                 Nova::Botoes(h, m) => {
                     self.botoes.medida_chegou(h, m);
                     self.conferir = true;
+                    continue;
+                }
+                Nova::Olho(f) => {
+                    self.conferir |= self.botoes.viu(f, &self.luz);
                     continue;
                 }
                 Nova::Redes(l) => self.ilha.redes.chegou_wifi(l),

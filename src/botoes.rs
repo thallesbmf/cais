@@ -18,6 +18,8 @@ use crate::config::Config;
 use crate::grafico::*;
 use crate::janela::Camada;
 use crate::janelas_abertas::{classe, escondida_pelo_sistema, moldura, transparente};
+use crate::luz::Luz;
+use crate::olho::{Foto, Pedido, Procura};
 use crate::texto::Tipos;
 use crate::trabalho::Tarefa;
 use crate::ui::*;
@@ -266,18 +268,6 @@ fn canto(r: &RECT, e: f32) -> RECT {
     RECT { left: r.right - (CANTO.0 * e) as i32, top: r.top, right: r.right, bottom: r.top + (CANTO.1 * e) as i32 }
 }
 
-fn copiar_da_tela(r: &RECT) -> Option<Tela> {
-    let t = Tela::nova(r.right - r.left, r.bottom - r.top)?;
-    unsafe {
-        let dc = GetDC(None);
-        let ok = BitBlt(t.dc, 0, 0, r.right - r.left, r.bottom - r.top, Some(dc), r.left, r.top, SRCCOPY);
-        ReleaseDC(None, dc);
-        ok.ok()?;
-        let _ = GdiFlush();
-    }
-    Some(t)
-}
-
 struct Um {
     dona: HWND,
     cam: Camada,
@@ -290,6 +280,8 @@ struct Um {
     /// Quando olhar a cor de novo, e quantas vezes: ela muda aos poucos quando a janela troca
     /// de estado.
     olhar: Option<(Instant, u8)>,
+    /// A foto da barra de título já foi pedida e ainda não chegou.
+    olhando: bool,
     /// Uma cor bem diferente da que estava, esperando aparecer duas vezes seguidas para valer.
     talvez: Option<Vec<u32>>,
     aparece: Suave,
@@ -461,14 +453,18 @@ impl Um {
     }
 
     /// Sem nada por cima, as bolinhas ficam acima de tudo: não piscam quando a janela ganha a
-    /// vez. Com algo por cima, ficam coladas na janela delas, e quem cobre a janela as cobre.
-    fn empilhar(&mut self) {
+    /// vez. Só a `luz` em volta da tela passa sobre elas, como passa sobre a janela. Com algo por
+    /// cima, ficam coladas na janela delas, e quem cobre a janela as cobre.
+    fn empilhar(&mut self, luz: Option<HWND>) {
         if !self.cam.visivel() {
             return;
         }
         if !self.coberta {
             if !std::mem::replace(&mut self.por_cima, true) {
                 self.cam.para_cima();
+                if let Some(l) = luz {
+                    self.cam.abaixo_de(l);
+                }
             }
             return;
         }
@@ -527,8 +523,58 @@ impl Botoes {
         }
     }
 
+    /// Chegou uma foto pedida daqui. Devolve `true` se com ela apareceram botões que faltavam.
+    pub fn viu(&mut self, mut f: Foto, luz: &Luz) -> bool {
+        let (h, r) = (HWND(f.de.janela as *mut _), f.de.r);
+        let larg = (r.right - r.left) as usize;
+        let cobertas = luz.descontar(&mut f.bgra, &r, f.quando);
+        if f.de.procura == Procura::Botoes {
+            let Some(ficha) = self.fichas.get_mut(&f.de.janela).filter(|a| a.medida.is_none() && !f.bgra.is_empty()) else { return false };
+            // a janela pode ter saído da frente, ou do lugar, enquanto a foto não vinha
+            let e = unsafe { GetDpiForWindow(h) }.max(96) as f32 / 96.0;
+            if unsafe { GetForegroundWindow() } == h && canto(&moldura(h), e) == r {
+                ficha.medida = achar_desenhados(&f.bgra, r.right - r.left, r.bottom - r.top, e);
+                ficha.desenhados = ficha.medida.is_some();
+            }
+            crate::registro::detalhar(|| format!("botões desenhados em {:?}: {:?}", classe(h), ficha.medida));
+            if ficha.desenhados {
+                ficha.procurar = None;
+            }
+            return ficha.desenhados;
+        }
+        let Some(u) = self.lista.iter_mut().find(|u| u.dona == h) else { return false };
+        u.olhando = false;
+        if faixa(u) != r || !u.faixa_livre {
+            return false;
+        }
+        let Some(cobertas) = cobertas else {
+            u.olhar.get_or_insert((daqui(120), 1));
+            return false;
+        };
+        let mut c = if f.bgra.is_empty() { None } else { cor_da_barra(&f.bgra, larg) };
+        if let Some(c) = c.as_mut().filter(|c| cobertas < c.len()) {
+            let boa = c[cobertas];
+            c[..cobertas].fill(boa);
+        }
+        crate::registro::detalhar(|| format!("cor de {:?}: {:06X?}, em {} us, {cobertas} linhas sob a luz", classe(h), c.as_ref().and_then(|c| c.get(8)), f.levou));
+        if let Some(c) = c {
+            // a tela pode ainda mostrar a janela que estava ali antes: uma cor muito diferente só
+            // vale se continuar igual logo depois
+            if parecidas(&c, &u.fundo) || u.talvez.as_ref().is_some_and(|t| parecidas(t, &c)) {
+                u.talvez = None;
+                if c != u.fundo {
+                    (u.fundo, u.sujo) = (c, true);
+                }
+            } else {
+                u.talvez = Some(c);
+                u.olhar = Some((daqui(50), u.olhar.map_or(1, |o| o.1)));
+            }
+        }
+        false
+    }
+
     /// Confere quais janelas estão na tela, onde estão e o que cobre cada uma.
-    pub fn conferir(&mut self, cfg: &Config, serv: &Servicos) {
+    pub fn conferir(&mut self, cfg: &Config, serv: &Servicos, luz: Option<HWND>) {
         let mut vistas = a_vista();
         let agora = Instant::now();
         let frente = unsafe { GetForegroundWindow() };
@@ -561,16 +607,14 @@ impl Botoes {
                 let m = crate::janela::mouse();
                 let livre = !vistas[..n].iter().any(|o| cruza(&o.r, &c)) && !cruza(&c, &RECT { left: m.0, top: m.1, right: m.0 + 1, bottom: m.1 + 1 });
                 if livre {
-                    f.medida = copiar_da_tela(&c).and_then(|mut t| achar_desenhados(t.bytes(), c.right - c.left, c.bottom - c.top, dpi as f32 / 96.0));
-                    f.desenhados = f.medida.is_some();
+                    serv.olhar(Pedido { janela: v.h.0 as isize, r: c, procura: Procura::Botoes });
                     // a janela pode ainda estar aparecendo: as primeiras tentativas vêm logo em seguida
                     let espera = match vezes {
                         7 => 300,
                         6 => 450,
                         _ => 1300,
                     };
-                    f.procurar = (vezes > 1 && f.medida.is_none()).then(|| (daqui(espera), vezes - 1));
-                    crate::registro::detalhar(|| format!("botões desenhados em {:?}: {:?}", classe(v.h), f.medida));
+                    f.procurar = (vezes > 1).then(|| (daqui(espera), vezes - 1));
                 }
             }
             let Some(m) = f.medida else {
@@ -591,6 +635,7 @@ impl Botoes {
                         lugar,
                         fundo: vec![],
                         olhar: Some((daqui(170), 2)),
+                        olhando: false,
                         talvez: None,
                         aparece: Suave::nova(0.0, 16.0),
                         realce: Suave::nova(0.0, 20.0),
@@ -625,7 +670,7 @@ impl Botoes {
             }
             u.coberta = coberta;
             u.faixa_livre = !vistas[..n].iter().any(|o| cruza(&o.r, &faixa(u)));
-            u.empilhar();
+            u.empilhar(luz);
         }
         self.frente = frente;
         let retrato = || {
@@ -795,7 +840,7 @@ impl Botoes {
 
     // ------------------------------------------------------------ desenho
 
-    pub fn quadro(&mut self, cfg: &Config, tipos: &Tipos, dt: f32) -> bool {
+    pub fn quadro(&mut self, cfg: &Config, tipos: &Tipos, serv: &Servicos, luz: Option<HWND>, dt: f32) -> bool {
         self.puxar();
         let agora = Instant::now();
         let arrasto = self.arrasto.or(self.puxada.filter(|p| p.pedida.is_some()).map(|p| p.dona));
@@ -813,23 +858,13 @@ impl Botoes {
                         u.sujo = true;
                     }
                 }
-            } else if let Some((_, vezes)) = u.olhar.filter(|o| agora >= o.0) {
+            } else if let Some((_, vezes)) = u.olhar.filter(|o| agora >= o.0 && !u.olhando) {
                 u.olhar = (vezes > 1).then(|| (agora + Duration::from_millis(220), vezes - 1));
-                let f = amostra(u);
-                crate::registro::detalhar(|| format!("cor de {:?}: {:06X?}, faixa livre {}", classe(u.dona), f.as_ref().and_then(|f| f.get(8)), u.faixa_livre));
-                if let Some(f) = f {
-                    // a tela pode ainda mostrar a janela que estava ali antes: uma cor muito
-                    // diferente só vale se continuar igual logo depois
-                    let vale = parecidas(&f, &u.fundo) || u.talvez.as_ref().is_some_and(|t| parecidas(t, &f));
-                    if vale {
-                        u.talvez = None;
-                        if f != u.fundo {
-                            (u.fundo, u.sujo) = (f, true);
-                        }
-                    } else {
-                        u.talvez = Some(f);
-                        u.olhar = Some((agora + Duration::from_millis(50), vezes));
-                    }
+                let r = faixa(u);
+                // coberta, ou de um tamanho estranho, a faixa não diz nada
+                if u.faixa_livre && r.bottom > r.top && r.bottom - r.top <= 400 {
+                    u.olhando = true;
+                    serv.olhar(Pedido { janela: u.dona.0 as isize, r, procura: Procura::Cor });
                 }
             }
             let mostra = !u.fundo.is_empty();
@@ -844,8 +879,8 @@ impl Botoes {
                 }
                 if u.cam.visivel() != mostra {
                     u.cam.mostrar(mostra);
-                    u.por_cima = true;
-                    u.empilhar();
+                    u.por_cima = false;
+                    u.empilhar(luz);
                 }
             }
         }
@@ -868,19 +903,9 @@ fn parecidas(a: &[u32], b: &[u32]) -> bool {
     a.len() == b.len() && a.iter().zip(b).filter(|(a, b)| longe(**a, **b) > 14).count() <= a.len() / 8
 }
 
-/// Copia da tela a cor da barra de título. De cada linha fica a cor do meio, da mais escura para
-/// a mais clara: um ícone ou uma letra ali não estraga.
-fn amostra(u: &Um) -> Option<Vec<u32>> {
-    let f = faixa(u);
-    let (larg, h) = (f.right - f.left, f.bottom - f.top);
-    if !u.faixa_livre || larg <= 0 || h <= 0 || h > 400 {
-        return None;
-    }
-    cor_da_barra(copiar_da_tela(&f)?.bytes(), larg as usize)
-}
-
 /// A cor de cada linha de um pedaço de barra de título, ou nada se aquilo não parece uma: uma
-/// barra é quase lisa, e um texto ou uma imagem no lugar dela não.
+/// barra é quase lisa, e um texto ou uma imagem no lugar dela não. De cada linha fica a cor do
+/// meio, da mais escura para a mais clara: um ícone ou uma letra ali não estraga.
 fn cor_da_barra(bgra: &[u8], larg: usize) -> Option<Vec<u32>> {
     let mut mexidas = 0;
     let mut v: Vec<u32> = bgra

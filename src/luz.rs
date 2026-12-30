@@ -4,6 +4,7 @@
 //! Quem faz a luz andar é o Windows, na placa de vídeo (veja `composicao`). Daqui saem o desenho, uma
 //! vez só, e a ida e a volta: acesa, ela não ocupa o processador.
 use std::f32::consts::TAU;
+use std::time::Instant;
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::DirectComposition::*;
@@ -44,6 +45,21 @@ fn cor_em(f: f32) -> [f32; 3] {
     let (a, b) = (CORES[i], CORES[i + 1]);
     let (t, a, b) = (degrau(a.0, b.0, f), canais(a.1), canais(b.1));
     std::array::from_fn(|k| mistura(a[k], b[k], t))
+}
+
+/// A cor que anda devagar: `q` é o lugar na volta, de 0 a 1, e `d`, a distância da beirada, em pontos.
+fn brilho(q: f32, d: f32) -> ([f32; 3], f32) {
+    let onda = 0.70 + 0.20 * (TAU * 3.0 * q).sin() + 0.10 * (TAU * 5.0 * q + 1.3).sin();
+    let fim = degrau(FUNDO, FUNDO * 0.7, d);
+    (cor_em(q), (0.95 * (-d / 3.6).exp() + 0.66 * (-(d / 25.0).powf(1.3)).exp()) * onda * fim)
+}
+
+/// O rastro claro: `q` vai da ponta da cauda, 0, até a cabeça, 1.
+fn rastro(q: f32, d: f32) -> ([f32; 3], f32) {
+    // ele engrossa até a cabeça, que é redonda
+    let a = q.powf(2.6) * degrau(1.0, 0.965, q + 0.03 * (d / FUNDO).powi(2));
+    let c = [mistura(140.0, 214.0, a), mistura(200.0, 236.0, a), 255.0];
+    (c, a * (0.92 * (-d / 4.8).exp() + 0.42 * (-(d / 20.0).powf(1.4)).exp()))
 }
 
 /// Pinta ponto por ponto: `f` recebe o meio do ponto, em pixels, e devolve a cor e a opacidade.
@@ -103,6 +119,70 @@ fn deixar_passar(h: HWND) {
     }
 }
 
+/// A tela em volta da qual a luz anda, em pixels.
+#[derive(Clone, Copy)]
+struct Pista {
+    canto: (i32, i32),
+    tam: (f32, f32),
+    e: f32,
+}
+
+impl Pista {
+    /// Este pedaço da tela visto da pista: esquerda, alto, direita e baixo.
+    fn de(&self, r: &RECT) -> [f32; 4] {
+        [r.left - self.canto.0, r.top - self.canto.1, r.right - self.canto.0, r.bottom - self.canto.1].map(|v| v as f32)
+    }
+
+    /// Para cada lado, na ordem em que são pintados: o lugar deste ponto na volta e a distância dele
+    /// até a beirada.
+    fn lados(&self, x: f32, y: f32) -> [(f32, f32); 4] {
+        let (w, h) = self.tam;
+        [(x, y), (w + y, w - x), (2.0 * w + h - x, h - y), (2.0 * (w + h) - y, x)]
+    }
+
+    fn alcanca(&self, r: &RECT) -> bool {
+        let ((w, h), [x0, y0, x1, y1]) = (self.tam, self.de(r));
+        y0.min(w - x1).min(h - y1).min(x0) < FUNDO * self.e
+    }
+
+    /// Veja `Luz::descontar`. `t`: há quantos segundos a cor e o rastro andam.
+    fn descontar(&self, bgra: &mut [u8], r: &RECT, t: f64) -> Option<usize> {
+        let (e, (w, h), [x0, y0, x1, y1]) = (self.e, self.tam, self.de(r));
+        let (volta, lc, fundo, larg) = (2.0 * (w + h), (COMETA * e).ceil(), FUNDO * e, (r.right - r.left) as usize);
+        let andou = |segundos: f32| (t / segundos as f64).fract() as f32 * volta;
+        // onde começa a volta da cor, e a cauda do rastro
+        let (cor, cauda) = (andou(VOLTA_DA_COR), andou(VOLTA) + w / 2.0 - lc);
+        // perto da cabeça ele muda depressa demais para a conta fechar
+        let meio = self.lados((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+        if meio.iter().any(|(s, d)| *d < fundo && (0.72 * lc..lc + 60.0 * e).contains(&(s - cauda).rem_euclid(volta))) {
+            return None;
+        }
+        let mut cobertas = 0;
+        for (i, p) in bgra.chunks_exact_mut(4).enumerate() {
+            let onde = self.lados(x0 + (i % larg) as f32 + 0.5, y0 + (i / larg) as f32 + 0.5);
+            let (mut v, mut passa) = ([p[0] as f32, p[1] as f32, p[2] as f32], 1.0);
+            let mut tirar = |(c, a): ([f32; 3], f32)| {
+                let a = a.clamp(0.0, 0.96);
+                v.iter_mut().zip(c).for_each(|(v, c)| *v = (*v - c * a) / (1.0 - a));
+                passa *= 1.0 - a;
+            };
+            // a última camada pintada é a primeira a sair
+            for (s, d) in onde.into_iter().rev().filter(|l| l.1 < fundo) {
+                let q = (s - cauda).rem_euclid(volta) / lc;
+                if q < 1.0 {
+                    tirar(rastro(q, d / e));
+                }
+                tirar(brilho((s - cor).rem_euclid(volta) / volta, d / e));
+            }
+            p.iter_mut().zip(v).for_each(|(p, v)| *p = v.round().clamp(0.0, 255.0) as u8);
+            if passa < 0.4 && i % larg == larg / 2 {
+                cobertas = i / larg + 1;
+            }
+        }
+        Some(cobertas)
+    }
+}
+
 struct Lado {
     corte: IDCompositionRectangleClip,
     /// Só para continuarem vivas.
@@ -116,8 +196,9 @@ struct Volta {
     /// 0: tudo apagado; 1: a volta fechada.
     andou: f32,
     acesa: bool,
-    tam: (f32, f32),
-    e: f32,
+    /// Desde quando a cor e o rastro andam.
+    nasceu: Instant,
+    pista: Pista,
     _telas: [Camada; 3],
     tablado: Tablado,
 }
@@ -133,20 +214,9 @@ impl Volta {
 
         // duas voltas de cor, uma emendada na outra: enquanto uma sai, a outra já entrou
         let (n, f) = (256, (FUNDO * e).ceil());
-        let cores = pintura(n * 2, f as i32, |x, y| {
-            let (q, d) = (x / n as f32, y / e);
-            let onda = 0.70 + 0.20 * (TAU * 3.0 * q).sin() + 0.10 * (TAU * 5.0 * q + 1.3).sin();
-            let fim = degrau(FUNDO, FUNDO * 0.7, d);
-            (cor_em(q), (0.95 * (-d / 3.6).exp() + 0.66 * (-(d / 25.0).powf(1.3)).exp()) * onda * fim)
-        })?;
+        let cores = pintura(n * 2, f as i32, |x, y| brilho(x / n as f32, y / e))?;
         let lc = (COMETA * e).ceil();
-        let cometa = pintura(lc as i32, f as i32, |x, y| {
-            let (q, d) = (x / lc, y / e);
-            // o rastro engrossa até a cabeça, que é redonda
-            let a = q.powf(2.6) * degrau(1.0, 0.965, q + 0.03 * (d / FUNDO).powi(2));
-            let c = [mistura(140.0, 214.0, a), mistura(200.0, 236.0, a), 255.0];
-            (c, a * (0.92 * (-d / 4.8).exp() + 0.42 * (-(d / 20.0).powf(1.4)).exp()))
-        })?;
+        let cometa = pintura(lc as i32, f as i32, |x, y| rastro(x / lc, y / e))?;
         let lp = (PONTA * e).ceil();
         let faisca = pintura(lp as i32, lp as i32, |x, y| {
             let r = ((x - lp / 2.0).powi(2) + (y - lp / 2.0).powi(2)).sqrt() / e;
@@ -201,8 +271,9 @@ impl Volta {
             p.plana(0.0, 0.0, 1.0, 0.0)?;
             unsafe { tablado.raiz.AddVisual(&p.visual, false, None)? };
         }
-        let mut v = Volta { motor, lados, pontas, andou: 0.0, acesa: true, tam: (w, h), e, _telas: [cores, cometa, faisca], tablado };
+        let mut v = Volta { motor, lados, pontas, andou: 0.0, acesa: true, nasceu: Instant::now(), pista: Pista { canto: (t.left, t.top), tam: (w, h), e }, _telas: [cores, cometa, faisca], tablado };
         v.quadro(0.0)?;
+        v.nasceu = Instant::now();
         v.tablado.mostrar();
         Ok(v)
     }
@@ -210,23 +281,31 @@ impl Volta {
     fn quadro(&mut self, dt: f32) -> Result<bool> {
         let passo = if self.acesa { dt / IDA } else { -dt / RETORNO };
         self.andou = (self.andou + passo).clamp(0.0, 1.0);
-        let (w, h) = self.tam;
+        let (w, h) = self.pista.tam;
         let l = degrau(0.0, 1.0, self.andou) * (w + h);
         unsafe {
-            for (lado, (de, ate)) in self.lados.iter().zip(acesos(l, self.tam)) {
+            for (lado, (de, ate)) in self.lados.iter().zip(acesos(l, self.pista.tam)) {
                 lado.corte.SetLeft2(de)?;
                 lado.corte.SetRight2(ate.max(de))?;
             }
         }
         // a faísca vai na frente e some quando as duas se encontram
         let a = degrau(0.0, 0.10, self.andou) * degrau(1.0, 0.93, self.andou);
-        let meio = PONTA * self.e / 2.0;
+        let meio = PONTA * self.pista.e / 2.0;
         for (p, s) in self.pontas.iter_mut().zip([w / 2.0 + l, w / 2.0 - l]) {
-            let (x, y) = ponto(s, self.tam);
+            let (x, y) = ponto(s, self.pista.tam);
             p.plana(x - meio, y - meio, 1.0, a)?;
         }
         unsafe { self.motor.comp.Commit()? };
         Ok(self.andou > 0.0 && self.andou < 1.0)
+    }
+
+    fn descontar(&self, bgra: &mut [u8], r: &RECT, quando: Instant) -> Option<usize> {
+        match quando.checked_duration_since(self.nasceu).filter(|_| self.pista.alcanca(r)) {
+            None => Some(0),
+            Some(_) if self.andou < 1.0 => None,
+            Some(t) => self.pista.descontar(bgra, r, t.as_secs_f64()),
+        }
     }
 }
 
@@ -300,6 +379,18 @@ pub struct Luz {
 impl Luz {
     pub fn acesa(&self) -> bool {
         self.volta.as_ref().is_some_and(|v| v.acesa)
+    }
+
+    pub fn janela(&self) -> Option<HWND> {
+        self.volta.as_ref().map(|v| v.tablado.h)
+    }
+
+    /// Tira a luz de uma cópia deste pedaço da tela, feita em `quando`: sobra o que está embaixo
+    /// dela. Devolve quantas linhas, de cima para baixo, tinham luz demais para a cor delas valer.
+    /// `None`: ela está acendendo ou apagando, ou a cabeça do rastro passa por ali; é olhar de novo
+    /// daqui a pouco.
+    pub fn descontar(&self, bgra: &mut [u8], r: &RECT, quando: Instant) -> Option<usize> {
+        self.volta.as_ref().map_or(Some(0), |v| v.descontar(bgra, r, quando))
     }
 
     /// Acende, ou deixa a luz voltar para a ilha. Devolve `true` se uma janela nova apareceu.
@@ -397,5 +488,59 @@ mod testes {
         let (a, b) = (cor_em(0.0), cor_em(0.9999));
         assert!(a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1.0));
         assert_eq!(cor_em(1.25), cor_em(0.25));
+    }
+
+    /// Onde `andar` está depois de `t` segundos.
+    fn andado(de: f32, ate: f32, comeco: f32, segundos: f32, t: f32) -> f32 {
+        de + (comeco - de + (ate - de) / segundos * t).rem_euclid(ate - de)
+    }
+
+    #[test]
+    fn da_para_tirar_a_luz_de_uma_foto() {
+        let p = Pista { canto: (100, 50), tam: (1920.0, 1080.0), e: 1.25 };
+        let ((w, h), lc) = (p.tam, (COMETA * p.e).ceil());
+        let volta = 2.0 * (w + h);
+        let embaixo = |x: usize, y: usize| [0x20 + y as u8, 0x80 - x as u8, 0xE8];
+        // em cima, no canto da direita, onde dois lados se cruzam, e no meio da tela
+        for (x0, y0, chega) in [(1700, 0, true), (1850, 0, true), (0, 500, true), (900, 500, false)] {
+            let r = RECT { left: 100 + x0, top: 50 + y0, right: 130 + x0, bottom: 95 + y0 };
+            assert_eq!(p.alcanca(&r), chega);
+            let mut puladas = 0;
+            for n in 0..200 {
+                let t = n as f32 * 0.913;
+                // a mesma conta que o Windows faz, lado por lado, com a cor e o rastro andando
+                let mut foto = vec![];
+                for (x, y) in (0..45).flat_map(|y| (0..30).map(move |x| (x, y))) {
+                    let mut v = embaixo(x, y).map(|v| v as f32);
+                    let (px, py) = (x0 as f32 + x as f32 + 0.5, y0 as f32 + y as f32 + 0.5);
+                    for (inicio, u, d) in [(0.0, px, py), (w, py, w - px), (w + h, w - px, h - py), (2.0 * w + h, h - py, px)] {
+                        if d >= FUNDO * p.e {
+                            continue;
+                        }
+                        let q = (u - andado(-volta, 0.0, -inicio, VOLTA_DA_COR, t)) / volta;
+                        let c = (u - andado(-lc, volta - lc, (volta - inicio + w / 2.0) % volta - lc, VOLTA, t)) / lc;
+                        for (cor, a) in [Some(brilho(q, d / p.e)), (0.0..1.0).contains(&c).then(|| rastro(c, d / p.e))].into_iter().flatten() {
+                            let a = a.min(1.0);
+                            v = std::array::from_fn(|k| v[k] * (1.0 - a) + cor[k] * a);
+                        }
+                    }
+                    foto.extend(v.map(|v| v.round() as u8));
+                    foto.push(0);
+                }
+                let Some(cobertas) = p.descontar(&mut foto, &r, t as f64) else {
+                    puladas += 1;
+                    continue;
+                };
+                assert!(cobertas <= if chega { 12 } else { 0 }, "{cobertas} linhas cobertas em {t}");
+                if (x0, y0) == (1700, 0) {
+                    for (i, c) in foto.chunks(4).enumerate().skip(cobertas * 30) {
+                        let certo = embaixo(i % 30, i / 30);
+                        assert!((0..3).all(|k| c[k].abs_diff(certo[k]) <= 2), "{c:?} em vez de {certo:?}, no ponto {i}, em {t}");
+                    }
+                }
+            }
+            // só a passagem da cabeça do rastro atrapalha
+            assert!(if chega { (4..=30).contains(&puladas) } else { puladas == 0 }, "{puladas} puladas em {x0},{y0}");
+        }
     }
 }

@@ -423,6 +423,13 @@ impl Camada {
         }
     }
 
+    /// Fica logo abaixo desta outra janela.
+    pub fn abaixo_de(&self, h: HWND) {
+        unsafe {
+            let _ = SetWindowPos(self.h, Some(h), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+    }
+
     /// Desenha um quadro e entrega ao Windows já na posição e no tamanho certos.
     pub fn quadro(&mut self, x: i32, y: i32, larg: i32, alt: i32, pinta: impl FnOnce(PixmapMut)) {
         let (larg, alt) = (larg.max(1), alt.max(1));
