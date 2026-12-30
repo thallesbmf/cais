@@ -519,7 +519,7 @@ if ((TituloDaFrente) -ne $t4 -or [M]::IsWindowVisible($troca)) { $falhas += "Esc
 [F]::ShowWindow($nb, 6) | Out-Null; Start-Sleep 1; Segura 0x12; Tecla 0x09 40; Start-Sleep 1; Foto "za-troca-minimizada"; Tecla 0x1B 40; Solta 0x12; Start-Sleep 1
 # em 3D, escolhido nos ajustes
 function Palco { $h = [M]::FindWindow("CaisTroca", "Cais - palco"); $h -ne 0 -and [M]::IsWindowVisible($h) }
-[M]::GetWindowRect($ilha, [ref]$r) | Out-Null; Clique ($cx + 40) $cy "d"; Clique ($cx - 118) ($r.t + 70); Clique $cx ($r.t + 424); Foto "gi-ajustes-troca"; Clique 60 660
+[M]::GetWindowRect($ilha, [ref]$r) | Out-Null; Clique ($cx + 40) $cy "d"; Clique ($cx - 118) ($r.t + 70); Clique $cx ($r.t + 478); Foto "gi-ajustes-troca"; Clique 60 660
 Segura 0x12; Tecla 0x09 40; Start-Sleep 2; "Alt+Tab em 3D: $(Palco)"; Foto "gj-troca-3d"; if (-not (Palco)) { $falhas += "o Alt+Tab em 3D nao apareceu" }
 Tecla 0x09 40; Start-Sleep 1; Foto "gk-troca-3d-andou"; Solta 0x12; Start-Sleep 1; "escolheu '$(TituloDaFrente)', palco ainda na tela: $(Palco)"; if (Palco) { $falhas += "o palco do Alt+Tab ficou na tela" }
 Get-Content "$env:LOCALAPPDATA\Cais\cais.log" -Encoding utf8 | Select-String "3D|palco" | ForEach-Object { $_.Line }
@@ -718,6 +718,20 @@ $ja = Start-Process $Exe "--arquivos", $dm -PassThru; Start-Sleep 6; [M]::GetWin
 Clique ($r.l + 282) ($r.t + 104) "d"; Start-Sleep 1; $v = [M]::FindWindow("CaisMenuJanela", [NullString]::Value) -ne [IntPtr]::Zero; "menu do Cais em Arquivos: $v"; Foto "zz-menu"; if (-not $v) { $falhas += "o menu do Cais nao apareceu em Arquivos" }
 Tecla 0x44; Start-Sleep 2; $v = Test-Path "$dm\texto.txt"; "apagado pelo menu: $(-not $v)"; if ($v) { $falhas += "apagar pelo menu nao apagou" }
 Stop-Process -Id $ja.Id -Force -ErrorAction SilentlyContinue
+# um programa pede onde salvar: a janela do Cais entra no lugar, e o nome digitado nela chega ao programa
+@'
+param($Pasta, $Saida)
+Add-Type -AssemblyName System.Windows.Forms
+$x = New-Object System.Windows.Forms.SaveFileDialog -Property @{ InitialDirectory = $Pasta; Filter = "Imagem PNG (*.png)|*.png|Tudo (*.*)|*.*"; FileName = "antigo" }
+"$($x.ShowDialog()) : $($x.FileName)" | Set-Content $Saida
+'@ | Set-Content "$env:TEMP\pede.ps1"
+Remove-Item "$env:TEMP\pediu.txt" -ErrorAction SilentlyContinue
+$pc = Start-Process $Exe -PassThru; Start-Sleep 6
+$pd = Start-Process pwsh -ArgumentList "-NoProfile", "-STA", "-WindowStyle", "Hidden", "-File", "$env:TEMP\pede.ps1", $dm, "$env:TEMP\pediu.txt" -PassThru; Start-Sleep 9
+$v = [M]::FindWindow("CaisArquivos", [NullString]::Value) -ne [IntPtr]::Zero; "a do Cais no lugar da de salvar: $v"; Foto "zz-salvar"; if (-not $v) { $falhas += "a janela de salvar do Cais nao apareceu" }
+foreach ($c in 0x4E, 0x4F, 0x56, 0x4F, 0x0D) { Tecla $c; Start-Sleep -Milliseconds 120 }; Start-Sleep 3
+$v = if (Test-Path "$env:TEMP\pediu.txt") { Get-Content "$env:TEMP\pediu.txt" } else { "nada" }; "o programa recebeu: $v"; if ($v -notmatch "novo\.png$") { $falhas += "o nome escolhido no Cais nao chegou ao programa" }
+Stop-Process -Id $pd.Id -Force -ErrorAction SilentlyContinue; [F]::PostMessage([M]::FindWindow("CaisCentral", "Cais"), 0x10, 0, 0) | Out-Null; if (-not $pc.WaitForExit(5000)) { Stop-Process -Id $pc.Id -Force }
 "--- ajustes"; Get-Content "$env:LOCALAPPDATA\Cais\ajustes.txt" -Encoding utf8
 "--- diario"; Get-Content "$env:LOCALAPPDATA\Cais\cais.log" -Encoding utf8
 if ($falhas) { throw ($falhas -join "; ") }

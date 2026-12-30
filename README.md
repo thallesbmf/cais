@@ -13,7 +13,7 @@ Uma ilha no alto da tela e uma dock embaixo ou em um dos lados, para o Windows 1
 - **Dock** com seus apps, onda de zoom, vidro fosco, menu e lixeira. Fica embaixo, na esquerda ou na direita. A barra do Windows fica escondida e volta sozinha quando o Cais fecha.
 - **Menu Iniciar** próprio, com busca de apps, arquivos e ajustes. Abre no botão da dock e na tecla Windows.
 - **Bolinhas** no lugar de minimizar, maximizar e fechar, com ordem, cor e tamanho à sua escolha.
-- **Arquivos**: uma janela própria, com favoritos, discos, busca e as mesmas bolinhas. Mostra o que ocupa espaço no disco, da maior pasta para a menor. Abre pela dock e por Windows+E.
+- **Arquivos**: uma janela própria, com favoritos, discos, busca e as mesmas bolinhas. Mostra o que ocupa espaço no disco, da maior pasta para a menor. Abre pela dock e por Windows+E. Ela também fica no lugar das janelas de **Abrir** e **Salvar como** dos outros programas.
 - **Ponteiro do mouse** próprio, que balança no movimento, encolhe no clique e cresce quando você sacode. Parado, ele brinca: dança, pesca, solta pipa, dorme... são 32 números.
 - **Alt+Tab** próprio, com a miniatura viva de cada janela, só os ícones, ou em 3D: as janelas saem voando do lugar e ficam em pé, viradas para a escolhida.
 - **Windows+Tab** próprio: todas as janelas se espalham na tela, vivas, sem uma cobrir a outra. Clique em uma, ou digite parte do nome. As áreas de trabalho ficam no alto, e as minimizadas, embaixo: arraste uma janela até uma área para levá-la para lá, ou até o "+" para criar uma área só para ela. As miniaturas também se arrastam, de uma área para a outra ou de volta para esta.
@@ -43,7 +43,7 @@ A tela de bloqueio do Cais é um enfeite por cima de um computador ainda ligado 
 
 ## Quando o Claude trabalha no seu PC
 
-Nos ajustes do Cais, aba **IA**, clique em **Conectar**. O app do Claude abre uma janela para instalar um complemento: clique em **Instalar**. A partir daí o próprio Claude avisa o Cais quando começa a mexer no seu PC, o que está fazendo e quando termina. O complemento só entrega essa linha de texto: não lê nada do computador e não usa a internet.
+Nos ajustes do Cais, aba **IA**, clique em **Conectar**. O app do Claude abre uma janela para instalar um complemento: clique em **Instalar**. Se em vez disso abrir uma pasta com o arquivo **Cais para o Claude**, instale por dentro do app do Claude: **Configurações › Aplicativo para desktop › Extensões › Gerenciar › Configurações avançadas › Instalar extensão…**, e escolha esse arquivo. A partir daí o próprio Claude avisa o Cais quando começa a mexer no seu PC, o que está fazendo e quando termina. O complemento só entrega essa linha de texto: não lê nada do computador e não usa a internet.
 
 Quem não usa o app pode avisar por um arquivo: uma linha em `claude.txt`, na mesma pasta do `Cais.exe`, aparece na ilha e acende a luz, e o arquivo vazio apaga. Um recado sem novidade vale por 3 minutos, para a luz não ficar acesa à toa.
 

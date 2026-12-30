@@ -281,6 +281,7 @@ pub enum M {
     ChaveCriar,
     ChaveApagar,
     Lado(bool),
+    Mostra(bool),
     Recolhe,
     /// O fundo do cartão: não faz nada, mas o clique não passa.
     Fundo,
@@ -849,6 +850,10 @@ impl Medidores {
                 cfg.medidores_direita = d;
                 return mudou;
             }
+            M::Mostra(v) => {
+                cfg.medidores_valor = v;
+                return true;
+            }
             M::Recolhe => {
                 cfg.medidores_recolhe ^= true;
                 return true;
@@ -939,7 +944,7 @@ impl Medidores {
                 Some(m) if self.com_a_mao(m) => (230.0, 142.0),
                 _ => (230.0, 110.0),
             },
-            Cartao::Lista => (276.0, 52.0 + 36.0 * self.itens.len() as f32 + 136.0),
+            Cartao::Lista => (276.0, 52.0 + 36.0 * self.itens.len() as f32 + 174.0),
             Cartao::Novo => (276.0, 56.0 + 40.0 * MODELOS.len().div_ceil(2) as f32 + 10.0),
             Cartao::Editar(id) => match self.item(id).map(|m| (m.fonte, m.unidade)) {
                 Some((Fonte::OpenAi, _)) => (276.0, 296.0),
@@ -1054,7 +1059,7 @@ impl Medidores {
                 let sobre = ui.zona(q, M::Anel(m.id)) || self.cartao == Cartao::Uso(m.id) || self.cartao == Cartao::Editar(m.id);
                 let icone = self.icones.iter().find(|i| i.0 == m.id).map(|i| &i.1).or(claude.filter(|_| m.nome.eq_ignore_ascii_case("claude")));
                 let v = self.aneis.iter().find(|a| a.0 == m.id).map_or(0.0, |a| a.1.v);
-                self.anel(&mut ui, m, q.cx(), q.y + 27.0, v, icone, sobre);
+                self.anel(&mut ui, m, q.cx(), q.y + 27.0, v, icone, sobre, cfg.medidores_valor);
             }
 
             // a engrenagem, solta embaixo
@@ -1095,7 +1100,7 @@ impl Medidores {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn anel(&self, ui: &mut Ui<M>, m: &Medidor, cx: f32, cy: f32, v: f32, icone: Option<&Arc<Icone>>, sobre: bool) {
+    fn anel(&self, ui: &mut Ui<M>, m: &Medidor, cx: f32, cy: f32, v: f32, icone: Option<&Arc<Icone>>, sobre: bool, em_valor: bool) {
         let parte = self.parte(m);
         ui.arco(cx, cy, 19.0, 0.0, 1.0, 4.4, branco(if sobre { 0.24 } else { 0.17 }));
         if v > 0.004 {
@@ -1113,10 +1118,12 @@ impl Medidores {
             }
         }
         let (t, c) = match parte {
-            Some(p) => (format!("{:.0}%", p * 100.0), if p >= 0.9 { cor(VERMELHO, 1.0) } else { branco(0.94) }),
+            Some(p) => (if em_valor { valor(m.unidade, self.usado(m).unwrap_or(0.0)) } else { format!("{:.0}%", p * 100.0) }, if p >= 0.9 { cor(VERMELHO, 1.0) } else { branco(0.94) }),
             None => ("--".into(), branco(0.45)),
         };
-        ui.texto_meio(&t, cx, cy + 32.0, 12.5, MEDIO, c, COLUNA - 8.0);
+        // "US$ 12,50" precisa de letras menores para caber na coluna
+        let tam = (12.5 * (COLUNA - 8.0) / ui.tipos.larg(&t, 12.5, MEDIO)).clamp(9.5, 12.5);
+        ui.texto_meio(&t, cx, cy + 32.0, tam, MEDIO, c, COLUNA - 4.0);
     }
 
     /// Desenha o cartão aberto. Devolve onde ficou o trilho de ajustar, na janela, se há um.
@@ -1197,6 +1204,8 @@ impl Medidores {
                 }
                 y += 12.0;
                 escolha(ui, Ret::novo(18.0, y, w - 36.0, 30.0), &[(M::Lado(false), "Na esquerda", !cfg.medidores_direita), (M::Lado(true), "Na direita", cfg.medidores_direita)]);
+                y += 38.0;
+                escolha(ui, Ret::novo(18.0, y, w - 36.0, 30.0), &[(M::Mostra(true), "Valor gasto", cfg.medidores_valor), (M::Mostra(false), "Porcentagem", !cfg.medidores_valor)]);
                 let r = Ret::novo(8.0, y + 40.0, w - 16.0, 40.0);
                 if ui.zona(r, M::Recolhe) {
                     ui.caixa(r, 12.0, branco(0.07));

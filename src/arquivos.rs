@@ -19,7 +19,7 @@ use windows::Win32::System::LibraryLoader::*;
 use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
 use windows::Win32::System::Search::Common::*;
 use windows::Win32::System::Search::*;
-use windows::Win32::System::SystemServices::SFGAO_FOLDER;
+use windows::Win32::System::SystemServices::{SFGAO_FOLDER, SFGAO_STREAM};
 use windows::Win32::UI::Controls::{SetWindowTheme, MARGINS, WM_MOUSELEAVE};
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -31,6 +31,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::campo::{self, Campo};
 use crate::config::Config;
+use crate::dialogo::{Dialogo, Para};
 use crate::grafico::*;
 use crate::icones::Ico;
 use crate::sistema;
@@ -67,6 +68,12 @@ enum A {
     Fechar,
     Minimizar,
     Maximizar,
+    /// No lugar da janela de Abrir ou Salvar de um programa.
+    Nome,
+    Tipo,
+    Confirmar,
+    Cancelar,
+    DoWindows,
 }
 
 /// Jeitos de mostrar a pasta.
@@ -116,6 +123,10 @@ enum E {
     Quadro,
     Voltar,
     Avancar,
+    /// O que está marcado na lista mudou.
+    Marcou,
+    /// Escolheram um arquivo com dois cliques ou Enter.
+    Escolheu,
 }
 
 /// O que mexe com a lista do Windows: ela responde chamando esta janela de volta, e por isso só
@@ -133,6 +144,11 @@ enum Depois {
     Marcar(String),
     /// Mostra ou esconde a lista do Windows.
     Lista(bool),
+    /// A lista dos tipos de arquivo, aberta neste ponto.
+    Tipos(i32, i32),
+    /// Leva a escolha para a janela do programa.
+    Confirmar,
+    Reler,
 }
 
 thread_local! {
@@ -180,6 +196,128 @@ impl IExplorerBrowserEvents_Impl for Ouvinte_Impl {
         anotar(E::Falhou);
         Ok(())
     }
+}
+
+// ------------------------------------------------------------------ escolhendo para um programa
+
+/// O que a janela de Abrir ou Salvar do programa espera.
+struct Escolha {
+    d: Dialogo,
+    titulo: String,
+    botao: String,
+    nome: Campo,
+    foco: bool,
+    tipos: Vec<String>,
+    tipo: usize,
+    /// O clique já foi dado, e falta ver se a janela do programa fechou ou perguntou algo.
+    esperando: Option<Instant>,
+    perguntou: bool,
+    /// O teclado já foi para a lista, na chegada.
+    comecou: bool,
+}
+
+thread_local! {
+    /// Os finais de nome que aparecem na lista. Vazio: todos.
+    static SO_ESTES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    static SO_PASTAS: Cell<bool> = const { Cell::new(false) };
+}
+
+/// O serviço com que a lista procura quem a hospeda.
+const SID_HOSPEDE: GUID = GUID::from_u128(0x000214F1_0000_0000_C000_000000000046);
+
+/// A lista do Windows pergunta aqui o que mostrar, e avisa quando um arquivo é escolhido.
+#[implement(IServiceProvider, ICommDlgBrowser)]
+struct Porteiro;
+
+impl IServiceProvider_Impl for Porteiro_Impl {
+    fn QueryService(&self, qual: *const GUID, riid: *const GUID, saida: *mut *mut core::ffi::c_void) -> Result<()> {
+        unsafe {
+            *saida = std::ptr::null_mut();
+            if *qual != SID_HOSPEDE {
+                return Err(E_NOINTERFACE.into());
+            }
+            let eu: IServiceProvider = self.to_interface();
+            Interface::query(&eu, riid, saida).ok()
+        }
+    }
+}
+
+impl ICommDlgBrowser_Impl for Porteiro_Impl {
+    fn OnDefaultCommand(&self, v: Ref<'_, IShellView>) -> Result<()> {
+        let arquivo = v.as_ref().and_then(|v| v.cast::<IFolderView2>().ok()).is_some_and(|v| marcados(&v).iter().any(|p| p.is_file()));
+        if arquivo {
+            anotar(E::Escolheu);
+            return Ok(());
+        }
+        // as pastas a lista abre sozinha
+        Err(Error::from_hresult(S_FALSE))
+    }
+    fn OnStateChange(&self, _: Ref<'_, IShellView>, o_que: u32) -> Result<()> {
+        if o_que == CDBOSC_SELCHANGE {
+            anotar(E::Marcou);
+        }
+        Ok(())
+    }
+    fn IncludeObject(&self, v: Ref<'_, IShellView>, p: *const ITEMIDLIST) -> Result<()> {
+        let fora = || Error::from_hresult(S_FALSE);
+        let so_pastas = SO_PASTAS.get();
+        SO_ESTES.with(|e| {
+            let e = e.borrow();
+            if e.is_empty() && !so_pastas {
+                return Ok(());
+            }
+            let v: IFolderView = v.ok()?.cast()?;
+            let i: IShellItem = unsafe {
+                let pasta: IShellFolder = v.GetFolder()?;
+                SHCreateItemWithParent(None, &pasta, p)?
+            };
+            // um .zip se diz pasta, mas para um programa ele é um arquivo
+            let a = unsafe { i.GetAttributes(SFGAO_FOLDER | SFGAO_STREAM) }.unwrap_or_default();
+            if a.contains(SFGAO_FOLDER) && !a.contains(SFGAO_STREAM) {
+                return Ok(());
+            }
+            let n = nome_de(&i, SIGDN_PARENTRELATIVEPARSING).to_lowercase();
+            if !so_pastas && e.iter().any(|f| n.ends_with(f)) { Ok(()) } else { Err(fora()) }
+        })
+    }
+}
+
+impl Escolha {
+    fn nova(d: Dialogo) -> Escolha {
+        let (tipos, tipo) = d.tipos();
+        let mut e = Escolha { d, titulo: d.titulo(), botao: d.botao(), nome: Campo::default(), foco: d.para == Para::Salvar, tipos, tipo, esperando: None, perguntou: false, comecou: false };
+        e.escrever(&d.nome());
+        e.filtrar();
+        e
+    }
+
+    /// Põe um nome no campo, com o começo dele marcado: digitar troca o nome e mantém o final.
+    fn escrever(&mut self, s: &str) {
+        self.nome.letras = s.chars().collect();
+        let ponto = s.chars().count() - s.rsplit_once('.').map_or(0, |p| p.1.chars().count() + 1);
+        (self.nome.ancora, self.nome.cursor) = (0, ponto);
+    }
+
+    fn filtrar(&self) {
+        let v = match self.d.para {
+            Para::Pasta => vec![],
+            _ => self.tipos.get(self.tipo).map(|t| crate::dialogo::extensoes(t)).unwrap_or_default(),
+        };
+        SO_ESTES.with(|e| *e.borrow_mut() = v);
+        SO_PASTAS.set(self.d.para == Para::Pasta);
+    }
+
+    fn alto(&self) -> f32 {
+        if self.tipos.is_empty() { 60.0 } else { 98.0 }
+    }
+}
+
+/// Um endereço como a janela do programa escreve: um caminho, ou o nome de um dos lugares da lateral.
+fn pasta_escrita(s: &str) -> Option<IShellItem> {
+    if std::path::Path::new(s).is_dir() {
+        return item_de(s);
+    }
+    lugares().0.into_iter().find(|l| l.nome.eq_ignore_ascii_case(s)).map(|l| l.item)
 }
 
 // ------------------------------------------------------------------ lugares
@@ -371,6 +509,8 @@ struct Janela {
     peso: Option<Conta>,
     /// Arquivo para marcar assim que a pasta abrir.
     marcar: Option<String>,
+    /// Está no lugar da janela de Abrir ou Salvar de um programa.
+    escolha: Option<Escolha>,
     na_frente: bool,
     sujo: bool,
 }
@@ -403,11 +543,15 @@ fn lembrar() -> (Option<RECT>, Modo, i32) {
 }
 
 impl Janela {
-    fn nova(h: HWND, modo: Modo, icones: i32) -> Result<Janela> {
+    fn nova(h: HWND, modo: Modo, icones: i32, escolha: Option<Escolha>) -> Result<Janela> {
         unsafe {
             let inst = GetModuleHandleW(None)?;
             let caixa = CreateWindowExW(WINDOW_EX_STYLE(0), CAIXA, None, WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS, 0, 0, 10, 10, Some(h), None, Some(inst.into()), None)?;
             let lista: IExplorerBrowser = CoCreateInstance(&ExplorerBrowser, None, CLSCTX_INPROC_SERVER)?;
+            if escolha.is_some() {
+                let p: IServiceProvider = Porteiro.into();
+                IUnknown_SetSite(&lista, &p)?;
+            }
             let fs = FOLDERSETTINGS { ViewMode: modo.do_windows().0 as u32, fFlags: (FWF_AUTOARRANGE.0 | FWF_NOWEBVIEW.0 | FWF_NOCLIENTEDGE.0 | FWF_NOHEADERINALLVIEWS.0) as u32 };
             lista.Initialize(caixa, &RECT { left: 0, top: 0, right: 10, bottom: 10 }, Some(&fs))?;
             lista.SetOptions(EBO_NOBORDER | EBO_NOPERSISTVIEWSTATE)?;
@@ -453,6 +597,7 @@ impl Janela {
                 marcados: (vec![], Instant::now()),
                 peso: None,
                 marcar: None,
+                escolha,
                 na_frente: true,
                 sujo: true,
             };
@@ -482,7 +627,64 @@ impl Janela {
     /// Onde a lista do Windows fica, em pixels.
     fn lugar_da_lista(&self) -> RECT {
         let p = |v: f32| (v * self.e).round() as i32;
-        RECT { left: p(LADO), top: p(TOPO), right: self.larg, bottom: self.alt - p(PE) }
+        RECT { left: p(LADO), top: p(TOPO), right: self.larg, bottom: self.alt - p(PE + self.barra()) }
+    }
+
+    /// A altura da barra com o nome e os botões, se esta janela escolhe para um programa.
+    fn barra(&self) -> f32 {
+        self.escolha.as_ref().map_or(0.0, Escolha::alto)
+    }
+
+    /// O que está marcado vai para o campo do nome.
+    fn nomear(&mut self) {
+        let Some(v) = self.vista() else { return };
+        let Some(e) = &mut self.escolha else { return };
+        let m = marcados(&v);
+        let nome = |p: &std::path::PathBuf| p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        let quais: Vec<_> = m.iter().filter(|p| p.is_dir() == (e.d.para == Para::Pasta)).collect();
+        match quais[..] {
+            [] => return,
+            [p] => e.escrever(&nome(p)),
+            _ if e.d.para == Para::Abrir => e.escrever(&quais.iter().map(|p| format!("\"{}\"", nome(p))).collect::<Vec<_>>().join(" ")),
+            [p, ..] => e.escrever(&nome(p)),
+        }
+        self.sujo = true;
+    }
+
+    fn focar_nome(&mut self) {
+        if let Some(e) = &mut self.escolha {
+            e.foco = true;
+            (self.foco_busca, self.sujo) = (false, true);
+            unsafe {
+                let _ = SetFocus(Some(self.h));
+            }
+        }
+    }
+
+    /// Depois do clique: ou a janela do programa fechou, e esta fecha junto, ou ela perguntou algo.
+    fn acompanhar(&mut self) {
+        let Some(e) = &mut self.escolha else { return };
+        if !e.d.existe() {
+            unsafe {
+                let _ = PostMessageW(Some(self.h), WM_CLOSE, WPARAM(0), LPARAM(0));
+            }
+            return;
+        }
+        if !std::mem::replace(&mut e.comecou, true) && !e.foco {
+            depois(Depois::Focar);
+        }
+        let Some(t) = e.esperando else { return };
+        if e.d.perguntando() {
+            e.perguntou = true;
+        } else if e.perguntou || t.elapsed() > Duration::from_millis(1500) {
+            // a resposta foi não, ou o nome não serviu: volta para a pessoa escolher de novo
+            (e.esperando, e.perguntou) = (None, false);
+            unsafe {
+                let _ = ShowWindow(self.h, SW_SHOW);
+                let _ = SetForegroundWindow(self.h);
+            }
+            self.focar_nome();
+        }
     }
 
     fn medir(&mut self) {
@@ -614,8 +816,15 @@ impl Janela {
                 if let Some(z) = self.apertada.filter(|z| z.arrasta) {
                     self.arrastar(z, x);
                 }
-                if self.apertada.map(|z| z.acao) == Some(A::Busca) {
-                    self.focar_busca();
+                match self.apertada.map(|z| z.acao) {
+                    Some(A::Busca) => self.focar_busca(),
+                    Some(A::Nome) => {
+                        self.focar_nome();
+                        if let Some(e) = &mut self.escolha {
+                            (e.nome.ancora, e.nome.cursor) = (0, e.nome.letras.len());
+                        }
+                    }
+                    _ => {}
                 }
                 self.sujo = true;
             }
@@ -628,6 +837,11 @@ impl Janela {
                 } else if z.is_some_and(|z| z.arrasta) {
                     self.guardar();
                 }
+            }
+            E::Marcou => self.nomear(),
+            E::Escolheu => {
+                self.nomear();
+                depois(Depois::Confirmar);
             }
             E::Dois => unsafe {
                 let _ = ShowWindow(self.h, if IsZoomed(self.h).as_bool() { SW_RESTORE } else { SW_MAXIMIZE });
@@ -645,12 +859,26 @@ impl Janela {
                 let r = self.busca.letra(c);
                 self.resposta(r);
             }
-            E::Letra(_) => {}
+            E::Letra(c) => {
+                if let Some(e) = self.escolha.as_mut().filter(|e| e.foco) {
+                    e.nome.letra(c);
+                    self.sujo = true;
+                }
+            }
             E::Tecla(k) if self.foco_busca => {
                 let r = self.busca.tecla(k);
                 self.resposta(r);
             }
-            E::Tecla(_) => {}
+            E::Tecla(k) => {
+                if let Some(e) = self.escolha.as_mut().filter(|e| e.foco) {
+                    self.sujo = true;
+                    match e.nome.tecla(k) {
+                        campo::Pedido::Enviar => depois(Depois::Confirmar),
+                        campo::Pedido::Sair => e.d.cancelar(),
+                        _ => {}
+                    }
+                }
+            }
             E::Foco(sim) => {
                 self.na_frente = sim;
                 if sim {
@@ -688,7 +916,8 @@ impl Janela {
                 if self.na_frente {
                     self.contar();
                 }
-                self.sujo |= self.foco_busca;
+                self.acompanhar();
+                self.sujo |= self.foco_busca || self.escolha.as_ref().is_some_and(|e| e.foco);
             }
             E::Quadro => {
                 let dt = self.animando.replace(Instant::now()).map_or(0.016, |t| t.elapsed().as_secs_f32().min(0.05));
@@ -718,6 +947,9 @@ impl Janela {
 
     fn focar_busca(&mut self) {
         self.foco_busca = true;
+        if let Some(e) = &mut self.escolha {
+            e.foco = false;
+        }
         self.sujo = true;
         unsafe {
             let _ = SetFocus(Some(self.h));
@@ -829,6 +1061,22 @@ impl Janela {
             A::Mais => depois(Depois::Menu(x, y)),
             A::PastaNova => depois(Depois::PastaNova),
             A::Limpar => self.limpar_busca(),
+            A::Fechar | A::Cancelar if self.escolha.is_some() => {
+                if let Some(e) = &self.escolha {
+                    e.d.cancelar();
+                }
+            }
+            A::Confirmar => depois(Depois::Confirmar),
+            A::Tipo => depois(Depois::Tipos(x, y)),
+            A::DoWindows => {
+                if let Some(e) = &self.escolha {
+                    crate::dialogo::esconder(e.d.h, false);
+                    let _ = unsafe { SetForegroundWindow(e.d.h) };
+                }
+                self.escolha = None;
+                let _ = unsafe { PostMessageW(Some(self.h), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+            }
+            A::Nome | A::Cancelar => {}
             A::Fechar => unsafe {
                 let _ = PostMessageW(Some(self.h), WM_CLOSE, WPARAM(0), LPARAM(0));
             },
@@ -859,13 +1107,17 @@ impl Janela {
             t.bytes().fill(0);
             let mut ui: Ui<A> = Ui::nova(t.pix(), e, 0.0, 0.0, self.mouse, &self.tipos);
             ui.claro = !self.escuro;
-            self.lateral(&mut ui, h);
+            let toda = h;
+            let h = h - self.barra();
+            self.lateral(&mut ui, toda);
             ui.apagar(Ret::novo(LADO, 0.0, w - LADO + 1.0, TOPO), cor(self.fundo(), 1.0));
             ui.apagar(Ret::novo(LADO, h - PE, w - LADO + 1.0, PE + 1.0), cor(self.fundo(), 1.0));
             ui.apagar(Ret::novo(LADO, TOPO, w - LADO + 1.0, h - TOPO - PE), cor(self.fundo(), 1.0));
-            ui.caixa(Ret::novo(LADO, 0.0, 1.0 / e, h), 0.0, self.tinta(if self.escuro { 0.10 } else { 0.12 }));
+            ui.apagar(Ret::novo(LADO, h, w - LADO + 1.0, toda - h + 1.0), cor(self.fundo(), 1.0));
+            ui.caixa(Ret::novo(LADO, 0.0, 1.0 / e, toda), 0.0, self.tinta(if self.escuro { 0.10 } else { 0.12 }));
             self.alto(&mut ui, w);
             self.pe(&mut ui, w, h);
+            self.embaixo(&mut ui, w, h);
             if let Some(x) = &self.espaco {
                 x.desenhar(&mut ui, Ret::novo(LADO + 1.0, TOPO, w - LADO - 1.0, h - TOPO - PE), |a| self.tinta(a), self.acento);
             }
@@ -976,7 +1228,50 @@ impl Janela {
             }
             ui.icone(i, q.cx(), cy, 14.0, self.tinta(if este { 0.95 } else { 0.6 }));
         }
-        ui.texto(&self.nome, LADO + 80.0, cy, 15.0, FORTE, self.tinta(0.96), (r.x - LADO - 96.0).max(20.0));
+        let titulo = self.escolha.as_ref().map_or(&self.nome, |e| &e.titulo);
+        ui.texto(titulo, LADO + 80.0, cy, 15.0, FORTE, self.tinta(0.96), (r.x - LADO - 96.0).max(20.0));
+    }
+
+    /// O nome, o tipo e os botões de quem escolhe para um programa. `y` é onde a barra começa.
+    fn embaixo(&self, ui: &mut Ui<A>, w: f32, y: f32) {
+        let Some(e) = &self.escolha else { return };
+        ui.caixa(Ret::novo(LADO + 1.0, y, w - LADO, 1.0 / self.e), 0.0, self.tinta(0.10));
+        let (x0, bw) = (LADO + 16.0, 108.0);
+        let um_so = e.tipos.is_empty();
+        let direita = w - 16.0;
+        let fim = if um_so { direita - 2.0 * bw - 20.0 } else { direita };
+        let campo = x0 + 48.0;
+        ui.texto(if e.d.para == Para::Pasta { "Pasta" } else { "Nome" }, x0, y + 30.0, 12.5, MEDIO, self.tinta(0.6), 48.0);
+        let r = Ret::novo(campo, y + 14.0, (fim - campo).max(80.0), 32.0);
+        ui.caixa(r, 10.0, self.tinta(if e.foco { 0.12 } else { 0.08 }));
+        if e.foco {
+            ui.contorno(r, 10.0, 1.5 * self.e, cor(self.acento, 0.9));
+        }
+        let pisca = e.foco.then(|| unsafe { windows::Win32::System::SystemInformation::GetTickCount64() } % 1060 < 560);
+        ui.campo(Ret::novo(r.x + 12.0, r.y, r.w - 24.0, r.h), &e.nome, "Nome do arquivo", 13.5, pisca, self.acento, A::Nome);
+        let by = if um_so { y + 14.0 } else { y + 54.0 };
+        if let Some(t) = e.tipos.get(e.tipo) {
+            ui.texto("Tipo", x0, by + 16.0, 12.5, MEDIO, self.tinta(0.6), 48.0);
+            let q = Ret::novo(campo, by, (direita - 2.0 * bw - 60.0 - campo).max(80.0), 32.0);
+            let s = ui.zona(q, A::Tipo);
+            ui.caixa(q, 10.0, self.tinta(if s { 0.12 } else { 0.08 }));
+            ui.texto(t, q.x + 12.0, q.cy(), 13.0, NORMAL, self.tinta(0.92), q.w - 40.0);
+            ui.icone(Ico::SetaBaixo, q.x + q.w - 16.0, q.cy(), 10.0, self.tinta(0.55));
+            // para o que só a janela do Windows tem
+            let o = Ret::novo(direita - 2.0 * bw - 48.0, by + 1.0, 30.0, 30.0);
+            if ui.zona(o, A::DoWindows) {
+                ui.caixa(o, 9.0, self.tinta(0.10));
+            }
+            ui.icone(Ico::Janela, o.cx(), o.cy(), 14.0, self.tinta(0.5));
+        }
+        let b = Ret::novo(direita - bw, by, bw, 32.0);
+        let s = ui.zona(b, A::Confirmar);
+        ui.caixa(b, 16.0, cor(self.acento, if s { 1.0 } else { 0.92 }));
+        ui.texto_meio(&e.botao, b.cx(), b.cy(), 13.0, FORTE, cor(tinta_sobre(self.acento), 1.0), bw - 12.0);
+        let b = Ret::novo(direita - 2.0 * bw - 8.0, by, bw, 32.0);
+        let s = ui.zona(b, A::Cancelar);
+        ui.caixa(b, 16.0, self.tinta(if s { 0.18 } else { 0.11 }));
+        ui.texto_meio("Cancelar", b.cx(), b.cy(), 13.0, MEDIO, self.tinta(0.92), bw - 12.0);
     }
 
     fn pe(&self, ui: &mut Ui<A>, w: f32, h: f32) {
@@ -1134,6 +1429,39 @@ fn fazer(d: Depois) {
                     let _ = SetFocus(Some(h));
                 }
             }
+            Depois::Reler => {
+                if let Ok(v) = lista.GetCurrentView::<IShellView>() {
+                    let _ = v.Refresh();
+                }
+            }
+            Depois::Tipos(x, y) => {
+                let Some(Some((d, tipos, tipo))) = com(|j| j.escolha.as_ref().map(|e| (e.d, e.tipos.clone(), e.tipo))) else { return };
+                let Ok(m) = CreatePopupMenu() else { return };
+                for (n, t) in tipos.iter().enumerate() {
+                    let _ = AppendMenuW(m, if n == tipo { MF_STRING | MF_CHECKED } else { MF_STRING }, n + 1, &HSTRING::from(t.replace('&', "&&")));
+                }
+                let mut p = POINT { x, y };
+                let _ = ClientToScreen(h, &mut p);
+                let r = meu_menu(h, m, (p.x, p.y), false, &|_, _, _| {}, &|_| (None, false));
+                let _ = DestroyMenu(m);
+                if let Some(n) = r.map(|n| n as usize - 1).filter(|n| *n != tipo) {
+                    // o final do nome pode mudar com o tipo: quem sabe é a janela do programa
+                    let escrito = com(|j| j.escolha.as_ref().map(|e| e.nome.texto())).flatten().unwrap_or_default();
+                    d.escrever(&escrito);
+                    d.mudar_tipo(n);
+                    let novo = d.nome();
+                    com(|j| {
+                        if let Some(e) = &mut j.escolha {
+                            e.tipo = n;
+                            e.filtrar();
+                            e.escrever(&novo);
+                        }
+                        j.sujo = true;
+                    });
+                    depois(Depois::Reler);
+                }
+            }
+            Depois::Confirmar => confirmar(h, pasta),
             Depois::Focar if !IsWindowVisible(caixa).as_bool() => {}
             Depois::Focar => {
                 if let Ok(v) = lista.GetCurrentView::<IShellView>() {
@@ -1142,6 +1470,46 @@ fn fazer(d: Depois) {
             }
         }
     }
+}
+
+/// Leva a escolha para a janela do programa e some até saber o que ela achou.
+fn confirmar(h: HWND, pasta: Option<String>) {
+    let Some(Some((d, escrito))) = com(|j| j.escolha.as_ref().filter(|e| e.esperando.is_none()).map(|e| (e.d, e.nome.texto().trim().to_string()))) else { return };
+    let aqui = pasta.map(std::path::PathBuf::from);
+    let inteiro = |n: &str| match &aqui {
+        Some(p) => p.join(n).to_string_lossy().to_string(),
+        None => n.to_string(),
+    };
+    let o_que = match d.para {
+        Para::Pasta if escrito.is_empty() => match &aqui {
+            Some(p) => p.to_string_lossy().to_string(),
+            None => return,
+        },
+        _ if escrito.is_empty() => return,
+        // vários: cada um entre aspas
+        Para::Abrir if escrito.contains('"') => escrito.split('"').map(str::trim).filter(|n| !n.is_empty()).map(|n| format!("\"{}\"", inteiro(n))).collect::<Vec<_>>().join(" "),
+        // o nome de uma pasta só entra nela
+        p => {
+            let c = inteiro(&escrito);
+            if p != Para::Pasta && std::path::Path::new(&c).is_dir() {
+                if let Some(i) = item_de(&c) {
+                    depois(Depois::Ir(i));
+                }
+                return;
+            }
+            c
+        }
+    };
+    com(|j| {
+        if let Some(e) = &mut j.escolha {
+            e.esperando = Some(Instant::now());
+        }
+    });
+    crate::registro::detalhar(|| format!("escolha para {:?}: {} caminhos", d.para, o_que.matches('"').count().max(2) / 2));
+    unsafe {
+        let _ = ShowWindow(h, SW_HIDE);
+    }
+    d.confirmar(&o_que);
 }
 
 /// Os caminhos do que está marcado na lista.
@@ -1397,7 +1765,12 @@ fn escurecer_lista(h: HWND) {
         let c = crate::janelas_abertas::classe(h);
         let tema = match c.as_str() {
             "SysListView32" | "SysHeader32" => w!("ItemsView"),
-            "DirectUIHWND" | "SHELLDLL_DefView" | "ScrollBar" => w!("Explorer"),
+            "ScrollBar" => w!("Explorer"),
+            // com outro tema, os arquivos marcados perdem o destaque
+            "SHELLDLL_DefView" | "DirectUIHWND" => {
+                permitir_escuro(h);
+                return true.into();
+            }
             _ => return true.into(),
         };
         unsafe {
@@ -1605,7 +1978,8 @@ unsafe extern "system" fn procedimento(h: HWND, m: u32, w: WPARAM, l: LPARAM) ->
         WM_SETTINGCHANGE | WM_THEMECHANGED | WM_DWMCOLORIZATIONCOLORCHANGED => anotar(E::Tema),
         WM_TIMER => anotar(if w.0 == 2 { E::Quadro } else { E::Relogio }),
         WM_CLOSE => {
-            com(|j| j.guardar());
+            // no lugar da de um programa, o tamanho e o canto não são os dela
+            com(|j| if j.escolha.is_none() { j.guardar() });
             unsafe {
                 let _ = DestroyWindow(h);
             }
@@ -1642,6 +2016,24 @@ fn seguir_mouse(h: HWND, f: TRACKMOUSEEVENT_FLAGS) {
 
 /// Atalhos da janela. Devolve `true` se a tecla já foi usada.
 fn atalho(m: &MSG) -> bool {
+    // escolhendo para um programa, Esc desiste, e Enter em uma pasta de escolher pasta confirma
+    if m.message == WM_KEYDOWN {
+        let k = VIRTUAL_KEY(m.wParam.0 as u16);
+        let solto = com(|j| j.escolha.as_ref().is_some_and(|e| !e.foco) && !j.foco_busca).unwrap_or(false);
+        if solto && k == VK_ESCAPE && com(|j| j.h) != Some(m.hwnd) && crate::janelas_abertas::classe(m.hwnd) != "Edit" {
+            com(|j| j.escolha.as_ref().map(|e| e.d.cancelar()));
+            return true;
+        }
+        if k == VK_TAB && com(|j| j.escolha.as_ref().is_some_and(|e| e.foco)).unwrap_or(false) {
+            com(|j| {
+                if let Some(e) = &mut j.escolha {
+                    (e.foco, j.sujo) = (false, true);
+                }
+            });
+            depois(Depois::Focar);
+            return true;
+        }
+    }
     let seg = |k: VIRTUAL_KEY| unsafe { GetKeyState(k.0 as i32) } < 0;
     let k = VIRTUAL_KEY(m.wParam.0 as u16);
     match (m.message, seg(VK_CONTROL), seg(VK_MENU), k) {
@@ -1666,19 +2058,36 @@ fn atalho(m: &MSG) -> bool {
     true
 }
 
-pub fn abrir(alvo: Option<&str>, marcar: Option<&str>) {
+/// No lugar da janela de Abrir ou Salvar de outro programa. Se algo der errado, a do Windows volta.
+pub fn escolher(h: isize) {
+    preparar();
+    let h = HWND(h as *mut _);
+    let r = crate::dialogo::reconhecer(h).ok_or(Error::from(E_INVALIDARG)).and_then(|d| rodar(None, None, Some(d)));
+    if let Err(e) = r {
+        crate::log!("no lugar da janela de escolher: {e}");
+    }
+    crate::dialogo::esconder(h, false);
+    unsafe {
+        OleUninitialize();
+    }
+}
+
+fn preparar() {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         // para a dock e o Alt+Tab, é a mesma família do Explorador que está preso na barra
         let _ = SetCurrentProcessExplicitAppUserModelID(w!("Microsoft.Windows.Explorer"));
         if let Err(e) = OleInitialize(None) {
             crate::log!("arquivos: {e}");
-            return;
         }
     }
     crate::registro::abrir("arquivos.log");
     std::panic::set_hook(Box::new(|p| crate::log!("arquivos parou: {p}")));
-    if let Err(e) = rodar(alvo.filter(|a| !a.is_empty()), marcar) {
+}
+
+pub fn abrir(alvo: Option<&str>, marcar: Option<&str>) {
+    preparar();
+    if let Err(e) = rodar(alvo.filter(|a| !a.is_empty()), marcar, None) {
         crate::log!("arquivos não abriu: {e}");
     }
     unsafe {
@@ -1686,7 +2095,7 @@ pub fn abrir(alvo: Option<&str>, marcar: Option<&str>) {
     }
 }
 
-fn rodar(alvo: Option<&str>, marcar: Option<&str>) -> Result<()> {
+fn rodar(alvo: Option<&str>, marcar: Option<&str>, escolha: Option<Dialogo>) -> Result<()> {
     unsafe {
         programa_escuro();
         let inst = GetModuleHandleW(None)?;
@@ -1707,9 +2116,9 @@ fn rodar(alvo: Option<&str>, marcar: Option<&str>) -> Result<()> {
         let (onde, modo, icones) = lembrar();
         let m = crate::janela::Monitor::principal();
         let (w, a) = ((1060.0 * m.escala) as i32, (660.0 * m.escala) as i32);
-        let r = onde.unwrap_or(RECT { left: m.cx() - w / 2, top: (m.livre.top + m.livre.bottom - a) / 2, right: m.cx() + w / 2, bottom: (m.livre.top + m.livre.bottom + a) / 2 });
+        let r = onde.filter(|_| escolha.is_none()).unwrap_or(RECT { left: m.cx() - w / 2, top: (m.livre.top + m.livre.bottom - a) / 2, right: m.cx() + w / 2, bottom: (m.livre.top + m.livre.bottom + a) / 2 });
         // cada janela nova abre um pouco ao lado da que já estava aberta
-        let n = if FindWindowW(CLASSE, None).is_ok() { (28.0 * m.escala) as i32 } else { 0 };
+        let n = if escolha.is_none() && FindWindowW(CLASSE, None).is_ok() { (28.0 * m.escala) as i32 } else { 0 };
         let h = CreateWindowExW(
             WINDOW_EX_STYLE(0),
             CLASSE,
@@ -1719,20 +2128,22 @@ fn rodar(alvo: Option<&str>, marcar: Option<&str>) -> Result<()> {
             r.top + n,
             r.right - r.left,
             r.bottom - r.top,
-            None,
+            // presa à do programa: fica sempre na frente dela e fecha junto
+            escolha.map(|d| d.h),
             None,
             Some(inst.into()),
             None,
         )?;
         permitir_escuro(h);
         ESCALA.set(GetDpiForWindow(h).max(96) as f32 / 96.0);
-        let j = Janela::nova(h, modo, icones)?;
+        let j = Janela::nova(h, modo, icones, escolha.map(Escolha::nova))?;
         let (lista, io) = (j.lista.clone(), j.lista.cast::<IInputObject>()?);
         J.with(|x| *x.borrow_mut() = Some(j));
         // refaz a moldura já sem a barra de título
         let f = SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
         let _ = SetWindowPos(h, None, 0, 0, 0, 0, f);
-        let ini = alvo.and_then(item_de).or_else(|| SHGetKnownFolderItem(&FOLDERID_Downloads, KF_FLAG_DEFAULT, None).ok());
+        let da_outra = escolha.and_then(|d| d.pasta()).and_then(|p| pasta_escrita(&p));
+        let ini = da_outra.or_else(|| alvo.and_then(item_de)).or_else(|| SHGetKnownFolderItem(&FOLDERID_Downloads, KF_FLAG_DEFAULT, None).ok());
         if let Some(i) = ini {
             depois(Depois::Ir(i));
         }
@@ -1747,7 +2158,10 @@ fn rodar(alvo: Option<&str>, marcar: Option<&str>) -> Result<()> {
         }
         let _ = ShowWindow(h, SW_SHOW);
         let _ = SetForegroundWindow(h);
-        SetTimer(Some(h), 1, 350, None);
+        SetTimer(Some(h), 1, if escolha.is_some() { 150 } else { 350 }, None);
+        if escolha.is_some_and(|d| d.para == Para::Salvar) {
+            com(|j| j.focar_nome());
+        }
 
         let mut m = MSG::default();
         loop {

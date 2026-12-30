@@ -20,6 +20,7 @@ mod composicao;
 mod config;
 mod cristal;
 mod cursor;
+mod dialogo;
 mod dock;
 mod expediente;
 mod formas;
@@ -104,6 +105,8 @@ const LISTA: usize = 3;
 /// Uma vez só, depois de uma janela deixar de estar maximizada: pode ser um vídeo indo para a tela
 /// cheia, que não faz barulho.
 const RESTAUROU: usize = 4;
+/// Uma janela de Abrir ou Salvar ainda está se montando: olhar de novo.
+const ESCOLHA: usize = 61;
 
 /// Teclas de volume do teclado, com e sem Shift, Ctrl ou Alt apertados junto.
 /// Ctrl+Shift+Espaço, para falar com o assistente.
@@ -296,6 +299,11 @@ fn main() {
     }
     if args.get(1).is_some_and(|m| m == "--claude") {
         return ponte::servir();
+    }
+    if let (Some(m), Some(h)) = (args.get(1), args.get(2)) {
+        if m == "--escolher" {
+            return arquivos::escolher(h.parse().unwrap_or(0));
+        }
     }
     if args.get(1).is_some_and(|m| m == "--uso-claude") {
         return medidores::uso_do_claude();
@@ -492,6 +500,9 @@ struct Cais {
     /// Ele já leu, nesta resposta, algo que outra pessoa pode ter escrito: títulos, nomes ou a tela.
     ia_leu: bool,
     lembretes: Vec<(Instant, String)>,
+    /// As janelas de Abrir e Salvar já resolvidas, e a que ainda está se montando, com as tentativas.
+    escolhas: Vec<HWND>,
+    escolha: (HWND, u32),
     /// O painel dos anéis, quando a pessoa quer ele na tela.
     medidores: Option<medidores::Medidores>,
     /// O farolzinho, quando a pessoa quer ele na tela.
@@ -617,6 +628,8 @@ impl Cais {
             ia_espera: Default::default(),
             ia_leu: false,
             lembretes: vec![],
+            escolhas: vec![],
+            escolha: (HWND::default(), 0),
             medidores: None,
             faro: None,
             faro_avisou: vec![],
@@ -843,6 +856,64 @@ impl Cais {
         }
         self.ilha.contar_do_claude(&self.est);
         self.rever_luz();
+    }
+
+    /// Um programa abriu a janela de Abrir ou de Salvar? A do Cais entra no lugar dela.
+    fn ver_escolha(&mut self) {
+        let h = unsafe { GetForegroundWindow() };
+        let central = Some(self.central);
+        unsafe {
+            let _ = KillTimer(central, ESCOLHA);
+        }
+        self.escolhas.retain(|h| unsafe { IsWindow(Some(*h)) }.as_bool());
+        if !self.est.cfg.escolher || self.escolhas.contains(&h) || janelas_abertas::classe(h) != "#32770" {
+            return;
+        }
+        let mut p = 0;
+        unsafe { GetWindowThreadProcessId(h, Some(&mut p)) };
+        // as que o próprio Cais abre ficam como são
+        let nossa = apps::arquivo_de(&apps::processo(p).exe).eq_ignore_ascii_case("cais.exe");
+        if !nossa && dialogo::reconhecer(h).is_none() {
+            // ela vem para a frente antes de ter tudo dentro
+            self.escolha = (h, if self.escolha.0 == h { self.escolha.1 + 1 } else { 0 });
+            if self.escolha.1 < 40 {
+                unsafe {
+                    SetTimer(central, ESCOLHA, 40, None);
+                }
+                return;
+            }
+        }
+        self.escolhas.push(h);
+        if nossa || self.escolha == (h, 40) {
+            return;
+        }
+        let Ok(eu) = std::env::current_exe() else { return };
+        if !dialogo::esconder(h, true) {
+            dialogo::esconder(h, false);
+            return;
+        }
+        match std::process::Command::new(eu).args(["--escolher", &(h.0 as isize).to_string()]).spawn() {
+            Ok(mut f) => {
+                unsafe {
+                    let _ = AllowSetForegroundWindow(f.id());
+                }
+                // aconteça o que acontecer com ela, a do Windows não pode ficar invisível
+                let h = h.0 as isize;
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_secs(4));
+                    if matches!(f.try_wait(), Ok(None)) && !dialogo::substituida(HWND(h as *mut _)) {
+                        log!("escolher: a do Cais não apareceu");
+                        let _ = f.kill();
+                    }
+                    let _ = f.wait();
+                    dialogo::esconder(HWND(h as *mut _), false);
+                });
+            }
+            Err(e) => {
+                log!("escolher: {e}");
+                dialogo::esconder(h, false);
+            }
+        }
     }
 
     fn rever_medidores(&mut self) {
@@ -2025,7 +2096,11 @@ impl Cais {
                     }
                 }
             },
-            Ev::JanelasMudaram => self.conferir = true,
+            Ev::Relogio(ESCOLHA) => self.ver_escolha(),
+            Ev::JanelasMudaram => {
+                self.conferir = true;
+                self.ver_escolha();
+            }
             Ev::Arrasto(h) => self.botoes.arrastando(h),
             Ev::Move(h, x, y) if self.botoes.dono(h) => self.botoes.moveu(h, x, y),
             Ev::Sai(h) if self.botoes.dono(h) => self.botoes.saiu(h),

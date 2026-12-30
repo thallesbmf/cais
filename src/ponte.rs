@@ -181,6 +181,16 @@ fn manifesto() -> String {
     .to_string()
 }
 
+/// O Windows sabe com que programa abrir um arquivo assim?
+pub fn tem_dono(fim: &str) -> bool {
+    use windows::core::{HSTRING, PWSTR};
+    use windows::Win32::UI::Shell::{AssocQueryStringW, ASSOCF_NOTRUNCATE, ASSOCSTR_EXECUTABLE};
+    let (mut b, mut n) = ([0u16; 1024], 1024u32);
+    let r = unsafe { AssocQueryStringW(ASSOCF_NOTRUNCATE, ASSOCSTR_EXECUTABLE, &HSTRING::from(fim), None, Some(PWSTR(b.as_mut_ptr())), &mut n) };
+    // sem dono, ele responde com a janela "Abrir com"
+    r.is_ok() && !String::from_utf16_lossy(&b[..(n as usize).min(1024)]).to_lowercase().contains("openwith.exe")
+}
+
 /// Monta o complemento, com uma cópia deste programa dentro, e abre. Quem instala é o app do Claude,
 /// depois de mostrar o que é e de a pessoa aceitar.
 pub fn conectar() -> std::io::Result<()> {
@@ -188,7 +198,12 @@ pub fn conectar() -> std::io::Result<()> {
     let pacote = zip(&[("manifest.json", manifesto().as_bytes()), ("icon.png", include_bytes!("../recursos/cais.png")), ("server/cais.exe", &eu)]);
     let onde = std::env::temp_dir().join("Cais para o Claude.mcpb");
     std::fs::write(&onde, pacote)?;
-    sistema::abrir(&onde.to_string_lossy(), "");
+    if tem_dono(".mcpb") {
+        sistema::abrir(&onde.to_string_lossy(), "");
+    } else {
+        // o app do Claude nem sempre conta ao Windows que abre este arquivo: a pessoa escolhe nele
+        sistema::mostrar_na_pasta(&onde.to_string_lossy());
+    }
     Ok(())
 }
 

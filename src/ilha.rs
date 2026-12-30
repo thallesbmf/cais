@@ -37,7 +37,7 @@ const MARGEM: f32 = 44.0;
 const LARG_OBRA: f32 = 230.0;
 const MEIO_CLAUDE: f32 = 18.0;
 /// Chaves de ligar e desligar nos ajustes.
-const CHAVES: usize = 44;
+const CHAVES: usize = 45;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Painel {
@@ -111,6 +111,7 @@ pub enum Ajuste {
     CursorEspera,
     Arquivos,
     ArquivosMenu,
+    Escolher,
     Troca,
     TrocaJeito(Jeito),
     Visao,
@@ -264,6 +265,8 @@ pub struct Ilha {
     titulo_ate: Option<Instant>,
     /// O complemento do app do Claude foi aberto agora há pouco.
     conectou: bool,
+    /// O Windows não sabe que o complemento é do app do Claude: a pessoa instala por dentro dele.
+    sem_dono: bool,
     /// O Claude começou ou terminou: até quando a ilha aparece mesmo com uma janela em cima.
     espia_ate: Option<Instant>,
     /// 1 = encostada no alto da tela.
@@ -352,6 +355,7 @@ impl Ilha {
             titulo_ate: None,
             espia_ate: None,
             conectou: false,
+            sem_dono: false,
             grude: Suave::nova(0.0, 14.0),
             topo: VAO,
             barras: [0.16; 4],
@@ -443,7 +447,7 @@ impl Ilha {
                 match self.aba {
                     Aba::Ilha => 658.0,
                     Aba::Dock => 722.0,
-                    Aba::Janelas => 702.0,
+                    Aba::Janelas => 756.0,
                     Aba::Mouse => 588.0,
                     Aba::Notas => 384.0,
                     Aba::Widgets => 556.0,
@@ -632,6 +636,7 @@ impl Ilha {
             c.claude_ilha,
             c.medidores,
             c.arquivos_menu,
+            c.escolher,
         ]
     }
 
@@ -1049,6 +1054,7 @@ impl Ilha {
                     Ajuste::DockAvisos => est.cfg.dock_avisos ^= true,
                     Ajuste::Troca => est.cfg.troca ^= true,
                     Ajuste::Visao => est.cfg.visao ^= true,
+                    Ajuste::Escolher => est.cfg.escolher ^= true,
                     Ajuste::ArquivosMenu => est.cfg.arquivos_menu ^= true,
                     Ajuste::Medidores => est.cfg.medidores ^= true,
                     Ajuste::ClaudeLuz => {
@@ -1057,7 +1063,7 @@ impl Ilha {
                     }
                     Ajuste::ClaudeConectar => {
                         match crate::ponte::conectar() {
-                            Ok(()) => self.conectou = true,
+                            Ok(()) => (self.conectou, self.sem_dono) = (true, !crate::ponte::tem_dono(".mcpb")),
                             Err(e) => crate::log!("complemento do Claude: {e}"),
                         }
                         self.sujo = true;
@@ -1663,7 +1669,7 @@ impl Ilha {
             Aba::Ia if c.faro => &[
                 (40, Ajuste::ClaudeLuz, "Luz quando o Claude trabalha", "Corre pela beirada da tela enquanto ele mexe neste PC"),
                 (41, Ajuste::ClaudeIlha, "Claude na ilha", "O ícone do app, e o que ele está fazendo"),
-                (0, Ajuste::ClaudeConectar, "Ligar ao app do Claude", if self.conectou { "Agora clique em Instalar, na janela que o Claude abriu" } else { "Para ele avisar sozinho quando mexer neste PC" }),
+                (0, Ajuste::ClaudeConectar, "Ligar ao app do Claude", if self.conectou && self.sem_dono { "No Claude: Configurações, Aplicativo para desktop, Extensões, Instalar" } else if self.conectou { "Agora clique em Instalar, na janela que o Claude abriu" } else { "Para ele avisar sozinho quando mexer neste PC" }),
                 (30, Ajuste::Ia, "Assistente", "Ctrl+Shift+Espaço abre de qualquer lugar"),
                 (31, Ajuste::Faro, "Faro na tela", "Clique nele para conversar; arraste para onde quiser"),
                 (32, Ajuste::FaroGracas, "Fazer graça de vez em quando", ""),
@@ -1672,7 +1678,7 @@ impl Ilha {
             Aba::Ia => &[
                 (40, Ajuste::ClaudeLuz, "Luz quando o Claude trabalha", "Corre pela beirada da tela enquanto ele mexe neste PC"),
                 (41, Ajuste::ClaudeIlha, "Claude na ilha", "O ícone do app, e o que ele está fazendo"),
-                (0, Ajuste::ClaudeConectar, "Ligar ao app do Claude", if self.conectou { "Agora clique em Instalar, na janela que o Claude abriu" } else { "Para ele avisar sozinho quando mexer neste PC" }),
+                (0, Ajuste::ClaudeConectar, "Ligar ao app do Claude", if self.conectou && self.sem_dono { "No Claude: Configurações, Aplicativo para desktop, Extensões, Instalar" } else if self.conectou { "Agora clique em Instalar, na janela que o Claude abriu" } else { "Para ele avisar sozinho quando mexer neste PC" }),
                 (30, Ajuste::Ia, "Assistente", "Ctrl+Shift+Espaço abre de qualquer lugar"),
                 (31, Ajuste::Faro, "Faro na tela", "Um farolzinho que conversa e ajuda"),
             ],
@@ -1710,6 +1716,7 @@ impl Ilha {
             Aba::Janelas => &[
                 (17, Ajuste::Arquivos, "Janela de Arquivos do Cais", "Na dock e em Windows+E, no lugar do Explorador"),
                 (43, Ajuste::ArquivosMenu, "Menu do botão direito do Cais", "Na janela de Arquivos, com as mesmas opções do Windows"),
+                (44, Ajuste::Escolher, "Abrir e Salvar do Cais", "No lugar da janela que os programas abrem para escolher um arquivo"),
                 (39, Ajuste::Visao, "Windows+Tab do Cais", "Todas as janelas espalhadas na tela, como no Mac"),
                 (20, Ajuste::Troca, "Alt+Tab do Cais", "Em jogo de tela cheia continua o do Windows"),
                 (12, Ajuste::Botoes, "Bolinhas nas janelas", "No lugar de minimizar, maximizar e fechar"),
