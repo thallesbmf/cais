@@ -129,6 +129,8 @@ impl Cais {
     /// Mais um pedaço da conversa chegou.
     pub(crate) fn passo_do_claude(&mut self, p: Passo) {
         match p {
+            // quem anota é o dono dos medidores, antes de chegar aqui
+            claude::Passo::Gasto(_) => {}
             Passo::Texto(t) => self.ilha.ia_disse(&t),
             Passo::Usar { id, nome, args } => self.usar(id, nome, args),
             Passo::Fim => {

@@ -65,6 +65,8 @@ pub enum Nova {
     Mare(i32),
     /// O Windows aceitou, ou não, a foto dela na tela de bloqueio dele.
     Foto(bool),
+    /// Quanto a OpenAI disse que foi gasto no mês, ou por que não disse.
+    OpenAi(std::result::Result<f64, String>),
     /// Uma cópia de um pedaço da tela, pedida pelas bolinhas das janelas.
     Olho(crate::olho::Foto),
 }

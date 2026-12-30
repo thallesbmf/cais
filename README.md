@@ -35,7 +35,7 @@ Clique com o botão direito na ilha para abrir os ajustes e para sair.
 
 Baixe o `Cais.exe` em [Releases](../../releases) e abra. O app ainda não tem assinatura digital, então o Windows pode mostrar um aviso azul: clique em **Mais informações** e depois em **Executar assim mesmo**.
 
-Os ajustes e o diário ficam em `%LOCALAPPDATA%\Cais`. O app só usa a internet quando você pergunta algo ao Faro. Nessa hora vão para a API da Anthropic, com a sua chave: a conversa, a hora, o volume, a música que está tocando, as baterias e o que ele precisou olhar (nomes de janelas, de arquivos encontrados ou das maiores pastas). Uma foto da tela só vai quando você permite, uma de cada vez. A chave fica no seu computador, cifrada com a sua conta do Windows. Fechar janelas, abrir programas baixados e desligar o computador também pedem um sim antes.
+Os ajustes e o diário ficam em `%LOCALAPPDATA%\Cais`. O app só usa a internet quando você pergunta algo ao Faro ou, se você colocar uma chave da OpenAI nos medidores, para ler quanto foi gasto lá no mês. Na conversa com o Faro vão para a API da Anthropic, com a sua chave: a conversa, a hora, o volume, a música que está tocando, as baterias e o que ele precisou olhar (nomes de janelas, de arquivos encontrados ou das maiores pastas). Uma foto da tela só vai quando você permite, uma de cada vez. A chave fica no seu computador, cifrada com a sua conta do Windows. Fechar janelas, abrir programas baixados e desligar o computador também pedem um sim antes.
 
 As notificações são lidas do próprio Windows, e o que elas dizem não é gravado em lugar nenhum. Do teclado, ele só repara se a tecla Windows foi apertada sozinha, no Windows+E, no Windows+Tab, no Alt+Tab e nas teclas de volume; as outras não são guardadas nem olhadas.
 
@@ -48,6 +48,22 @@ Nos ajustes do Cais, aba **IA**, clique em **Conectar**. O app do Claude abre um
 Quem não usa o app pode avisar por um arquivo: uma linha em `claude.txt`, na mesma pasta do `Cais.exe`, aparece na ilha e acende a luz, e o arquivo vazio apaga. Um recado sem novidade vale por 3 minutos, para a luz não ficar acesa à toa.
 
 Claude é uma marca da Anthropic, que não faz nem apoia o Cais. O ícone que aparece na ilha é o do app instalado no seu computador, o mesmo da barra de tarefas; ele não vai junto com o Cais.
+
+## Medidores de IA
+
+Ligue em Ajustes, aba **Widgets**. Cada anel mostra quanto já foi usado de uma IA, e a engrenagem embaixo da coluna cria, muda e apaga anéis.
+
+- **Faro**: soma o que as respostas custaram desde a versão 0.16.0, pela tabela de preços do Haiku.
+- **OpenAI API**: o gasto do mês, lido a cada 15 minutos com uma chave de administrador. Ela fica cifrada no seu computador.
+- **Claude, ChatGPT, Perplexity e outras assinaturas**: elas não contam o limite para outros programas. Arraste a barra do cartão, ou gire a roda do mouse, para dizer quanto usou; no fim do período o anel volta a zero.
+
+Quem usa o Claude Code pode deixar o anel do Claude se preencher sozinho. No `settings.json` dele, com o caminho do seu `Cais.exe`:
+
+```json
+"statusLine": { "type": "command", "command": "C:/Users/VOCE/AppData/Local/Programs/Cais/Cais.exe --uso-claude" }
+```
+
+Os números chegam enquanto o Claude Code está em uso. O Cais guarda só as duas porcentagens e a hora em que elas voltam.
 
 ## Como compilar
 

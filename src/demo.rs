@@ -332,6 +332,22 @@ pub fn cenas(c: &mut Cais) {
         f.conversar(true);
         roda(&mut f, &mut ia, "52_conversa");
     }
+    // o painel dos anéis, dos dois lados e com cada cartão aberto
+    if let Ok(mut m) = medidores::Medidores::novo() {
+        c.est.cfg.medidores = true;
+        for lado in [true, false] {
+            c.est.cfg.medidores_direita = lado;
+            for n in 0..12 {
+                m.fingir(n);
+                for _ in 0..400 {
+                    if !m.quadro(&c.est.cfg, c.est.acento, c.est.claude_icone.as_ref(), &c.tipos, &c.mon, 1.0 / 60.0) {
+                        break;
+                    }
+                }
+                m.cam.salvar(&format!("60_medidores_{}_{n:02}.bgra", if lado { "dir" } else { "esq" }));
+            }
+        }
+    }
     let t = Instant::now();
     for _ in 0..100 {
         c.troca.quadro(c.est.acento, true, &c.tipos, &c.mon, 0.0);

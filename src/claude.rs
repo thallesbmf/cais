@@ -1,5 +1,6 @@
 //! Conversa com o Claude pela API da Anthropic, usando a chave da própria pessoa. É a única parte do
-//! Cais que fala com a internet, e só quando alguém pergunta alguma coisa.
+//! Cais que fala com a internet, e só quando alguém pergunta alguma coisa. Com uma chave da OpenAI
+//! nos medidores, ela também pergunta quanto foi gasto lá neste mês.
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -27,6 +28,26 @@ const LEMBRA: usize = 24;
 
 fn arquivo_da_chave() -> PathBuf {
     crate::registro::pasta().join("chave.bin")
+}
+
+/// A chave que lê os gastos da OpenAI.
+pub const OPENAI: &str = "chave-openai.bin";
+
+pub fn parece_chave_openai(s: &str) -> bool {
+    s.starts_with("sk-") && !s.starts_with("sk-ant-") && (30..400).contains(&s.len()) && s.bytes().all(|c| c.is_ascii_graphic())
+}
+
+pub fn guardar_outra(arquivo: &str, s: &str) -> bool {
+    cofre(s.as_bytes(), true).is_some_and(|v| std::fs::write(crate::registro::pasta().join(arquivo), v).is_ok())
+}
+
+pub fn ler_outra(arquivo: &str) -> Option<String> {
+    let v = cofre(&std::fs::read(crate::registro::pasta().join(arquivo)).ok()?, false)?;
+    String::from_utf8(v).ok().filter(|s| parece_chave_openai(s))
+}
+
+pub fn apagar_outra(arquivo: &str) {
+    let _ = std::fs::remove_file(crate::registro::pasta().join(arquivo));
 }
 
 /// Cifra ou decifra com a conta do Windows: em outro computador ou em outra conta, não abre.
@@ -111,20 +132,27 @@ fn anthropic() -> Lugar {
     Lugar { host: "api.anthropic.com".into(), porta: 443, seguro: true }
 }
 
+/// Uma pergunta ao Claude.
+fn mandar(l: &Lugar, chave: &str, corpo: &str, chegou: impl FnMut(u32, &[u8]) -> bool) -> Result<u32> {
+    let cab = format!("content-type: application/json\r\nanthropic-version: {VERSAO}\r\nx-api-key: {chave}\r\n");
+    pedir(l, w!("POST"), "/v1/messages", &cab, corpo, chegou)
+}
+
 /// Manda o pedido e entrega a resposta aos pedaços, conforme ela chega. `chegou` devolve `false` para
 /// parar. O resultado é o código da resposta.
-fn mandar(l: &Lugar, chave: &str, corpo: &str, mut chegou: impl FnMut(u32, &[u8]) -> bool) -> Result<u32> {
+fn pedir(l: &Lugar, modo_http: PCWSTR, caminho: &str, cab: &str, corpo: &str, mut chegou: impl FnMut(u32, &[u8]) -> bool) -> Result<u32> {
     unsafe {
         let s = Alca::nova(WinHttpOpen(w!("Cais"), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, PCWSTR::null(), PCWSTR::null(), 0))?;
         WinHttpSetTimeouts(s.0, 10_000, 10_000, 30_000, 60_000)?;
         let c = Alca::nova(WinHttpConnect(s.0, &HSTRING::from(&l.host), l.porta, 0))?;
         let modo = if l.seguro { WINHTTP_FLAG_SECURE } else { WINHTTP_OPEN_REQUEST_FLAGS(0) };
-        let r = Alca::nova(WinHttpOpenRequest(c.0, w!("POST"), w!("/v1/messages"), PCWSTR::null(), PCWSTR::null(), std::ptr::null(), modo))?;
+        let r = Alca::nova(WinHttpOpenRequest(c.0, modo_http, &HSTRING::from(caminho), PCWSTR::null(), PCWSTR::null(), std::ptr::null(), modo))?;
         // a chave não acompanha um desvio para outro endereço
         let nunca = WINHTTP_OPTION_REDIRECT_POLICY_NEVER.to_ne_bytes();
         WinHttpSetOption(Some(r.0), WINHTTP_OPTION_REDIRECT_POLICY, Some(&nunca))?;
-        let cab: Vec<u16> = format!("content-type: application/json\r\nanthropic-version: {VERSAO}\r\nx-api-key: {chave}\r\n").encode_utf16().collect();
-        WinHttpSendRequest(r.0, Some(&cab), Some(corpo.as_ptr() as *const _), corpo.len() as u32, corpo.len() as u32, 0)?;
+        let cab: Vec<u16> = cab.encode_utf16().collect();
+        let dados = (!corpo.is_empty()).then_some(corpo.as_ptr() as *const _);
+        WinHttpSendRequest(r.0, Some(&cab), dados, corpo.len() as u32, corpo.len() as u32, 0)?;
         WinHttpReceiveResponse(r.0, std::ptr::null_mut())?;
         let (mut codigo, mut n) = (0u32, 4u32);
         WinHttpQueryHeaders(
@@ -150,6 +178,64 @@ fn mandar(l: &Lugar, chave: &str, corpo: &str, mut chegou: impl FnMut(u32, &[u8]
     }
 }
 
+// ------------------------------------------------------------------ quanto custou
+
+/// Dólares por milhão de tokens do Haiku: entrada, guardar no cache, ler do cache e saída. Uma
+/// pergunta com mais de 100 mil tokens paga a segunda tabela.
+const PRECOS: [[f64; 4]; 2] = [[0.10, 0.125, 0.01, 0.50], [0.50, 0.625, 0.05, 2.50]];
+
+/// Os tokens de uma resposta, na ordem de `PRECOS`.
+fn custo(u: &[f64; 4]) -> f64 {
+    let p = PRECOS[(u[0] + u[1] + u[2] > 100_000.0) as usize];
+    u.iter().zip(p).map(|(u, p)| u * p).sum::<f64>() / 1e6
+}
+
+/// Soma uma página de gastos da OpenAI. Devolve também a próxima, se há.
+fn somar_gastos(j: &J) -> (f64, Option<String>) {
+    let lista = |j: &J| if let J::Lista(v) = j { v.clone() } else { vec![] };
+    let mut total = 0.0;
+    for dia in lista(j.em("data")) {
+        for r in lista(dia.em("results")) {
+            let v = r.em("amount").em("value").clone();
+            total += v.n().or_else(|| v.t().parse().ok()).unwrap_or(0.0);
+        }
+    }
+    let proxima = Some(j.em("next_page").t().to_string()).filter(|p| !p.is_empty() && j.em("has_more").b() == Some(true));
+    (total, proxima)
+}
+
+/// Quanto a conta da OpenAI gastou neste mês, em dólares. Pode demorar: roda em um fio à parte.
+pub fn gasto_da_openai(chave: &str, desde: i64) -> std::result::Result<f64, String> {
+    let l = Lugar { host: "api.openai.com".into(), porta: 443, seguro: true };
+    let (mut total, mut pagina) = (0.0, None::<String>);
+    for _ in 0..12 {
+        let mut c = format!("/v1/organization/costs?start_time={desde}&bucket_width=1d&limit=31");
+        if let Some(p) = &pagina {
+            c += &format!("&page={p}");
+        }
+        let mut b = vec![];
+        let r = pedir(&l, w!("GET"), &c, &format!("authorization: Bearer {chave}\r\n"), "", |_, p| {
+            b.extend_from_slice(p);
+            b.len() < 4 << 20
+        });
+        let codigo = r.map_err(|_| "Sem resposta da internet.".to_string())?;
+        match codigo {
+            200 => {}
+            401 | 403 => return Err("A OpenAI não aceitou a chave. Precisa ser uma de administrador, com leitura de uso.".into()),
+            429 => return Err("A OpenAI pediu para esperar. O Cais tenta de novo sozinho.".into()),
+            _ => return Err(format!("A OpenAI não respondeu direito ({codigo}).")),
+        }
+        let j = J::ler(&String::from_utf8_lossy(&b)).ok_or("Não entendi a resposta da OpenAI.")?;
+        let (t, p) = somar_gastos(&j);
+        total += t;
+        pagina = p;
+        if pagina.is_none() {
+            break;
+        }
+    }
+    Ok(total)
+}
+
 // ------------------------------------------------------------------ a resposta, pedaço por pedaço
 
 /// Junta os pedaços de uma resposta.
@@ -163,6 +249,8 @@ struct Junta {
     selo: String,
     motivo: String,
     erro: Option<J>,
+    /// Tokens, na ordem de `PRECOS`.
+    uso: [f64; 4],
 }
 
 impl Junta {
@@ -181,6 +269,11 @@ impl Junta {
     }
 
     fn evento(&mut self, j: &J, novo: &mut String) {
+        // a conta da entrada vem no começo, e a da saída cresce até o fim
+        let u = if j.em("type").t() == "message_start" { j.em("message").em("usage") } else { j.em("usage") };
+        for (v, k) in self.uso.iter_mut().zip(["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens"]) {
+            *v = u.em(k).n().unwrap_or(*v);
+        }
         match j.em("type").t() {
             "content_block_start" => {
                 self.blocos.push(j.em("content_block").clone());
@@ -259,6 +352,8 @@ pub enum Passo {
     Usar { id: String, nome: String, args: J },
     Fim,
     Erro(String),
+    /// Uma ida e volta custou isto, em dólares.
+    Gasto(f64),
 }
 
 pub struct Linha {
@@ -382,6 +477,10 @@ impl Fio {
                 }
                 !self.parado()
             });
+            let c = custo(&j.uso);
+            if c > 0.0 {
+                (self.avisa)(self.vez, Passo::Gasto(c));
+            }
             if self.parado() {
                 return Err(Fim::Parado);
             }

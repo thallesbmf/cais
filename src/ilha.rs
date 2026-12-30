@@ -37,7 +37,7 @@ const MARGEM: f32 = 44.0;
 const LARG_OBRA: f32 = 230.0;
 const MEIO_CLAUDE: f32 = 18.0;
 /// Chaves de ligar e desligar nos ajustes.
-const CHAVES: usize = 42;
+const CHAVES: usize = 44;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Painel {
@@ -110,9 +110,11 @@ pub enum Ajuste {
     CursorBrincar,
     CursorEspera,
     Arquivos,
+    ArquivosMenu,
     Troca,
     TrocaJeito(Jeito),
     Visao,
+    Medidores,
     ClaudeLuz,
     ClaudeIlha,
     /// Instala no app do Claude o complemento com que ele avisa sozinho.
@@ -441,10 +443,10 @@ impl Ilha {
                 match self.aba {
                     Aba::Ilha => 658.0,
                     Aba::Dock => 722.0,
-                    Aba::Janelas => 648.0,
+                    Aba::Janelas => 702.0,
                     Aba::Mouse => 588.0,
                     Aba::Notas => 384.0,
-                    Aba::Widgets => 502.0,
+                    Aba::Widgets => 556.0,
                     Aba::Sons if est.cfg.sons => 264.0 + LINHA_SOM * sons::QUANTOS as f32,
                     Aba::Sons => 210.0,
                     Aba::Bloqueio => 622.0,
@@ -628,6 +630,8 @@ impl Ilha {
             c.visao,
             c.claude_luz,
             c.claude_ilha,
+            c.medidores,
+            c.arquivos_menu,
         ]
     }
 
@@ -1045,6 +1049,8 @@ impl Ilha {
                     Ajuste::DockAvisos => est.cfg.dock_avisos ^= true,
                     Ajuste::Troca => est.cfg.troca ^= true,
                     Ajuste::Visao => est.cfg.visao ^= true,
+                    Ajuste::ArquivosMenu => est.cfg.arquivos_menu ^= true,
+                    Ajuste::Medidores => est.cfg.medidores ^= true,
                     Ajuste::ClaudeLuz => {
                         est.cfg.claude_luz ^= true;
                         est.ver_claude |= est.cfg.claude_luz;
@@ -1687,6 +1693,7 @@ impl Ilha {
                 (26, Ajuste::Widget(Qual::Relogio), "Relógio", ""),
                 (27, Ajuste::Widget(Qual::Calendario), "Calendário", ""),
                 (28, Ajuste::Widget(Qual::Musica), "Música", ""),
+                (42, Ajuste::Medidores, "Medidores de IA", "Anéis na lateral da tela com quanto você já usou"),
             ],
             Aba::Notas => &[
                 (22, Ajuste::Notas, "Notificações na ilha", "No lugar do aviso do Windows no canto da tela"),
@@ -1702,6 +1709,7 @@ impl Ilha {
             ],
             Aba::Janelas => &[
                 (17, Ajuste::Arquivos, "Janela de Arquivos do Cais", "Na dock e em Windows+E, no lugar do Explorador"),
+                (43, Ajuste::ArquivosMenu, "Menu do botão direito do Cais", "Na janela de Arquivos, com as mesmas opções do Windows"),
                 (39, Ajuste::Visao, "Windows+Tab do Cais", "Todas as janelas espalhadas na tela, como no Mac"),
                 (20, Ajuste::Troca, "Alt+Tab do Cais", "Em jogo de tela cheia continua o do Windows"),
                 (12, Ajuste::Botoes, "Bolinhas nas janelas", "No lugar de minimizar, maximizar e fechar"),
@@ -1817,7 +1825,7 @@ impl Ilha {
             };
             ui.texto(&t, 22.0, y + 20.0, 12.0, NORMAL, branco(0.48), w - 44.0);
             self.ia.chave(ui, est, y + 38.0, w);
-            let t = "Vão para a Anthropic as perguntas, a hora, a música, as baterias e o que o Faro olhar no PC. Cada pergunta gasta um pouco do crédito da sua conta. Fora isso, o Cais não usa a internet.";
+            let t = "Vão para a Anthropic as perguntas, a hora, a música, as baterias e o que o Faro olhar no PC. Cada pergunta gasta um pouco do crédito da sua conta. Fora isso, o Cais só usa a internet nos Medidores, se você colocar uma chave da OpenAI.";
             for (i, t) in ui.tipos.quebrar(t, 12.0, NORMAL, w - 44.0, 4).iter().enumerate() {
                 ui.texto(t, 22.0, y + 106.0 + 17.0 * i as f32, 12.0, NORMAL, branco(0.48), w - 44.0);
             }

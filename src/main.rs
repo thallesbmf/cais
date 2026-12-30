@@ -33,7 +33,9 @@ mod janela;
 mod janelas_abertas;
 mod mare;
 mod mascote;
+mod medidores;
 mod menu;
+mod menu_janela;
 mod json;
 mod luz;
 mod mesa;
@@ -295,6 +297,9 @@ fn main() {
     if args.get(1).is_some_and(|m| m == "--claude") {
         return ponte::servir();
     }
+    if args.get(1).is_some_and(|m| m == "--uso-claude") {
+        return medidores::uso_do_claude();
+    }
     if args.get(1).is_some_and(|m| m == "--areas") {
         std::process::exit(mesas::ajudar());
     }
@@ -487,6 +492,8 @@ struct Cais {
     /// Ele já leu, nesta resposta, algo que outra pessoa pode ter escrito: títulos, nomes ou a tela.
     ia_leu: bool,
     lembretes: Vec<(Instant, String)>,
+    /// O painel dos anéis, quando a pessoa quer ele na tela.
+    medidores: Option<medidores::Medidores>,
     /// O farolzinho, quando a pessoa quer ele na tela.
     faro: Option<mascote::Mascote>,
     /// De quais aparelhos ele já avisou que a bateria está no fim.
@@ -527,7 +534,7 @@ struct Ouvido {
 
 impl Cais {
     fn novo() -> Result<Cais> {
-        for c in [w!("CaisCentral"), w!("CaisIlha"), w!("CaisDock"), w!("CaisBorda"), w!("CaisMenu"), w!("CaisInicio"), w!("CaisTroca"), w!("CaisWidget"), w!("CaisFaro"), cristal::CLASSE, botoes::CLASSE, visao::CLASSE, luz::CLASSE] {
+        for c in [w!("CaisCentral"), w!("CaisIlha"), w!("CaisDock"), w!("CaisBorda"), w!("CaisMenu"), w!("CaisInicio"), w!("CaisTroca"), w!("CaisWidget"), w!("CaisFaro"), cristal::CLASSE, botoes::CLASSE, visao::CLASSE, luz::CLASSE, medidores::CLASSE] {
             janela::registrar_classe(c);
         }
         let central = janela::criar_central(w!("CaisCentral"))?;
@@ -610,6 +617,7 @@ impl Cais {
             ia_espera: Default::default(),
             ia_leu: false,
             lembretes: vec![],
+            medidores: None,
             faro: None,
             faro_avisou: vec![],
             atalho_ia: false,
@@ -835,6 +843,52 @@ impl Cais {
         }
         self.ilha.contar_do_claude(&self.est);
         self.rever_luz();
+    }
+
+    fn rever_medidores(&mut self) {
+        match (self.est.cfg.medidores, self.medidores.is_some()) {
+            (true, false) => match medidores::Medidores::novo() {
+                Ok(m) => {
+                    self.medidores = Some(m);
+                    self.icones_dos_medidores();
+                    self.conferir = true;
+                }
+                Err(e) => log!("sem os medidores: {e}"),
+            },
+            (false, true) => self.medidores = None,
+            _ => {}
+        }
+        if let Some(m) = &mut self.medidores {
+            m.sujo = true;
+        }
+    }
+
+    /// Um anel com o nome de um app que está na dock ganha o ícone dele.
+    fn icones_dos_medidores(&mut self) {
+        let Some(m) = &mut self.medidores else { return };
+        let mut v = vec![];
+        for (id, nome) in m.nomes() {
+            let nome = nome.to_lowercase();
+            let i = self.dock.itens.iter().find(|i| nome.chars().count() > 3 && i.nome.to_lowercase().split_whitespace().any(|p| p == nome));
+            v.extend(i.and_then(|i| i.icone.clone()).map(|i| (id, i)));
+        }
+        if v.len() != m.icones.len() || v.iter().zip(&m.icones).any(|(a, b)| a.0 != b.0 || !Arc::ptr_eq(&a.1, &b.1)) {
+            (m.icones, m.sujo) = (v, true);
+        }
+    }
+
+    /// O que os medidores fazem uma vez por segundo.
+    fn pulso_dos_medidores(&mut self) {
+        if self.segundos % 5 == 0 {
+            self.icones_dos_medidores();
+        }
+        let Some(m) = &mut self.medidores else { return };
+        m.pulso(self.segundos % 5 == 0);
+        if let Some(chave) = m.perguntar_a_openai() {
+            let avisa = self.avisa.clone();
+            let desde = medidores::comeco_do_mes();
+            std::thread::spawn(move || avisa.mandar(Nova::OpenAi(claude::gasto_da_openai(&chave, desde))));
+        }
     }
 
     /// A luz em volta da tela, só enquanto ele trabalha e nada ocupa a tela inteira.
@@ -1254,7 +1308,7 @@ impl Cais {
 
         let (mut batendo, mut ouvindo) = (false, false);
         let (mut m_ilha, mut m_dock, mut m_menu, mut m_inicio, mut m_botoes, mut m_troca, mut m_widget) = (false, false, false, false, false, false, false);
-        let (mut m_faro, mut m_visao, mut m_luz) = (false, false, false);
+        let (mut m_faro, mut m_visao, mut m_luz, mut m_medidores) = (false, false, false, false);
         let mut antes = Instant::now();
         loop {
             teclado::estou_vivo();
@@ -1314,13 +1368,18 @@ impl Cais {
                 f.focar(quer);
             }
 
+            if let Some(m) = &mut self.medidores {
+                let quer = m.quer_teclado();
+                m.cam.focar(quer);
+            }
+
             // estes dois só ficam ligados enquanto alguém precisa deles
-            let quer = self.ilha.painel.is_some() || self.menu.aberto() || self.faro.as_ref().is_some_and(|f| f.conversando());
+            let quer = self.medidores.as_ref().is_some_and(|m| m.ouve_cliques()) || self.ilha.painel.is_some() || self.menu.aberto() || self.faro.as_ref().is_some_and(|f| f.conversando());
             if quer != ouvindo {
                 ouvindo = quer;
                 janela::ouvir_cliques(self.central, quer);
             }
-            let quer = !self.dormindo() && (self.ilha.precisa_batida(&self.est) || self.inicio.aberto || self.botoes.ocupado() || self.dock.precisa_batida() || self.troca.aberta || self.visao.aberta() || self.mudanca.is_some() || self.canto.esperando() || self.faro.as_ref().is_some_and(|f| f.precisa_batida()));
+            let quer = !self.dormindo() && (self.ilha.precisa_batida(&self.est) || self.inicio.aberto || self.botoes.ocupado() || self.dock.precisa_batida() || self.troca.aberta || self.visao.aberta() || self.mudanca.is_some() || self.canto.esperando() || self.faro.as_ref().is_some_and(|f| f.precisa_batida()) || self.medidores.as_ref().is_some_and(|m| m.precisa_batida()));
             if quer != batendo {
                 batendo = quer;
                 unsafe {
@@ -1333,6 +1392,7 @@ impl Cais {
 
             if self.dormindo() {
                 (m_ilha, m_dock, m_menu, m_inicio, m_botoes, m_troca, m_visao, m_luz, m_widget, m_faro) = Default::default();
+                m_medidores = false;
                 unsafe {
                     let _ = WaitMessage();
                 }
@@ -1340,7 +1400,7 @@ impl Cais {
             }
 
             let agora = Instant::now();
-            let andando = m_ilha || m_dock || m_menu || m_inicio || m_botoes || m_troca || m_visao || m_luz || m_widget || m_faro;
+            let andando = m_medidores || m_ilha || m_dock || m_menu || m_inicio || m_botoes || m_troca || m_visao || m_luz || m_widget || m_faro;
             let dt = if andando { agora.duration_since(antes).as_secs_f32().min(0.05) } else { 0.016 };
             antes = agora;
             if std::mem::take(&mut self.ilha.ia.mudou) {
@@ -1408,7 +1468,11 @@ impl Cais {
             } else {
                 m_faro = false;
             }
-            if m_ilha || m_dock || m_menu || m_inicio || m_botoes || m_troca || m_visao || m_luz || m_widget || m_faro {
+            m_medidores = match self.medidores.as_mut() {
+                Some(m) if m_medidores || m.quer_quadro() => m.quadro(&est.cfg, est.acento, est.claude_icone.as_ref(), tipos, &self.area, dt),
+                _ => false,
+            };
+            if m_medidores || m_ilha || m_dock || m_menu || m_inicio || m_botoes || m_troca || m_visao || m_luz || m_widget || m_faro {
                 unsafe {
                     let _ = DwmFlush();
                 }
@@ -1456,6 +1520,7 @@ impl Cais {
         self.rever_notas();
         self.rever_widgets();
         self.rever_faro();
+        self.rever_medidores();
         self.rever_foto(false);
         self.rever_luz();
         self.botoes.redesenhar();
@@ -1562,6 +1627,13 @@ impl Cais {
             let c = !cheia && self.est.cfg.faro_abaixa && janelas_abertas::cobrem(f.lugar());
             if c != f.coberto {
                 (f.coberto, f.sujo) = (c, true);
+            }
+        }
+        if let Some(m) = &mut self.medidores {
+            m.esconder(cheia);
+            let c = !cheia && !espalhadas && self.est.cfg.medidores_recolhe && janelas_abertas::cobrem(m.lugar(&self.est.cfg, &self.area));
+            if c != m.coberto {
+                (m.coberto, m.sujo) = (c, true);
             }
         }
         self.seguir_frente();
@@ -1830,6 +1902,21 @@ impl Cais {
                 ]);
             }
 
+            Ev::Move(h, x, y) if let Some(m) = self.medidores.as_mut().filter(|m| m.dono(h)) => m.moveu(x, y, &mut est.cfg, &self.area),
+            Ev::Sai(h) if let Some(m) = self.medidores.as_mut().filter(|m| m.dono(h)) => m.saiu(),
+            Ev::Baixo(h, ..) if let Some(m) = self.medidores.as_mut().filter(|m| m.dono(h)) => m.baixo(&est.cfg),
+            Ev::Cima(h, ..) if let Some(m) = self.medidores.as_mut().filter(|m| m.dono(h)) => {
+                if m.cima(&mut est.cfg) {
+                    est.cfg.salvar();
+                    m.sujo = true;
+                    self.conferir = true;
+                }
+            }
+            Ev::Roda(h, d) if let Some(m) = self.medidores.as_mut().filter(|m| m.dono(h)) => m.roda(d as f32 / 120.0),
+            Ev::SemFoco(h) if let Some(m) = self.medidores.as_mut().filter(|m| m.dono(h)) => m.perdeu_teclado(),
+            Ev::Letra(c) if let Some(m) = self.medidores.as_mut().filter(|m| m.quer_teclado()) => m.letra(c),
+            Ev::Tecla(k) if let Some(m) = self.medidores.as_mut().filter(|m| m.quer_teclado()) => m.tecla(k),
+
             Ev::SemFoco(h) if h == ini => self.fechar_inicio(),
             Ev::Aviso(AVISO_INICIO) => self.alternar_inicio(),
             Ev::Aviso(AVISO_ARQUIVOS) => {
@@ -1878,6 +1965,9 @@ impl Cais {
                 self.canto.batida();
                 self.ilha.batida(est, serv);
                 self.dock.batida();
+                if let Some(m) = &mut self.medidores {
+                    m.batida();
+                }
                 if let Some(f) = &mut self.faro {
                     f.batida();
                 }
@@ -1948,12 +2038,19 @@ impl Cais {
             Ev::Direito(h, ..) if self.botoes.dono(h) => self.botoes.direito(h),
             Ev::CliqueGlobal => {
                 self.ilha.clique_global();
+                if let Some(m) = &mut self.medidores {
+                    m.clique_global();
+                }
                 if let Some(f) = &mut self.faro {
                     f.clique_global();
                 }
                 self.menu.clique_global();
             }
             Ev::Minimizada(h) => {
+                if let Some(m) = self.medidores.as_mut().filter(|m| m.dono(h)) {
+                    m.cam.restaurar();
+                    m.sujo = true;
+                }
                 if let Some(f) = self.faro.as_ref().filter(|f| f.janelas().contains(&h)) {
                     f.para_cima();
                 }
@@ -2052,6 +2149,7 @@ impl Cais {
             }
         }
         self.pulso_da_mare();
+        self.pulso_dos_medidores();
         self.ilha.sujo |= self.est.atualizar_relogio();
         self.ver_lembretes();
         if let Some(f) = &mut self.faro {
@@ -2185,6 +2283,20 @@ impl Cais {
                     self.avisar_baterias();
                 }
                 Nova::Quieto => est.quieto = notas::quieto(),
+                // o que foi gasto conta mesmo se a pergunta foi interrompida
+                Nova::Claude(_, claude::Passo::Gasto(d)) => {
+                    medidores::anotar_gasto(d);
+                    if let Some(m) = &mut self.medidores {
+                        m.reler_gasto();
+                    }
+                    continue;
+                }
+                Nova::OpenAi(r) => {
+                    if let Some(m) = &mut self.medidores {
+                        m.openai_disse(r);
+                    }
+                    continue;
+                }
                 Nova::Claude(vez, p) => {
                     // de uma pergunta que a pessoa já interrompeu, nada mais interessa
                     if vez == self.serv.linha_do_claude().vez() {

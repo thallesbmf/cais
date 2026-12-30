@@ -168,6 +168,8 @@ pub struct Config {
     pub cursor_espera: f32,
     /// A janela de Arquivos do Cais no lugar do Explorador.
     pub arquivos: bool,
+    /// Nela, o menu do botão direito também é o do Cais.
+    pub arquivos_menu: bool,
     /// O Alt+Tab do Cais no lugar do Windows.
     pub troca: bool,
     pub troca_jeito: Jeito,
@@ -191,6 +193,11 @@ pub struct Config {
     pub ponteiro: bool,
     /// O assistente na ilha, com o Claude.
     pub ia: bool,
+    /// O painel dos anéis: de que lado fica, a altura (0 a 1) e se sai da frente das janelas.
+    pub medidores: bool,
+    pub medidores_direita: bool,
+    pub medidores_y: f32,
+    pub medidores_recolhe: bool,
     /// O farolzinho na tela.
     pub faro: bool,
     /// Onde ele fica: a distância do meio dele até o lado e dos pés até o chão.
@@ -261,6 +268,7 @@ impl Default for Config {
             cursor_brincar: true,
             cursor_espera: 4.0,
             arquivos: true,
+            arquivos_menu: true,
             troca: true,
             troca_jeito: Jeito::Miniaturas,
             visao: true,
@@ -274,6 +282,10 @@ impl Default for Config {
             bateria_medio: true,
             ponteiro: true,
             ia: true,
+            medidores: false,
+            medidores_direita: true,
+            medidores_y: 0.42,
+            medidores_recolhe: true,
             faro: false,
             faro_lugar: Lugar { ligado: true, esquerda: false, x: 74.0, baixo: true, y: 0.0 },
             faro_tam: 1.0,
@@ -356,6 +368,7 @@ impl Config {
                 "cursor_brincar" => c.cursor_brincar = sim,
                 "cursor_espera" => c.cursor_espera = v.parse::<f32>().unwrap_or(4.0).clamp(1.0, 600.0),
                 "arquivos" => c.arquivos = sim,
+                "arquivos_menu" => c.arquivos_menu = sim,
                 "troca" => c.troca = sim,
                 "troca_jeito" => c.troca_jeito = Jeito::ler(v),
                 "visao" => c.visao = sim,
@@ -370,6 +383,10 @@ impl Config {
                 "bateria_formato" => c.bateria_medio = v != "pequeno",
                 "relogio_segundos" => c.ponteiro = sim,
                 "ia" => c.ia = sim,
+                "medidores" => c.medidores = sim,
+                "medidores_lado" => c.medidores_direita = v != "esquerda",
+                "medidores_altura" => c.medidores_y = v.parse::<f32>().unwrap_or(0.42).clamp(0.0, 1.0),
+                "medidores_recolhe" => c.medidores_recolhe = sim,
                 "faro" => c.faro = sim,
                 "faro_lugar" => c.faro_lugar = Lugar::ler(v).unwrap_or(c.faro_lugar),
                 "faro_tamanho" => c.faro_tam = v.parse::<f32>().unwrap_or(1.0).clamp(0.7, 1.7),
@@ -455,6 +472,7 @@ impl Config {
             b(self.cursor_sacudir),
         );
         s += &format!("dock_volume = {}\ndock_avisos = {}\narquivos = {}\n", b(self.dock_volume), b(self.dock_avisos), b(self.arquivos));
+        s += &format!("arquivos_menu = {}\n", b(self.arquivos_menu));
         s += &format!("cursor_brincar = {}\ncursor_espera = {:.0}\n", b(self.cursor_brincar), self.cursor_espera);
         s += &format!("troca = {}\ntroca_jeito = {}\nvisao = {}\n", b(self.troca), self.troca_jeito.nome(), b(self.visao));
         s += &format!("claude_luz = {}\nclaude_ilha = {}\n", b(self.claude_luz), b(self.claude_ilha));
@@ -465,6 +483,8 @@ impl Config {
         let formato = if self.bateria_medio { "medio" } else { "pequeno" };
         s += &format!("widgets_tamanho = {:.2}\nbateria_formato = {formato}\nrelogio_segundos = {}\n", self.widgets_tam, b(self.ponteiro));
         s += &format!("ia = {}\nfaro = {}\nfaro_lugar = {}\nfaro_tamanho = {:.2}\n", b(self.ia), b(self.faro), self.faro_lugar.texto(), self.faro_tam);
+        let lado = if self.medidores_direita { "direita" } else { "esquerda" };
+        s += &format!("medidores = {}\nmedidores_lado = {lado}\nmedidores_altura = {:.3}\nmedidores_recolhe = {}\n", b(self.medidores), self.medidores_y, b(self.medidores_recolhe));
         s += &format!("faro_gracas = {}\nfaro_abaixa = {}\n", b(self.faro_gracas), b(self.faro_abaixa));
         s += &format!("mare = {}\nmare_pin = {}\nmare_espera = {}\nmare_musica = {}\n", b(self.mare), b(self.mare_pin), self.mare_espera, b(self.mare_musica));
         s += &format!("mare_tamanho = {:.2}\nmare_traco = {:.2}\nmare_vao = {:.0}\nmare_ondas = {:.2}\n", self.mare_tam, self.mare_traco, self.mare_vao, self.mare_ondas);

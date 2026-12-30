@@ -519,7 +519,7 @@ if ((TituloDaFrente) -ne $t4 -or [M]::IsWindowVisible($troca)) { $falhas += "Esc
 [F]::ShowWindow($nb, 6) | Out-Null; Start-Sleep 1; Segura 0x12; Tecla 0x09 40; Start-Sleep 1; Foto "za-troca-minimizada"; Tecla 0x1B 40; Solta 0x12; Start-Sleep 1
 # em 3D, escolhido nos ajustes
 function Palco { $h = [M]::FindWindow("CaisTroca", "Cais - palco"); $h -ne 0 -and [M]::IsWindowVisible($h) }
-[M]::GetWindowRect($ilha, [ref]$r) | Out-Null; Clique ($cx + 40) $cy "d"; Clique ($cx - 118) ($r.t + 70); Clique $cx ($r.t + 370); Foto "gi-ajustes-troca"; Clique 60 660
+[M]::GetWindowRect($ilha, [ref]$r) | Out-Null; Clique ($cx + 40) $cy "d"; Clique ($cx - 118) ($r.t + 70); Clique $cx ($r.t + 424); Foto "gi-ajustes-troca"; Clique 60 660
 Segura 0x12; Tecla 0x09 40; Start-Sleep 2; "Alt+Tab em 3D: $(Palco)"; Foto "gj-troca-3d"; if (-not (Palco)) { $falhas += "o Alt+Tab em 3D nao apareceu" }
 Tecla 0x09 40; Start-Sleep 1; Foto "gk-troca-3d-andou"; Solta 0x12; Start-Sleep 1; "escolheu '$(TituloDaFrente)', palco ainda na tela: $(Palco)"; if (Palco) { $falhas += "o palco do Alt+Tab ficou na tela" }
 Get-Content "$env:LOCALAPPDATA\Cais\cais.log" -Encoding utf8 | Select-String "3D|palco" | ForEach-Object { $_.Line }
@@ -712,6 +712,12 @@ if ($j | Where-Object { @($_.tipos | Where-Object { $_ -eq "thinking" }).Count -
 "--- diario da versao de teste"; Get-Content "target\rapido\diagnostico.txt" -Encoding utf8 | Select-String "claude|Faro" | Select-Object -Last 10 | ForEach-Object { $_.Line }
 [F]::PostMessage([M]::FindWindow("CaisCentral", "Cais"), 0x10, 0, 0) | Out-Null; if (-not $p.WaitForExit(5000)) { $falhas += "a versao de teste nao fechou" ; Stop-Process -Id $p.Id -Force }
 Stop-Process -Id $sv.Id -Force -ErrorAction SilentlyContinue; Remove-Item $cofre -ErrorAction SilentlyContinue; Remove-Item Env:CAIS_SERVIDOR
+# o menu do botao direito em Arquivos: aparece o do Cais, e apagar por ele apaga mesmo
+$dm = "$env:TEMP\so-um"; New-Item -ItemType Directory -Force $dm | Out-Null; "oi" | Set-Content "$dm\texto.txt"
+$ja = Start-Process $Exe "--arquivos", $dm -PassThru; Start-Sleep 6; [M]::GetWindowRect([M]::FindWindow("CaisArquivos", [NullString]::Value), [ref]$r) | Out-Null
+Clique ($r.l + 282) ($r.t + 104) "d"; Start-Sleep 1; $v = [M]::FindWindow("CaisMenuJanela", [NullString]::Value) -ne [IntPtr]::Zero; "menu do Cais em Arquivos: $v"; Foto "zz-menu"; if (-not $v) { $falhas += "o menu do Cais nao apareceu em Arquivos" }
+Tecla 0x44; Start-Sleep 2; $v = Test-Path "$dm\texto.txt"; "apagado pelo menu: $(-not $v)"; if ($v) { $falhas += "apagar pelo menu nao apagou" }
+Stop-Process -Id $ja.Id -Force -ErrorAction SilentlyContinue
 "--- ajustes"; Get-Content "$env:LOCALAPPDATA\Cais\ajustes.txt" -Encoding utf8
 "--- diario"; Get-Content "$env:LOCALAPPDATA\Cais\cais.log" -Encoding utf8
 if ($falhas) { throw ($falhas -join "; ") }

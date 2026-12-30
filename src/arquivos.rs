@@ -1,5 +1,5 @@
-//! A janela de Arquivos. A lista do meio é a do próprio Windows, então copiar, renomear, arrastar
-//! e o menu do botão direito continuam iguais; a lateral, o alto e o pé são do Cais.
+//! A janela de Arquivos. A lista do meio é a do próprio Windows, então copiar, renomear e arrastar
+//! continuam iguais, e o menu do botão direito tem as mesmas opções; o desenho em volta é do Cais.
 //!
 //! Roda em um processo só dela: se uma extensão de outro programa travar aqui dentro, a ilha e a
 //! dock nem percebem.
@@ -126,6 +126,8 @@ enum Depois {
     Buscar(String),
     Ajeitar(Modo, i32),
     Menu(i32, i32),
+    /// O botão direito na lista, neste ponto da tela. Sem ponto, foi pelo teclado.
+    MenuDaLista(Option<(i32, i32)>),
     PastaNova,
     Focar,
     Marcar(String),
@@ -1124,6 +1126,7 @@ fn fazer(d: Depois) {
                 marcar_item(&lista, &p.join(nome), true);
             }
             Depois::Menu(x, y) => menu(h, &lista, pasta, x, y),
+            Depois::MenuDaLista(p) => menu_da_lista(h, &lista, p),
             Depois::Marcar(m) => marcar_item(&lista, std::path::Path::new(&m), false),
             Depois::Lista(sim) => {
                 let _ = ShowWindow(caixa, if sim { SW_SHOWNA } else { SW_HIDE });
@@ -1167,6 +1170,145 @@ fn marcar_item(lista: &IExplorerBrowser, p: &std::path::Path, escrever: bool) {
     }
 }
 
+fn meu_menu(h: HWND, m: HMENU, onde: (i32, i32), da_direita: bool, avisar: &dyn Fn(u32, WPARAM, LPARAM), enfeite: &dyn Fn(u32) -> (Option<Ico>, bool)) -> Option<u32> {
+    thread_local! {
+        static LETRAS: Option<Tipos> = Tipos::novo().ok();
+    }
+    let d = crate::menu_janela::Dono { janela: h, escuro: sistema::modo_escuro(), acento: sistema::acento(), avisar, enfeite };
+    LETRAS.with(|t| crate::menu_janela::mostrar(&d, m, onde, da_direita, t.as_ref()?))
+}
+
+/// O nome que os programas dão para uma opção do menu: "copy", "delete"...
+fn verbo(c: &IContextMenu, id: usize) -> String {
+    let mut b = [0u16; 128];
+    let r = unsafe { c.GetCommandString(id, GCS_VERBW, None, PSTR(b.as_mut_ptr() as *mut u8), b.len() as u32) };
+    let n = b.iter().position(|c| *c == 0).unwrap_or(0);
+    if r.is_ok() { String::from_utf16_lossy(&b[..n]).to_lowercase() } else { String::new() }
+}
+
+/// O menu do botão direito na lista: o Windows e os outros programas montam as opções, e o Cais mostra.
+fn menu_da_lista(h: HWND, lista: &IExplorerBrowser, onde: Option<(i32, i32)>) {
+    if let Err(e) = tentar_menu(h, lista, onde) {
+        crate::log!("menu da lista: {e}");
+    }
+}
+
+fn tentar_menu(h: HWND, lista: &IExplorerBrowser, onde: Option<(i32, i32)>) -> Result<()> {
+    const PRIMEIRO: u32 = 1;
+    unsafe {
+        let v: IFolderView2 = lista.GetCurrentView()?;
+        let vista: IShellView = v.cast()?;
+        let marcados = v.ItemCount(SVGIO_SELECTION).unwrap_or(0);
+        let c: IContextMenu = vista.GetItemObject(if marcados > 0 { SVGIO_SELECTION } else { SVGIO_BACKGROUND })?;
+        // com a lista por trás, as opções dela (colar, classificar, novo) sabem onde agir
+        let _ = IUnknown_SetSite(&c, &vista);
+        let m = CreatePopupMenu()?;
+        let mais = if GetKeyState(VK_SHIFT.0 as i32) < 0 { CMF_EXTENDEDVERBS } else { 0 };
+        c.QueryContextMenu(m, 0, PRIMEIRO, 0x7FFF, CMF_NORMAL | CMF_CANRENAME | CMF_ITEMMENU * (marcados > 0) as u32 | mais).ok()?;
+        let avisar = |msg: u32, w: WPARAM, l: LPARAM| {
+            if let Ok(c) = c.cast::<IContextMenu3>() {
+                let mut r = LRESULT(0);
+                let _ = c.HandleMenuMsg2(msg, w, l, Some(&mut r));
+            } else if let Ok(c) = c.cast::<IContextMenu2>() {
+                let _ = c.HandleMenuMsg(msg, w, l);
+            }
+        };
+        avisar(WM_INITMENUPOPUP, WPARAM(m.0 as usize), LPARAM(0));
+        let enfeite = |id: u32| {
+            let v = if (PRIMEIRO..0x7FFF).contains(&id) { verbo(&c, (id - PRIMEIRO) as usize) } else { String::new() };
+            let i = match v.as_str() {
+                "open" | "explore" => Some(Ico::Pasta),
+                "opennewwindow" | "opennewtab" | "opennewprocess" => Some(Ico::Janela),
+                "pintohome" | "unpinfromhome" | "pintohomefile" | "pintostartscreen" | "taskbarpin" => Some(Ico::Alfinete),
+                "copyaspath" | "copy" => Some(Ico::Copiar),
+                "paste" => Some(Ico::Documento),
+                "delete" => Some(Ico::Lixeira),
+                "properties" => Some(Ico::Info),
+                "link" | "pastelink" => Some(Ico::AbrirFora),
+                "previousversions" => Some(Ico::Tempo),
+                "refresh" => Some(Ico::Reiniciar),
+                "runas" => Some(Ico::Chave),
+                "print" => Some(Ico::Documento),
+                "edit" => Some(Ico::Documento),
+                _ => None,
+            };
+            (i, v == "delete")
+        };
+        let p = onde.unwrap_or_else(|| {
+            let mut r = RECT::default();
+            let _ = GetWindowRect(vista.GetWindow().unwrap_or(h), &mut r);
+            (r.left + 40, r.top + 40)
+        });
+        let id = meu_menu(h, m, p, false, &avisar, &enfeite);
+        let Some(id) = id.filter(|i| (PRIMEIRO..0x7FFF).contains(i)) else {
+            let _ = DestroyMenu(m);
+            return Ok(());
+        };
+        let n = (id - PRIMEIRO) as usize;
+        let qual = verbo(&c, n);
+        crate::registro::detalhar(|| format!("menu da lista: {id} {qual:?}"));
+        match qual.as_str() {
+            // quem troca o nome é a própria lista
+            "rename" => {
+                let i = v.GetSelectedItem(-1)?;
+                v.SelectItem(i, (SVSI_EDIT.0 | SVSI_SELECT.0 | SVSI_DESELECTOTHERS.0 | SVSI_ENSUREVISIBLE.0 | SVSI_FOCUSED.0) as u32)?;
+            }
+            // uma pasta abre aqui mesmo
+            "open" if marcados == 1 => {
+                let i = v.GetSelectedItem(-1)?;
+                let item: IShellItem = v.GetItem(i)?;
+                let e_pasta = item.GetAttributes(SFGAO_FOLDER).is_ok_and(|a| a.contains(SFGAO_FOLDER)) && std::path::Path::new(&nome_de(&item, SIGDN_FILESYSPATH)).is_dir();
+                match e_pasta {
+                    true => depois(Depois::Ir(item)),
+                    false => invocar(&c, h, n, p)?,
+                }
+            }
+            _ => invocar(&c, h, n, p)?,
+        }
+        let _ = DestroyMenu(m);
+        Ok(())
+    }
+}
+
+unsafe fn invocar(c: &IContextMenu, h: HWND, n: usize, p: (i32, i32)) -> Result<()> {
+    let i = CMINVOKECOMMANDINFOEX {
+        cbSize: size_of::<CMINVOKECOMMANDINFOEX>() as u32,
+        fMask: SEE_MASK_UNICODE | CMIC_MASK_PTINVOKE | SEE_MASK_ASYNCOK,
+        hwnd: h,
+        lpVerb: PCSTR(n as *const u8),
+        lpVerbW: PCWSTR(n as *const u16),
+        nShow: SW_SHOWNORMAL.0,
+        ptInvoke: POINT { x: p.0, y: p.1 },
+        ..Default::default()
+    };
+    unsafe { c.InvokeCommand(&i as *const _ as *const CMINVOKECOMMANDINFO) }
+}
+
+/// O botão direito na lista do Windows chega aqui antes de chegar nela.
+unsafe extern "system" fn da_lista(h: HWND, m: u32, w: WPARAM, l: LPARAM, _: usize, _: usize) -> LRESULT {
+    unsafe extern "system" fn titulo(h: HWND, l: LPARAM) -> BOOL {
+        let achou = unsafe { &mut *(l.0 as *mut (POINT, bool)) };
+        let mut r = RECT::default();
+        if crate::janelas_abertas::classe(h) == "SysHeader32" && unsafe { IsWindowVisible(h).as_bool() && GetWindowRect(h, &mut r).is_ok() } {
+            let p = achou.0;
+            achou.1 |= p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.bottom;
+        }
+        true.into()
+    }
+    if m == WM_CONTEXTMENU && Config::ler().arquivos_menu {
+        let p = POINT { x: (l.0 & 0xFFFF) as i16 as i32, y: ((l.0 >> 16) & 0xFFFF) as i16 as i32 };
+        let teclado = l.0 as i32 == -1;
+        // nos títulos das colunas, o menu escolhe as colunas: esse continua sendo o do Windows
+        let mut t = (p, false);
+        let _ = unsafe { EnumChildWindows(Some(h), Some(titulo), LPARAM(&mut t as *mut _ as isize)) };
+        if teclado || !t.1 {
+            depois(Depois::MenuDaLista((!teclado).then_some((p.x, p.y))));
+            return LRESULT(0);
+        }
+    }
+    unsafe { DefSubclassProc(h, m, w, l) }
+}
+
 fn menu(h: HWND, lista: &IExplorerBrowser, pasta: Option<String>, x: i32, y: i32) {
     let ordens = [("Nome", PKEY_ItemNameDisplay, SORT_ASCENDING), ("Data", PKEY_DateModified, SORT_DESCENDING), ("Tipo", PKEY_ItemTypeText, SORT_ASCENDING), ("Tamanho", PKEY_Size, SORT_DESCENDING)];
     unsafe {
@@ -1185,7 +1327,12 @@ fn menu(h: HWND, lista: &IExplorerBrowser, pasta: Option<String>, x: i32, y: i32
         let _ = AppendMenuW(m, so_pasta, 15, w!("Abrir no Explorador do Windows"));
         let mut p = POINT { x, y };
         let _ = ClientToScreen(h, &mut p);
-        let r = TrackPopupMenuEx(m, (TPM_RETURNCMD | TPM_RIGHTALIGN | TPM_TOPALIGN).0, p.x + 12, p.y + 14, h, None).0;
+        let r = if Config::ler().arquivos_menu {
+            let ico = |id: u32| (match id { 10 => Some(Ico::Certo), 11 => Some(Ico::Reiniciar), 12 => Some(Ico::Copiar), 14 => Some(Ico::Janela), 15 => Some(Ico::AbrirFora), _ => None }, false);
+            meu_menu(h, m, (p.x + 12, p.y + 14), true, &|_, _, _| {}, &ico).unwrap_or(0) as i32
+        } else {
+            TrackPopupMenuEx(m, (TPM_RETURNCMD | TPM_RIGHTALIGN | TPM_TOPALIGN).0, p.x + 12, p.y + 14, h, None).0
+        };
         let _ = DestroyMenu(m);
         let v = lista.GetCurrentView::<IFolderView2>().ok();
         match (r, v, pasta) {
@@ -1273,6 +1420,8 @@ fn encaixar(caixa: HWND, lista: &IExplorerBrowser) {
         let _ = lista.SetRect(None, c);
         let Some(fora) = filha(caixa, w!("ExplorerBrowserControl")) else { return };
         let Some(vista) = filha(fora, w!("SHELLDLL_DefView")) else { return };
+        // cada pasta tem a sua lista; na mesma, isto não muda nada
+        let _ = SetWindowSubclass(vista, Some(da_lista), 1, 0);
         let Some(miolo) = filha(vista, w!("DirectUIHWND")) else { return };
         for h in [fora, vista, miolo] {
             let (e, x) = (GetWindowLongPtrW(h, GWL_STYLE), GetWindowLongPtrW(h, GWL_EXSTYLE));
