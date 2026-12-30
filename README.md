@@ -61,6 +61,7 @@ O programa sai em `target\release\cais.exe`.
 
 ## Créditos
 
+- Feito por [Thalles Barros](https://github.com/thallesbmf).
 - Ideia inspirada no [Mac Island & Dock](https://github.com/cesarkali), de caliberda. As brincadeiras do ponteiro têm a ideia do [Animated Dynamic Cursor](https://github.com/Deepma1ya), de Deepma1ya. O código do Cais foi escrito do zero.
 - O jeito de perguntar a bateria ao mouse K-Snake X11 foi entendido com o [ksnake-x11-control](https://github.com/dluccz/ksnake-x11-control), de dluccz.
 - Sons: [Interface Sounds](https://kenney.nl/assets/interface-sounds), do Kenney (CC0).
