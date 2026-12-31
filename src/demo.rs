@@ -348,6 +348,23 @@ pub fn cenas(c: &mut Cais) {
             }
         }
     }
+    // a barra de música, dos dois lados e em cada tela
+    if let Ok(mut m) = musica::Musica::nova(c.avisa.clone(), false, true) {
+        for lado in [false, true] {
+            c.est.cfg.musica_direita = lado;
+            c.est.cfg.musica_noite = false;
+            for n in 0..8 {
+                m.fingir(n, &mut c.est);
+                for _ in 0..400 {
+                    if !m.quadro(&c.est, &c.tipos, &c.mon, &c.mon, 1.0 / 60.0) {
+                        break;
+                    }
+                }
+                m.batida(&c.est, &c.tipos);
+                m.cam.salvar(&format!("70_musica_{}_{n}.bgra", if lado { "dir" } else { "esq" }));
+            }
+        }
+    }
     let t = Instant::now();
     for _ in 0..100 {
         c.troca.quadro(c.est.acento, true, &c.tipos, &c.mon, 0.0);

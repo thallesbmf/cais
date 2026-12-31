@@ -152,7 +152,8 @@ fn quem(h: HWND) -> Quem {
 
 pub fn titulo(h: HWND) -> String {
     let mut b = [0u16; 256];
-    let n = unsafe { GetWindowTextW(h, &mut b) };
+    // lê o nome guardado pelo Windows: perguntar à janela trava o Cais se ela não responder
+    let n = unsafe { InternalGetWindowText(h, &mut b) };
     String::from_utf16_lossy(&b[..n.max(0) as usize])
 }
 
@@ -164,7 +165,7 @@ pub fn merece_botao(h: HWND) -> bool {
 /// O mesmo, sem olhar se ela está à vista: as de outra área de trabalho também servem.
 pub fn parece_de_app(h: HWND) -> bool {
     unsafe {
-        if !IsWindowVisible(h).as_bool() || GetWindowTextLengthW(h) == 0 {
+        if !IsWindowVisible(h).as_bool() || InternalGetWindowText(h, &mut [0u16; 4]) == 0 {
             return false;
         }
         let ex = GetWindowLongW(h, GWL_EXSTYLE) as u32;

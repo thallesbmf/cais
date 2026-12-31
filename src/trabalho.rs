@@ -67,6 +67,14 @@ pub enum Nova {
     Foto(bool),
     /// Quanto a OpenAI disse que foi gasto no mês, ou por que não disse.
     OpenAi(std::result::Result<f64, String>),
+    /// As músicas achadas nas pastas da pessoa.
+    Acervo(Arc<crate::tocador::Acervo>),
+    /// O que o tocador do Cais está fazendo.
+    Tocador(crate::tocador::Tocando),
+    /// A pessoa escolheu uma pasta de músicas (`true`) ou o alvo de um atalho.
+    Escolhido(bool, String),
+    /// O desenho de um atalho da barra de música.
+    IconeDaMusica(String, crate::imagens::Icone),
     /// Uma cópia de um pedaço da tela, pedida pelas bolinhas das janelas.
     Olho(crate::olho::Foto),
 }

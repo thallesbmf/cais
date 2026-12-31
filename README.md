@@ -49,6 +49,14 @@ Quem não usa o app pode avisar por um arquivo: uma linha em `claude.txt`, na me
 
 Claude é uma marca da Anthropic, que não faz nem apoia o Cais. O ícone que aparece na ilha é o do app instalado no seu computador, o mesmo da barra de tarefas; ele não vai junto com o Cais.
 
+## Barra de música
+
+Uma placa de vidro na lateral da tela, com um tocador próprio. Ela lê as músicas da sua pasta **Músicas** (MP3, M4A, FLAC, WAV, WMA, OGG e Opus), separa por pasta e por artista, e toca com capa, busca, misturar e repetir. O **+** ao lado de **Pastas** adiciona outra pasta.
+
+Se quem está tocando é outro programa, como o Spotify ou o navegador, os botões embaixo controlam ele. Em **Atalhos** você põe sites, programas e playlists: no Spotify, copie o link da playlist e cole ali. O Cais não entra na sua conta do Spotify.
+
+A bolinha na beirada recolhe a barra, os três pontos escolhem o lado da tela, e arrastando por um pedaço vazio ela sobe ou desce. Liga e desliga em Ajustes, aba **Widgets**.
+
 ## Medidores de IA
 
 Ligue em Ajustes, aba **Widgets**. Cada anel mostra quanto já foi usado de uma IA, e a engrenagem embaixo da coluna cria, muda e apaga anéis.

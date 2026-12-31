@@ -42,6 +42,7 @@ mod luz;
 mod mesa;
 mod mesas;
 mod midia;
+mod musica;
 mod notas;
 mod numeros;
 mod olho;
@@ -53,6 +54,7 @@ mod tamanhos;
 mod tarefas;
 mod teclado;
 mod texto;
+mod tocador;
 mod trabalho;
 mod travessuras;
 mod troca;
@@ -503,8 +505,12 @@ struct Cais {
     /// As janelas de Abrir e Salvar já resolvidas, e a que ainda está se montando, com as tentativas.
     escolhas: Vec<HWND>,
     escolha: (HWND, u32),
+    /// O Windows não avisa quando a janela é do próprio Cais: até aqui, ele fica olhando.
+    escolha_ate: Instant,
     /// O painel dos anéis, quando a pessoa quer ele na tela.
     medidores: Option<medidores::Medidores>,
+    /// A barra de música, quando a pessoa quer ela na tela.
+    musica: Option<musica::Musica>,
     /// O farolzinho, quando a pessoa quer ele na tela.
     faro: Option<mascote::Mascote>,
     /// De quais aparelhos ele já avisou que a bateria está no fim.
@@ -545,7 +551,7 @@ struct Ouvido {
 
 impl Cais {
     fn novo() -> Result<Cais> {
-        for c in [w!("CaisCentral"), w!("CaisIlha"), w!("CaisDock"), w!("CaisBorda"), w!("CaisMenu"), w!("CaisInicio"), w!("CaisTroca"), w!("CaisWidget"), w!("CaisFaro"), cristal::CLASSE, botoes::CLASSE, visao::CLASSE, luz::CLASSE, medidores::CLASSE] {
+        for c in [w!("CaisCentral"), w!("CaisIlha"), w!("CaisDock"), w!("CaisBorda"), w!("CaisMenu"), w!("CaisInicio"), w!("CaisTroca"), w!("CaisWidget"), w!("CaisFaro"), musica::CLASSE, cristal::CLASSE, botoes::CLASSE, visao::CLASSE, luz::CLASSE, medidores::CLASSE] {
             janela::registrar_classe(c);
         }
         let central = janela::criar_central(w!("CaisCentral"))?;
@@ -630,7 +636,9 @@ impl Cais {
             lembretes: vec![],
             escolhas: vec![],
             escolha: (HWND::default(), 0),
+            escolha_ate: Instant::now(),
             medidores: None,
+            musica: None,
             faro: None,
             faro_avisou: vec![],
             atalho_ia: false,
@@ -687,6 +695,11 @@ impl Cais {
         self.modo_vidro.0 = self.modo_vidro.0.seguinte();
         self.dock.cristal = self.novo_vidro(w!("Cais - vidro"));
         self.dock.sujo = true;
+        // o da barra de música foi feito do mesmo jeito que não serviu
+        if let Some(m) = &mut self.musica {
+            m.cristal = None;
+        }
+        self.rever_musica();
     }
 
     /// Onde o menu Iniciar se apoia: encostado na dock, ou perto do pé da tela sem ela.
@@ -867,14 +880,19 @@ impl Cais {
         }
         self.escolhas.retain(|h| unsafe { IsWindow(Some(*h)) }.as_bool());
         if !self.est.cfg.escolher || self.escolhas.contains(&h) || janelas_abertas::classe(h) != "#32770" {
+            if Instant::now() < self.escolha_ate && !self.escolhas.contains(&h) {
+                unsafe {
+                    SetTimer(central, ESCOLHA, 60, None);
+                }
+            }
             return;
         }
         let mut p = 0;
         unsafe { GetWindowThreadProcessId(h, Some(&mut p)) };
         // as que o próprio Cais abre ficam como são
-        let nossa = apps::arquivo_de(&apps::processo(p).exe).eq_ignore_ascii_case("cais.exe");
-        if !nossa && dialogo::reconhecer(h).is_none() {
-            // ela vem para a frente antes de ter tudo dentro
+        let nossa = apps::arquivo_de(&apps::processo(p).exe).eq_ignore_ascii_case("cais.exe") && !apps::titulo(h).starts_with("Cais: ");
+        if nossa || dialogo::reconhecer(h).is_none() {
+            // ela vem para a frente antes de ter tudo dentro, até o título
             self.escolha = (h, if self.escolha.0 == h { self.escolha.1 + 1 } else { 0 });
             if self.escolha.1 < 40 {
                 unsafe {
@@ -913,6 +931,32 @@ impl Cais {
                 log!("escolher: {e}");
                 dialogo::esconder(h, false);
             }
+        }
+    }
+
+    fn rever_musica(&mut self) {
+        match (self.est.cfg.musica, self.musica.is_some()) {
+            (true, false) => match musica::Musica::nova(self.avisa.clone(), self.est.cfg.musica_noite, self.est.cfg.musica_aberta) {
+                Ok(m) => {
+                    (self.musica, self.conferir) = (Some(m), true);
+                }
+                Err(e) => log!("sem a barra de música: {e}"),
+            },
+            // sem ela, a música dela para
+            (false, true) => self.musica = None,
+            _ => {}
+        }
+        if self.musica.is_none() {
+            return;
+        }
+        let quer = sistema::transparencia();
+        let tem = self.musica.as_ref().is_some_and(|m| m.cristal.is_some());
+        let c = if quer && !tem { self.novo_vidro(w!("Cais - vidro da música")) } else { None };
+        if let Some(m) = &mut self.musica {
+            if quer != tem {
+                m.cristal = c;
+            }
+            (m.vidro, m.sujo) = (self.widgets.vidro.clone(), true);
         }
     }
 
@@ -1379,7 +1423,7 @@ impl Cais {
 
         let (mut batendo, mut ouvindo) = (false, false);
         let (mut m_ilha, mut m_dock, mut m_menu, mut m_inicio, mut m_botoes, mut m_troca, mut m_widget) = (false, false, false, false, false, false, false);
-        let (mut m_faro, mut m_visao, mut m_luz, mut m_medidores) = (false, false, false, false);
+        let (mut m_faro, mut m_visao, mut m_luz, mut m_medidores, mut m_musica) = (false, false, false, false, false);
         let mut antes = Instant::now();
         loop {
             teclado::estou_vivo();
@@ -1443,6 +1487,14 @@ impl Cais {
                 let quer = m.quer_teclado();
                 m.cam.focar(quer);
             }
+            if let Some(m) = &mut self.musica {
+                let quer = m.quer_teclado();
+                m.cam.focar(quer);
+                if std::mem::take(&mut m.pediu) {
+                    self.escolha_ate = Instant::now() + Duration::from_secs(4);
+                    self.ver_escolha();
+                }
+            }
 
             // estes dois só ficam ligados enquanto alguém precisa deles
             let quer = self.medidores.as_ref().is_some_and(|m| m.ouve_cliques()) || self.ilha.painel.is_some() || self.menu.aberto() || self.faro.as_ref().is_some_and(|f| f.conversando());
@@ -1450,7 +1502,7 @@ impl Cais {
                 ouvindo = quer;
                 janela::ouvir_cliques(self.central, quer);
             }
-            let quer = !self.dormindo() && (self.ilha.precisa_batida(&self.est) || self.inicio.aberto || self.botoes.ocupado() || self.dock.precisa_batida() || self.troca.aberta || self.visao.aberta() || self.mudanca.is_some() || self.canto.esperando() || self.faro.as_ref().is_some_and(|f| f.precisa_batida()) || self.medidores.as_ref().is_some_and(|m| m.precisa_batida()));
+            let quer = !self.dormindo() && (self.ilha.precisa_batida(&self.est) || self.inicio.aberto || self.botoes.ocupado() || self.dock.precisa_batida() || self.troca.aberta || self.visao.aberta() || self.mudanca.is_some() || self.canto.esperando() || self.faro.as_ref().is_some_and(|f| f.precisa_batida()) || self.medidores.as_ref().is_some_and(|m| m.precisa_batida()) || self.musica.as_ref().is_some_and(|m| m.precisa_batida(&self.est)));
             if quer != batendo {
                 batendo = quer;
                 unsafe {
@@ -1463,7 +1515,7 @@ impl Cais {
 
             if self.dormindo() {
                 (m_ilha, m_dock, m_menu, m_inicio, m_botoes, m_troca, m_visao, m_luz, m_widget, m_faro) = Default::default();
-                m_medidores = false;
+                (m_medidores, m_musica) = (false, false);
                 unsafe {
                     let _ = WaitMessage();
                 }
@@ -1471,7 +1523,7 @@ impl Cais {
             }
 
             let agora = Instant::now();
-            let andando = m_medidores || m_ilha || m_dock || m_menu || m_inicio || m_botoes || m_troca || m_visao || m_luz || m_widget || m_faro;
+            let andando = m_musica || m_medidores || m_ilha || m_dock || m_menu || m_inicio || m_botoes || m_troca || m_visao || m_luz || m_widget || m_faro;
             let dt = if andando { agora.duration_since(antes).as_secs_f32().min(0.05) } else { 0.016 };
             antes = agora;
             if std::mem::take(&mut self.ilha.ia.mudou) {
@@ -1539,11 +1591,15 @@ impl Cais {
             } else {
                 m_faro = false;
             }
+            m_musica = match self.musica.as_mut() {
+                Some(m) if m_musica || m.quer_quadro() => m.quadro(est, tipos, mon, &self.area, dt),
+                _ => false,
+            };
             m_medidores = match self.medidores.as_mut() {
                 Some(m) if m_medidores || m.quer_quadro() => m.quadro(&est.cfg, est.acento, est.claude_icone.as_ref(), tipos, &self.area, dt),
                 _ => false,
             };
-            if m_medidores || m_ilha || m_dock || m_menu || m_inicio || m_botoes || m_troca || m_visao || m_luz || m_widget || m_faro {
+            if m_musica || m_medidores || m_ilha || m_dock || m_menu || m_inicio || m_botoes || m_troca || m_visao || m_luz || m_widget || m_faro {
                 unsafe {
                     let _ = DwmFlush();
                 }
@@ -1592,6 +1648,7 @@ impl Cais {
         self.rever_widgets();
         self.rever_faro();
         self.rever_medidores();
+        self.rever_musica();
         self.rever_foto(false);
         self.rever_luz();
         self.botoes.redesenhar();
@@ -1698,6 +1755,13 @@ impl Cais {
             let c = !cheia && self.est.cfg.faro_abaixa && janelas_abertas::cobrem(f.lugar());
             if c != f.coberto {
                 (f.coberto, f.sujo) = (c, true);
+            }
+        }
+        if let Some(m) = &mut self.musica {
+            m.esconder(cheia);
+            let c = !cheia && !espalhadas && self.est.cfg.musica_recolhe && janelas_abertas::cobrem(m.lugar(&self.est.cfg, &self.area));
+            if c != m.coberto {
+                (m.coberto, m.sujo) = (c, true);
             }
         }
         if let Some(m) = &mut self.medidores {
@@ -1973,6 +2037,21 @@ impl Cais {
                 ]);
             }
 
+            Ev::Move(h, x, y) if let Some(m) = self.musica.as_mut().filter(|m| m.dono(h)) => m.moveu(x, y, est, serv, &self.area),
+            Ev::Sai(h) if let Some(m) = self.musica.as_mut().filter(|m| m.dono(h)) => m.saiu(),
+            Ev::Baixo(h, ..) if let Some(m) = self.musica.as_mut().filter(|m| m.dono(h)) => m.baixo(est, serv),
+            Ev::Cima(h, ..) if let Some(m) = self.musica.as_mut().filter(|m| m.dono(h)) => {
+                if m.cima(est, serv) {
+                    est.cfg.salvar();
+                    m.sujo = true;
+                    self.conferir = true;
+                }
+            }
+            Ev::Roda(h, d) if let Some(m) = self.musica.as_mut().filter(|m| m.dono(h)) => m.roda(d as f32 / 120.0, est, serv),
+            Ev::SemFoco(h) if let Some(m) = self.musica.as_mut().filter(|m| m.dono(h)) => m.perdeu_teclado(),
+            Ev::Letra(c) if let Some(m) = self.musica.as_mut().filter(|m| m.quer_teclado()) => m.letra(c),
+            Ev::Tecla(k) if let Some(m) = self.musica.as_mut().filter(|m| m.quer_teclado()) => m.tecla(k, est, serv),
+
             Ev::Move(h, x, y) if let Some(m) = self.medidores.as_mut().filter(|m| m.dono(h)) => m.moveu(x, y, &mut est.cfg, &self.area),
             Ev::Sai(h) if let Some(m) = self.medidores.as_mut().filter(|m| m.dono(h)) => m.saiu(),
             Ev::Baixo(h, ..) if let Some(m) = self.medidores.as_mut().filter(|m| m.dono(h)) => m.baixo(&est.cfg),
@@ -2036,6 +2115,9 @@ impl Cais {
                 self.canto.batida();
                 self.ilha.batida(est, serv);
                 self.dock.batida();
+                if let Some(m) = &mut self.musica {
+                    m.batida(est, &self.tipos);
+                }
                 if let Some(m) = &mut self.medidores {
                     m.batida();
                 }
@@ -2122,6 +2204,10 @@ impl Cais {
                 self.menu.clique_global();
             }
             Ev::Minimizada(h) => {
+                if let Some(m) = self.musica.as_mut().filter(|m| m.dono(h)) {
+                    m.cam.restaurar();
+                    m.sujo = true;
+                }
                 if let Some(m) = self.medidores.as_mut().filter(|m| m.dono(h)) {
                     m.cam.restaurar();
                     m.sujo = true;
@@ -2150,6 +2236,7 @@ impl Cais {
                     c.revestir();
                 }
                 self.rever_vidro();
+                self.rever_musica();
                 self.rever_monitor();
             }
             // o Explorer reiniciou e trouxe uma barra nova
@@ -2289,6 +2376,9 @@ impl Cais {
                 Nova::Midia(m) => {
                     let outra = m.ativa && (m.titulo != est.midia.titulo || m.artista != est.midia.artista);
                     est.midia = m;
+                    if let Some(m) = &mut self.musica {
+                        m.sujo = true;
+                    }
                     if outra {
                         self.ilha.trocou_musica();
                         if let Some(f) = self.faro.as_mut().filter(|_| est.cfg.faro_gracas) {
@@ -2366,6 +2456,23 @@ impl Cais {
                     }
                     continue;
                 }
+                Nova::Acervo(_) | Nova::Tocador(_) | Nova::Escolhido(..) | Nova::IconeDaMusica(..) if self.musica.is_none() => continue,
+                Nova::Acervo(a) => {
+                    self.musica.as_mut().unwrap().chegou_acervo(a);
+                    continue;
+                }
+                Nova::Tocador(t) => {
+                    self.musica.as_mut().unwrap().tocador_disse(t);
+                    continue;
+                }
+                Nova::Escolhido(pasta, s) => {
+                    self.musica.as_mut().unwrap().escolhido(pasta, s);
+                    continue;
+                }
+                Nova::IconeDaMusica(a, i) => {
+                    self.musica.as_mut().unwrap().chegou_icone(&a, i);
+                    continue;
+                }
                 Nova::OpenAi(r) => {
                     if let Some(m) = &mut self.medidores {
                         m.openai_disse(r);
@@ -2381,6 +2488,9 @@ impl Cais {
                 }
                 Nova::Vidro(v) => {
                     self.widgets.vidro = v.clone();
+                    if let Some(m) = &mut self.musica {
+                        (m.vidro, m.sujo) = (v.clone(), true);
+                    }
                     self.widgets.sujar_todos();
                     (self.dock.vidro, self.dock.sujo) = (v, true);
                     // só chega quando o papel de parede ou a tela mudam

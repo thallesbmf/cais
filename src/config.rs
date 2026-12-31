@@ -196,6 +196,13 @@ pub struct Config {
     /// O assistente na ilha, com o Claude.
     pub ia: bool,
     /// O painel dos anéis: de que lado fica, a altura (0 a 1) e se sai da frente das janelas.
+    /// A barra de música na lateral: aberta ou só com os desenhos, em que lado e altura.
+    pub musica: bool,
+    pub musica_aberta: bool,
+    pub musica_direita: bool,
+    pub musica_y: f32,
+    pub musica_noite: bool,
+    pub musica_recolhe: bool,
     pub medidores: bool,
     pub medidores_direita: bool,
     pub medidores_y: f32,
@@ -287,6 +294,12 @@ impl Default for Config {
             bateria_medio: true,
             ponteiro: true,
             ia: true,
+            musica: true,
+            musica_aberta: true,
+            musica_direita: false,
+            musica_y: 0.5,
+            musica_noite: false,
+            musica_recolhe: true,
             medidores: false,
             medidores_direita: true,
             medidores_y: 0.42,
@@ -390,6 +403,12 @@ impl Config {
                 "bateria_formato" => c.bateria_medio = v != "pequeno",
                 "relogio_segundos" => c.ponteiro = sim,
                 "ia" => c.ia = sim,
+                "barra_de_musica" => c.musica = sim,
+                "barra_de_musica_aberta" => c.musica_aberta = sim,
+                "barra_de_musica_lado" => c.musica_direita = v == "direita",
+                "barra_de_musica_altura" => c.musica_y = v.parse::<f32>().unwrap_or(0.5).clamp(0.0, 1.0),
+                "barra_de_musica_noite" => c.musica_noite = sim,
+                "barra_de_musica_recolhe" => c.musica_recolhe = sim,
                 "medidores" => c.medidores = sim,
                 "medidores_lado" => c.medidores_direita = v != "esquerda",
                 "medidores_altura" => c.medidores_y = v.parse::<f32>().unwrap_or(0.42).clamp(0.0, 1.0),
@@ -491,6 +510,9 @@ impl Config {
         let formato = if self.bateria_medio { "medio" } else { "pequeno" };
         s += &format!("widgets_tamanho = {:.2}\nbateria_formato = {formato}\nrelogio_segundos = {}\n", self.widgets_tam, b(self.ponteiro));
         s += &format!("ia = {}\nfaro = {}\nfaro_lugar = {}\nfaro_tamanho = {:.2}\n", b(self.ia), b(self.faro), self.faro_lugar.texto(), self.faro_tam);
+        let lado = if self.musica_direita { "direita" } else { "esquerda" };
+        s += &format!("barra_de_musica = {}\nbarra_de_musica_aberta = {}\nbarra_de_musica_lado = {lado}\nbarra_de_musica_altura = {:.3}\n", b(self.musica), b(self.musica_aberta), self.musica_y);
+        s += &format!("barra_de_musica_noite = {}\nbarra_de_musica_recolhe = {}\n", b(self.musica_noite), b(self.musica_recolhe));
         let lado = if self.medidores_direita { "direita" } else { "esquerda" };
         s += &format!("medidores = {}\nmedidores_lado = {lado}\nmedidores_altura = {:.3}\nmedidores_recolhe = {}\nmedidores_mostra = {}\n", b(self.medidores), self.medidores_y, b(self.medidores_recolhe), if self.medidores_valor { "gasto" } else { "porcento" });
         s += &format!("faro_gracas = {}\nfaro_abaixa = {}\n", b(self.faro_gracas), b(self.faro_abaixa));

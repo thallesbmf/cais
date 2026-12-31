@@ -41,6 +41,13 @@ pub const AVISO_TROCA_FECHA: u32 = WM_APP + 36;
 pub const AVISO_MARE: u32 = WM_APP + 40;
 pub const AVISO_MARE_SAI: u32 = WM_APP + 42;
 
+/// Largura e altura de uma janela, em pixels.
+pub fn tamanho(h: HWND) -> (i32, i32) {
+    let mut r = RECT::default();
+    let _ = unsafe { GetWindowRect(h, &mut r) };
+    (r.right - r.left, r.bottom - r.top)
+}
+
 /// Com a tela de bloqueio aberta, nenhuma janela nossa pode passar para cima dela.
 pub static TRANCADO: AtomicBool = AtomicBool::new(false);
 

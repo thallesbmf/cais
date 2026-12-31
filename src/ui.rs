@@ -258,6 +258,39 @@ impl<'a, A: Copy + PartialEq> Ui<'a, A> {
         }
     }
 
+    /// Uma luz redonda e macia, presa dentro de uma forma.
+    #[allow(clippy::too_many_arguments)]
+    pub fn brilho(&mut self, r: Ret, canto: f32, cx: f32, cy: f32, raio: f32, c: u32, alfa: f32) {
+        let Some(f) = arredondado(self.em_tela(r), canto * self.e) else { return };
+        let a = alfa * self.alfa.clamp(0.0, 1.0);
+        let pontos = [(0.0, 1.0), (0.35, 0.62), (0.7, 0.18), (1.0, 0.0)].map(|(p, k)| GradientStop::new(p, cor(c, a * k))).to_vec();
+        let m = Point::from_xy(self.px(cx), self.py(cy));
+        if let Some(shader) = RadialGradient::new(m, m, raio * self.e, pontos, SpreadMode::Pad, Transform::identity()) {
+            let tinta = Paint { shader, anti_alias: true, ..Default::default() };
+            self.p.fill_path(&f, &tinta, FillRule::Winding, Transform::identity(), self.recorte.as_ref());
+        }
+    }
+
+    /// Uma imagem em um círculo, girada tantos graus.
+    pub fn redonda(&mut self, img: &Pixmap, cx: f32, cy: f32, raio: f32, graus: f32) {
+        let (x, y) = (self.px(cx), self.py(cy));
+        let Some(f) = PathBuilder::from_circle(x, y, raio * self.e) else { return };
+        let (w, h) = (img.width() as f32, img.height() as f32);
+        let k = 2.0 * raio * self.e / w.min(h);
+        let t = Transform::from_translate(-w / 2.0, -h / 2.0).post_scale(k, k).post_rotate(graus).post_translate(x, y);
+        let tinta = Paint {
+            shader: Pattern::new(img.as_ref(), SpreadMode::Pad, FilterQuality::Bilinear, self.alfa.clamp(0.0, 1.0), t),
+            anti_alias: true,
+            ..Default::default()
+        };
+        self.p.fill_path(&f, &tinta, FillRule::Winding, Transform::identity(), self.recorte.as_ref());
+    }
+
+    /// Diz de novo qual pedaço da lista está à vista, contando do canto dela.
+    pub fn prender(&mut self, r: Ret) {
+        self.limite = Some(r);
+    }
+
     pub fn sobre(&self, r: Ret) -> bool {
         self.clicavel && self.mouse.is_some_and(|m| self.a_vista(r).tem((m.0 - self.dx, m.1 - self.dy)))
     }

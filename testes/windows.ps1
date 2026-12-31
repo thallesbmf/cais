@@ -726,7 +726,14 @@ $x = New-Object System.Windows.Forms.SaveFileDialog -Property @{ InitialDirector
 "$($x.ShowDialog()) : $($x.FileName)" | Set-Content $Saida
 '@ | Set-Content "$env:TEMP\pede.ps1"
 Remove-Item "$env:TEMP\pediu.txt" -ErrorAction SilentlyContinue
-$pc = Start-Process $Exe -PassThru; Start-Sleep 6
+# antes, a barra de musica: aparece, manda tocar, e o Cais segue respondendo (sem placa de som a musica nao toca, e tudo bem)
+$mus = [Environment]::GetFolderPath("MyMusic"); New-Item -ItemType Directory -Force $mus | Out-Null
+$onda = New-Object byte[] 88244; $m = New-Object IO.BinaryWriter (New-Object IO.MemoryStream (, $onda)); $m.Write([Text.Encoding]::ASCII.GetBytes("RIFF")); $m.Write([int]88236); $m.Write([Text.Encoding]::ASCII.GetBytes("WAVEfmt ")); $m.Write([int]16); $m.Write([int16]1); $m.Write([int16]1); $m.Write([int]44100); $m.Write([int]88200); $m.Write([int16]2); $m.Write([int16]16); $m.Write([Text.Encoding]::ASCII.GetBytes("data")); $m.Write([int]88200); $m.Flush(); [IO.File]::WriteAllBytes("$mus\teste.wav", $onda)
+"barra_de_musica = sim" | Add-Content "$env:LOCALAPPDATA\Cais\ajustes.txt" -Encoding utf8
+$pc = Start-Process $Exe -PassThru; Start-Sleep 7
+$hm = [M]::FindWindow("CaisMusica", [NullString]::Value); "barra de musica: $($hm -ne [IntPtr]::Zero)"; if ($hm -eq [IntPtr]::Zero) { $falhas += "a barra de musica nao apareceu" }
+[M]::GetWindowRect($hm, [ref]$r) | Out-Null; Clique ($r.l + 162) ($r.t + 237); Start-Sleep 3; Foto "zz-musica"
+$pc.Refresh(); "respondendo com musica: $($pc.Responding)"; if (-not $pc.Responding) { $falhas += "o Cais travou ao tocar" }
 $pd = Start-Process pwsh -ArgumentList "-NoProfile", "-STA", "-WindowStyle", "Hidden", "-File", "$env:TEMP\pede.ps1", $dm, "$env:TEMP\pediu.txt" -PassThru; Start-Sleep 9
 $v = [M]::FindWindow("CaisArquivos", [NullString]::Value) -ne [IntPtr]::Zero; "a do Cais no lugar da de salvar: $v"; Foto "zz-salvar"; if (-not $v) { $falhas += "a janela de salvar do Cais nao apareceu" }
 foreach ($c in 0x4E, 0x4F, 0x56, 0x4F, 0x0D) { Tecla $c; Start-Sleep -Milliseconds 120 }; Start-Sleep 3

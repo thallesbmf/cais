@@ -110,7 +110,7 @@ pub fn reconhecer(h: HWND) -> Option<Dialogo> {
 impl Dialogo {
     pub fn titulo(&self) -> String {
         let mut b = [0u16; 256];
-        let n = unsafe { GetWindowTextW(self.h, &mut b) }.max(0);
+        let n = unsafe { InternalGetWindowText(self.h, &mut b) }.max(0);
         String::from_utf16_lossy(&b[..n as usize])
     }
 

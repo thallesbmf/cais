@@ -37,7 +37,7 @@ const MARGEM: f32 = 44.0;
 const LARG_OBRA: f32 = 230.0;
 const MEIO_CLAUDE: f32 = 18.0;
 /// Chaves de ligar e desligar nos ajustes.
-const CHAVES: usize = 45;
+const CHAVES: usize = 46;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Painel {
@@ -116,6 +116,7 @@ pub enum Ajuste {
     TrocaJeito(Jeito),
     Visao,
     Medidores,
+    BarraDeMusica,
     ClaudeLuz,
     ClaudeIlha,
     /// Instala no app do Claude o complemento com que ele avisa sozinho.
@@ -450,7 +451,7 @@ impl Ilha {
                     Aba::Janelas => 756.0,
                     Aba::Mouse => 588.0,
                     Aba::Notas => 384.0,
-                    Aba::Widgets => 556.0,
+                    Aba::Widgets => 610.0,
                     Aba::Sons if est.cfg.sons => 264.0 + LINHA_SOM * sons::QUANTOS as f32,
                     Aba::Sons => 210.0,
                     Aba::Bloqueio => 622.0,
@@ -637,6 +638,7 @@ impl Ilha {
             c.medidores,
             c.arquivos_menu,
             c.escolher,
+            c.musica,
         ]
     }
 
@@ -1056,6 +1058,7 @@ impl Ilha {
                     Ajuste::Visao => est.cfg.visao ^= true,
                     Ajuste::Escolher => est.cfg.escolher ^= true,
                     Ajuste::ArquivosMenu => est.cfg.arquivos_menu ^= true,
+                    Ajuste::BarraDeMusica => est.cfg.musica ^= true,
                     Ajuste::Medidores => est.cfg.medidores ^= true,
                     Ajuste::ClaudeLuz => {
                         est.cfg.claude_luz ^= true;
@@ -1699,6 +1702,7 @@ impl Ilha {
                 (26, Ajuste::Widget(Qual::Relogio), "Relógio", ""),
                 (27, Ajuste::Widget(Qual::Calendario), "Calendário", ""),
                 (28, Ajuste::Widget(Qual::Musica), "Música", ""),
+                (45, Ajuste::BarraDeMusica, "Barra de música", "Toca as músicas do PC e controla os outros tocadores"),
                 (42, Ajuste::Medidores, "Medidores de IA", "Anéis na lateral da tela com quanto você já usou"),
             ],
             Aba::Notas => &[

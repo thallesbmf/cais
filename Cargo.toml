@@ -1,6 +1,6 @@
 [package]
 name = "cais"
-version = "0.17.0"
+version = "0.18.0"
 authors = ["Thalles Barros"]
 edition = "2021"
 rust-version = "1.95"
@@ -27,10 +27,14 @@ features = [
     "Devices_Radios",
     "Foundation",
     "Foundation_Collections",
+    "Media",
     "Media_Control",
+    "Media_Core",
+    "Media_Playback",
     "Networking_Connectivity",
     "Security_Credentials_UI",
     "Storage",
+    "Storage_FileProperties",
     "Storage_Streams",
     "System",
     "System_UserProfile",
