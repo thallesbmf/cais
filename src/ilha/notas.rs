@@ -220,6 +220,11 @@ impl Ilha {
                     A::NotaDaLista(i) => (i < est.notas.len()).then(|| est.notas.remove(i)),
                     _ => da_tela().map(|i| est.notas.remove(i)).or_else(|| self.mural.atual.clone()),
                 };
+                if let Some(q) = n.as_ref().and_then(crate::zap::de_qual) {
+                    (est.zap.clicou, est.zap.abrir) = (Some(q), true);
+                    self.recolher_nota();
+                    return self.fechar();
+                }
                 if n.as_ref().is_some_and(|n| n.e_nossa()) {
                     self.recolher_nota();
                     if n.is_some_and(|n| n.titulo == "Faro") {

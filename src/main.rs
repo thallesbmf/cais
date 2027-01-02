@@ -63,6 +63,7 @@ mod ui;
 mod vidro;
 mod visao;
 mod vitrine;
+mod zap;
 mod widget;
 mod wifi;
 
@@ -123,6 +124,7 @@ const JUNTO: [HOT_KEY_MODIFIERS; 4] = [HOT_KEY_MODIFIERS(0), MOD_SHIFT, MOD_CONT
 pub struct Estado {
     /// A câmera que vê o gesto de recolher o aviso.
     gesto: gesto::Estado,
+    zap: zap::Estado,
     pub cfg: Config,
     pub midia: Midia,
     pub som: Option<(f32, bool)>,
@@ -168,6 +170,7 @@ impl Estado {
     fn novo() -> Estado {
         let mut e = Estado {
             gesto: Default::default(),
+            zap: zap::Estado { mudou: true, ..Default::default() },
             cfg: Config::ler(),
             midia: Midia::default(),
             som: None,
@@ -266,6 +269,12 @@ impl Servicos {
     }
 
     pub fn notas(&self, p: notas::Pedido) {
+        // as do WhatsApp do Cais não passaram pelo Windows
+        if let notas::Pedido::Abrir(n) | notas::Pedido::Tirar(n) = &p {
+            if zap::de_qual(n).is_some() {
+                return;
+            }
+        }
         if let Some(tx) = self.ler_notas() {
             let _ = tx.send(p);
         }
@@ -302,6 +311,9 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).is_some_and(|m| m == "--arquivos") {
         return arquivos::abrir(args.get(2).map(|s| s.as_str()), args.get(3).map(|s| s.as_str()));
+    }
+    if args.get(1).is_some_and(|m| m == "--zap") {
+        return zap::servir();
     }
     if args.get(1).is_some_and(|m| m == "--claude") {
         return ponte::servir();
@@ -517,6 +529,8 @@ struct Cais {
     musica: Option<musica::Musica>,
     /// A câmera, só enquanto há um aviso na tela ou um teste. E quando deixou de haver.
     camera: Option<gesto::Camera>,
+    zap: Option<zap::Zap>,
+    zap_vez: u32,
     camera_sobra: Option<Instant>,
     camera_vez: u32,
     /// O farolzinho, quando a pessoa quer ele na tela.
@@ -648,6 +662,8 @@ impl Cais {
             medidores: None,
             musica: None,
             camera: None,
+            zap: None,
+            zap_vez: 0,
             camera_sobra: None,
             camera_vez: 0,
             faro: None,
@@ -943,6 +959,95 @@ impl Cais {
                 dialogo::esconder(h, false);
             }
         }
+    }
+
+    /// Abre ou fecha a janela do WhatsApp conforme a pessoa quer.
+    fn rever_zap(&mut self) {
+        let z = &mut self.est.zap;
+        let c = &self.est.cfg;
+        if std::mem::take(&mut z.apagar) {
+            (self.est.cfg.zap, z.numero, z.recado) = (false, 0, String::new());
+            self.est.cfg.salvar();
+            self.est.notas.retain(|n| zap::de_qual(n).is_none());
+            self.ilha.sujo = true;
+            match self.zap.take() {
+                Some(j) => j.apagar(self.avisa.clone()),
+                None => {
+                    let a = self.avisa.clone();
+                    std::thread::spawn(move || zap::limpar(a));
+                }
+            }
+            return;
+        }
+        let (mudou, abrir, clicou) = (std::mem::take(&mut z.mudou), std::mem::take(&mut z.abrir), z.clicou.take());
+        if !c.zap {
+            if self.zap.take().is_some() {
+                z.numero = 0;
+                self.ilha.sujo = true;
+            }
+            return;
+        }
+        if z.icone.is_none() {
+            z.icone = zap::desenho(144).and_then(imagens::Icone::novo).map(Arc::new);
+        }
+        // sozinha, ela só abre para quem já entrou na conta e quer os avisos
+        let quer = abrir || mudou && c.zap_fundo && zap::usado();
+        let nova = quer && self.zap.is_none();
+        if nova {
+            self.zap_vez += 1;
+            match zap::Zap::ligar(self.zap_vez, self.avisa.clone()) {
+                Ok(j) => {
+                    self.zap = Some(j);
+                    z.recado = "Abrindo...".into();
+                }
+                Err(e) => {
+                    log!("whatsapp: {e}");
+                    z.recado = "A janela do WhatsApp não abriu".into();
+                }
+            }
+            self.ilha.sujo = true;
+        }
+        let Some(j) = &mut self.zap else { return };
+        if nova || mudou {
+            j.mandar(&format!("ilha\t{}", c.notas as u8));
+            j.mandar(&format!("fica\t{}", c.zap_fundo as u8));
+        }
+        match clicou {
+            Some(n) => j.mandar(&format!("clicou\t{n}")),
+            None if abrir => j.mandar("abrir"),
+            None => {}
+        }
+    }
+
+    fn zap_disse(&mut self, vez: u32, d: zap::Disse) {
+        if self.zap.as_ref().is_none_or(|z| z.vez != vez) {
+            return;
+        }
+        let z = &mut self.est.zap;
+        match d {
+            zap::Disse::Abriu => z.recado.clear(),
+            zap::Disse::Numero(n) => z.numero = n,
+            zap::Disse::Falhou(t) => {
+                log!("whatsapp: {t}");
+                z.recado = t;
+            }
+            zap::Disse::Saiu => {
+                // se caiu sozinha depois de um tempo aberta, volta; se cai logo, não insiste
+                let caiu = self.est.cfg.zap && self.est.cfg.zap_fundo && self.zap.as_ref().is_some_and(|z| z.desde.elapsed() > Duration::from_secs(60));
+                self.zap = None;
+                (z.numero, z.mudou) = (0, caiu);
+            }
+            zap::Disse::Nota(id, titulo, texto) => {
+                let n = zap::nota(id, &titulo, &texto, z.icone.clone());
+                if self.mare.is_none() && self.ilha.pode_notificar(&self.est) && !notas::quieto() {
+                    self.ilha.notificar(n.clone(), &self.est, &self.tipos);
+                }
+                self.est.notas.insert(0, n);
+                self.est.notas.truncate(60);
+                self.ilha.medir_notas(&mut self.est, &self.tipos, false);
+            }
+        }
+        self.ilha.sujo = true;
     }
 
     /// Liga a câmera quando há o que recolher, e desliga assim que não há mais.
@@ -1395,8 +1500,8 @@ impl Cais {
         self.est.notas.truncate(60);
         if let Some(p) = presentes {
             // lidas no próprio app, ou tiradas pela central do Windows
-            self.est.notas.retain(|n| p.contains(&n.id));
-            if self.ilha.nota_atual().is_some_and(|i| !p.contains(&i)) {
+            self.est.notas.retain(|n| p.contains(&n.id) || zap::de_qual(n).is_some());
+            if self.ilha.nota_atual().is_some_and(|i| !p.contains(&i) && i >= 0) {
                 self.ilha.recolher_nota();
             }
         }
@@ -1528,6 +1633,7 @@ impl Cais {
             if let Some(tranca) = self.est.pede_mare.take() {
                 self.bloquear(tranca);
             }
+            self.rever_zap();
             if std::mem::take(&mut self.est.abre_claude) {
                 self.abrir_claude();
             }
@@ -2528,6 +2634,15 @@ impl Cais {
                     if let Some(m) = &mut self.medidores {
                         m.reler_gasto();
                     }
+                    continue;
+                }
+                Nova::Zap(vez, d) => {
+                    self.zap_disse(vez, d);
+                    continue;
+                }
+                Nova::ZapApagado(ok) => {
+                    self.est.zap.recado = if ok { String::new() } else { "Alguns arquivos do WhatsApp ainda estão em uso. Tente apagar de novo".into() };
+                    self.ilha.sujo = true;
                     continue;
                 }
                 Nova::Gesto(vez, v) => {

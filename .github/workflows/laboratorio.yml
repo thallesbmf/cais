@@ -1,0 +1,21 @@
+# Um teste curto, só do que está sendo feito agora. Roda no ramo "laboratorio" e não publica nada.
+name: Laboratorio
+on:
+  push:
+    branches: [laboratorio]
+jobs:
+  testar:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: cais-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+          restore-keys: cais-${{ hashFiles('Cargo.lock') }}-
+      - run: cargo build --profile rapido --features demo --locked
+      - shell: pwsh
+        run: ./testes/laboratorio.ps1
