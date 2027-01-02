@@ -188,6 +188,9 @@ pub struct Config {
     pub notas_tempo: f32,
     /// Jogar a mão para cima na frente da câmera recolhe a notificação.
     pub gesto: bool,
+    /// O WhatsApp em uma janela do Cais, e se os avisos chegam com ela fechada.
+    pub zap: bool,
+    pub zap_fundo: bool,
     pub gesto_sensivel: f32,
     /// O nome da câmera; vazio, a primeira.
     pub gesto_camera: String,
@@ -295,6 +298,8 @@ impl Default for Config {
             notas_texto: true,
             notas_tempo: 6.0,
             gesto: false,
+            zap: false,
+            zap_fundo: true,
             gesto_sensivel: 0.5,
             gesto_camera: String::new(),
             widgets: [Lugar::novo(true, 28.0, 236.0), Lugar::novo(true, 200.0, 64.0), Lugar::novo(true, 28.0, 64.0), Lugar::novo(false, 28.0, 408.0)],
@@ -406,6 +411,8 @@ impl Config {
                 "troca_icones" if sim => c.troca_jeito = Jeito::Icones,
                 "notas" => c.notas = sim,
                 "notas_texto" => c.notas_texto = sim,
+                "whatsapp" => c.zap = sim,
+                "whatsapp_fechado" => c.zap_fundo = sim,
                 "gesto_na_camera" => c.gesto = sim,
                 "gesto_sensibilidade" => c.gesto_sensivel = v.parse::<f32>().unwrap_or(0.5).clamp(0.0, 1.0),
                 "gesto_camera" => c.gesto_camera = v.into(),
@@ -514,6 +521,7 @@ impl Config {
         s += &format!("cursor_brincar = {}\ncursor_espera = {:.0}\n", b(self.cursor_brincar), self.cursor_espera);
         s += &format!("troca = {}\ntroca_jeito = {}\nvisao = {}\n", b(self.troca), self.troca_jeito.nome(), b(self.visao));
         s += &format!("claude_luz = {}\nclaude_ilha = {}\n", b(self.claude_luz), b(self.claude_ilha));
+        s += &format!("whatsapp = {}\nwhatsapp_fechado = {}\n", b(self.zap), b(self.zap_fundo));
         s += &format!("gesto_na_camera = {}\ngesto_sensibilidade = {:.2}\ngesto_camera = {}\n", b(self.gesto), self.gesto_sensivel, self.gesto_camera);
         s += &format!("notas = {}\nnotas_texto = {}\nnotas_tempo = {:.0}\n", b(self.notas), b(self.notas_texto), self.notas_tempo);
         for (n, l) in NOMES.iter().zip(self.widgets) {

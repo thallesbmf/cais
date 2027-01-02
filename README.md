@@ -49,6 +49,14 @@ Quem não usa o app pode avisar por um arquivo: uma linha em `claude.txt`, na me
 
 Claude é uma marca da Anthropic, que não faz nem apoia o Cais. O ícone que aparece na ilha é o do app instalado no seu computador, o mesmo da barra de tarefas; ele não vai junto com o Cais.
 
+## WhatsApp
+
+Opcional, em Ajustes, aba **Widgets**. Ao ligar, abre uma janela com o WhatsApp Web, e você entra lendo o QR code com o celular (**Aparelhos conectados › Conectar aparelho**). A ilha ganha um balão com o número de conversas novas, e as mensagens chegam como as outras notificações, mesmo com a janela fechada.
+
+É a página oficial, aberta no WebView2, o navegador que vem no Windows 11. O Cais não põe nada dentro dela, não lê conversas e não manda mensagens: usa só o título da página e as notificações que ela mesma envia. A conta fica guardada em `%LOCALAPPDATA%\Cais\whatsapp`, e **Sair e apagar deste PC** tira tudo de lá; no celular, remova também o aparelho da lista. Com os avisos ligados, o navegador fica aberto em segundo plano e ocupa uns 300 MB de memória.
+
+O Cais não tem ligação com o WhatsApp nem com a Meta.
+
 ## Recolher o aviso com a mão
 
 Com uma notificação na tela, jogue a mão para cima na frente da câmera e ela se recolhe. Vem desligado: ligue em Ajustes, aba **Avisos**, e use **Testar a câmera** para acertar a sensibilidade.

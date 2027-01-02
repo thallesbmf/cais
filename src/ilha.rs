@@ -37,7 +37,7 @@ const MARGEM: f32 = 44.0;
 const LARG_OBRA: f32 = 230.0;
 const MEIO_CLAUDE: f32 = 18.0;
 /// Chaves de ligar e desligar nos ajustes.
-const CHAVES: usize = 47;
+const CHAVES: usize = 49;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Painel {
@@ -117,6 +117,10 @@ pub enum Ajuste {
     Visao,
     Medidores,
     BarraDeMusica,
+    Zap,
+    ZapFundo(bool),
+    ZapAbrir,
+    ZapApagar,
     Gesto,
     GestoSensivel,
     GestoTestar,
@@ -213,12 +217,14 @@ pub enum A {
     Ajuste(Ajuste),
     /// Abre o app do Claude.
     Claude,
+    Zap,
     Sair,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Item {
     Claude,
+    Zap,
     Controle,
     Rede,
     Volume,
@@ -230,9 +236,9 @@ enum Item {
     Bandeja,
 }
 
-const ITENS: usize = 10;
+const ITENS: usize = 11;
 const ORDEM: [Item; ITENS] =
-    [Item::Claude, Item::Controle, Item::Rede, Item::Volume, Item::Relogio, Item::Ia, Item::Sino, Item::Bateria, Item::Musica, Item::Bandeja];
+    [Item::Claude, Item::Controle, Item::Rede, Item::Volume, Item::Relogio, Item::Ia, Item::Zap, Item::Sino, Item::Bateria, Item::Musica, Item::Bandeja];
 /// Cabem as nove abas, uma ao lado da outra.
 const LARG_AJUSTES: f32 = 580.0;
 /// Altura de cada linha na lista de sons.
@@ -392,6 +398,8 @@ impl Ilha {
                 Some(o) if est.cfg.claude_ilha => 34.0 + tipos.linha(texto_da_obra(o), LETRA, MEDIO, LARG_OBRA).larg + 10.0,
                 _ => 0.0,
             },
+            Item::Zap if est.cfg.zap => 30.0 + if est.zap.numero > 9 { 5.0 } else { 0.0 },
+            Item::Zap => 0.0,
             Item::Controle | Item::Rede | Item::Volume => 30.0,
             Item::Relogio => {
                 let h = tipos.larg(&est.hora, LETRA, FORTE);
@@ -455,7 +463,8 @@ impl Ilha {
                     Aba::Janelas => 756.0,
                     Aba::Mouse => 588.0,
                     Aba::Notas => if est.cfg.gesto { 550.0 } else { 438.0 },
-                    Aba::Widgets => 610.0,
+                    Aba::Widgets if est.cfg.zap => 818.0,
+                    Aba::Widgets => 664.0,
                     Aba::Sons if est.cfg.sons => 264.0 + LINHA_SOM * sons::QUANTOS as f32,
                     Aba::Sons => 210.0,
                     Aba::Bloqueio => 622.0,
@@ -644,6 +653,8 @@ impl Ilha {
             c.escolher,
             c.musica,
             c.gesto,
+            c.zap,
+            c.zap_fundo,
         ]
     }
 
@@ -1083,9 +1094,28 @@ impl Ilha {
                         est.ver_claude |= est.cfg.claude_ilha;
                     }
                     Ajuste::TrocaJeito(j) => est.cfg.troca_jeito = j,
-                    Ajuste::Notas => est.cfg.notas ^= true,
+                    Ajuste::Notas => {
+                        est.cfg.notas ^= true;
+                        est.zap.mudou = true;
+                    }
                     Ajuste::NotasTexto => est.cfg.notas_texto ^= true,
                     Ajuste::NotasTempo | Ajuste::WidgetsTam | Ajuste::FaroTam | Ajuste::GestoSensivel => {}
+                    Ajuste::Zap => {
+                        est.cfg.zap ^= true;
+                        est.zap.recado.clear();
+                        // da primeira vez, a janela já abre no QR code
+                        (est.zap.mudou, est.zap.abrir) = (true, est.cfg.zap && !crate::zap::usado());
+                    }
+                    Ajuste::ZapFundo(v) => {
+                        est.cfg.zap_fundo = v;
+                        est.zap.mudou = true;
+                    }
+                    Ajuste::ZapAbrir => est.zap.abrir = true,
+                    Ajuste::ZapApagar => {
+                        if self.confirmar(a) {
+                            est.zap.apagar = true;
+                        }
+                    }
                     Ajuste::Gesto => {
                         est.cfg.gesto ^= true;
                         (est.gesto.teste, est.gesto.descansa) = (None, None);
@@ -1149,6 +1179,7 @@ impl Ilha {
                 est.cfg.salvar();
             }
             A::Claude => est.abre_claude = true,
+            A::Zap => est.zap.abrir = true,
             A::Sair => return true,
             A::Volume | A::Brilho | A::Tempo | A::Programa(_) | A::VolumeDe(_) => {}
         }
@@ -1382,6 +1413,20 @@ impl Ilha {
                             ui.icone(Ico::Certo, ix + 7.5, cy + 6.5, 8.5, cor(0x06260F, 1.0));
                         }
                         ui.texto(texto_da_obra(o), x + 36.0, cy, LETRA, MEDIO, branco(0.95), LARG_OBRA);
+                    }
+                }
+                Item::Zap => {
+                    ui.zona(r, A::Zap);
+                    let n = est.zap.numero;
+                    let cx = if n > 9 { cx - 3.0 } else { cx };
+                    ui.icone(Ico::Balao, cx, cy, 17.0, branco(if n > 0 { 0.95 } else { 0.72 }));
+                    if n > 0 {
+                        let t = if n > 99 { "99+".into() } else { n.to_string() };
+                        let l = (ui.tipos.larg(&t, 9.5, FORTE) + 7.0).max(13.0);
+                        let q = Ret::novo(cx + 2.0, cy - 12.0, l, 13.0);
+                        ui.caixa(Ret::novo(q.x - 1.5, q.y - 1.5, q.w + 3.0, q.h + 3.0), 8.0, cor(0x000000, 1.0));
+                        ui.caixa(q, 6.5, cor(0x2FC86A, 1.0));
+                        ui.texto_meio(&t, q.cx(), q.cy(), 9.5, FORTE, cor(0x04240F, 1.0), l);
                     }
                 }
                 Item::Controle => {
@@ -1726,6 +1771,7 @@ impl Ilha {
                 (27, Ajuste::Widget(Qual::Calendario), "Calendário", ""),
                 (28, Ajuste::Widget(Qual::Musica), "Música", ""),
                 (45, Ajuste::BarraDeMusica, "Barra de música", "Toca as músicas do PC e controla os outros tocadores"),
+                (47, Ajuste::Zap, "WhatsApp", "O WhatsApp Web em uma janela, com o número de mensagens na ilha"),
                 (42, Ajuste::Medidores, "Medidores de IA", "Anéis na lateral da tela com quanto você já usou"),
             ],
             Aba::Notas => &[
@@ -1846,6 +1892,26 @@ impl Ilha {
             };
             ui.texto(&t, 22.0, y + 110.0, 12.0, NORMAL, branco(0.48), w - 44.0);
             ui.texto("Arraste cada um para onde quiser; um encaixa no outro", 22.0, y + 128.0, 12.0, NORMAL, branco(0.48), w - 44.0);
+            if c.zap {
+                let y = y + 164.0;
+                ui.texto("WhatsApp", 22.0, y, 13.5, MEDIO, branco(0.96), 200.0);
+                let o = [(Ajuste::ZapFundo(true), "Avisar com a janela fechada", c.zap_fundo), (Ajuste::ZapFundo(false), "Só com ela aberta", !c.zap_fundo)];
+                self.escolha(ui, y + 18.0, &o);
+                let l = (w - 52.0) / 2.0;
+                let certeza = matches!(self.confirma, Some((A::Ajuste(Ajuste::ZapApagar), _)));
+                let b = [(22.0, "Abrir", Ajuste::ZapAbrir, branco(0.15)), (30.0 + l, if certeza { "Apagar mesmo?" } else { "Sair e apagar deste PC" }, Ajuste::ZapApagar, if certeza { cor(VERMELHO, 0.75) } else { branco(0.15) })];
+                for (x, t, a, c) in b {
+                    let r = Ret::novo(x, y + 56.0, l, 34.0);
+                    let s = ui.zona(r, A::Ajuste(a));
+                    ui.caixa(r, 17.0, c);
+                    if s {
+                        ui.caixa(r, 17.0, branco(0.09));
+                    }
+                    ui.texto_meio(t, r.cx(), r.cy(), 13.0, FORTE, branco(0.96), l - 10.0);
+                }
+                let t = if est.zap.recado.is_empty() { "Entre com o QR code: no celular, Aparelhos conectados, Conectar aparelho" } else { &est.zap.recado };
+                ui.texto(t, 22.0, y + 106.0, 12.0, NORMAL, branco(0.55), w - 44.0);
+            }
         } else if self.aba == Aba::Sons {
             if c.sons {
                 self.deslizante(ui, y, "Volume", c.sons_volume, &porcento(c.sons_volume), Ajuste::SonsVolume);

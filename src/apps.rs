@@ -433,6 +433,11 @@ pub struct Ficha {
 /// Descobre nome e ícone, da fonte mais fiel para a menos.
 pub fn detalhar(abrir: &str, q: &Quem, janela: isize, catalogo: &mut Catalogo) -> Ficha {
     let mut f = Ficha::default();
+    if q.id == crate::zap::APP {
+        // é uma janela do próprio Cais: o Windows só saberia dar o ícone dele
+        (f.nome, f.icone) = (Some("WhatsApp".into()), crate::zap::desenho(Icone::LADO).and_then(Icone::novo));
+        return f;
+    }
     let mut fontes = vec![];
     if !abrir.is_empty() {
         fontes.push(abrir.to_string());
