@@ -67,6 +67,8 @@ pub enum Nova {
     Foto(bool),
     /// Quanto a OpenAI disse que foi gasto no mês, ou por que não disse.
     OpenAi(std::result::Result<f64, String>),
+    /// O que a câmera viu, e em qual das vezes que ela ligou.
+    Gesto(u32, crate::gesto::Viu),
     /// As músicas achadas nas pastas da pessoa.
     Acervo(Arc<crate::tocador::Acervo>),
     /// O que o tocador do Cais está fazendo.

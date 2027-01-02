@@ -186,6 +186,11 @@ pub struct Config {
     pub notas_texto: bool,
     /// Segundos na tela.
     pub notas_tempo: f32,
+    /// Jogar a mão para cima na frente da câmera recolhe a notificação.
+    pub gesto: bool,
+    pub gesto_sensivel: f32,
+    /// O nome da câmera; vazio, a primeira.
+    pub gesto_camera: String,
     /// Os da área de trabalho, na ordem de `widget::TODOS`.
     pub widgets: [Lugar; TIPOS],
     pub widgets_tam: f32,
@@ -289,6 +294,9 @@ impl Default for Config {
             notas: true,
             notas_texto: true,
             notas_tempo: 6.0,
+            gesto: false,
+            gesto_sensivel: 0.5,
+            gesto_camera: String::new(),
             widgets: [Lugar::novo(true, 28.0, 236.0), Lugar::novo(true, 200.0, 64.0), Lugar::novo(true, 28.0, 64.0), Lugar::novo(false, 28.0, 408.0)],
             widgets_tam: 1.0,
             bateria_medio: true,
@@ -398,6 +406,9 @@ impl Config {
                 "troca_icones" if sim => c.troca_jeito = Jeito::Icones,
                 "notas" => c.notas = sim,
                 "notas_texto" => c.notas_texto = sim,
+                "gesto_na_camera" => c.gesto = sim,
+                "gesto_sensibilidade" => c.gesto_sensivel = v.parse::<f32>().unwrap_or(0.5).clamp(0.0, 1.0),
+                "gesto_camera" => c.gesto_camera = v.into(),
                 "notas_tempo" => c.notas_tempo = v.parse::<f32>().unwrap_or(6.0).clamp(3.0, 15.0),
                 "widgets_tamanho" => c.widgets_tam = v.parse::<f32>().unwrap_or(1.0).clamp(0.8, 1.6),
                 "bateria_formato" => c.bateria_medio = v != "pequeno",
@@ -503,6 +514,7 @@ impl Config {
         s += &format!("cursor_brincar = {}\ncursor_espera = {:.0}\n", b(self.cursor_brincar), self.cursor_espera);
         s += &format!("troca = {}\ntroca_jeito = {}\nvisao = {}\n", b(self.troca), self.troca_jeito.nome(), b(self.visao));
         s += &format!("claude_luz = {}\nclaude_ilha = {}\n", b(self.claude_luz), b(self.claude_ilha));
+        s += &format!("gesto_na_camera = {}\ngesto_sensibilidade = {:.2}\ngesto_camera = {}\n", b(self.gesto), self.gesto_sensivel, self.gesto_camera);
         s += &format!("notas = {}\nnotas_texto = {}\nnotas_tempo = {:.0}\n", b(self.notas), b(self.notas_texto), self.notas_tempo);
         for (n, l) in NOMES.iter().zip(self.widgets) {
             s += &format!("widget_{n} = {}\n", l.texto());

@@ -191,6 +191,26 @@ impl Ilha {
         }
     }
 
+    /// Há uma na tela, para a câmera saber se precisa olhar.
+    pub fn nota_na_tela(&self) -> bool {
+        self.mural.na_tela()
+    }
+
+    /// A câmera demora a ligar: a pessoa ainda precisa ter tempo de fazer o gesto.
+    pub fn nota_espera(&mut self) {
+        if let Some(t) = self.mural.ate.filter(|_| !self.mural.copiado) {
+            self.mural.ate = Some(t.max(Instant::now() + Duration::from_millis(3000)));
+        }
+        self.sujo = true;
+    }
+
+    /// O gesto só recolhe: se foi engano, ela continua na lista.
+    pub fn nota_jogada(&mut self) {
+        if self.mural.na_tela() {
+            self.recolher_nota();
+        }
+    }
+
     pub(super) fn agir_nota(&mut self, a: A, est: &mut Estado, serv: &Servicos) {
         // a da tela também está na lista
         let da_tela = || self.mural.atual.as_ref().and_then(|n| est.notas.iter().position(|x| x.id == n.id));
@@ -281,6 +301,10 @@ impl Ilha {
         match sobre {
             true => ui.botao(Ico::Fechar, w - 23.0, y, 11.0, 11.0, A::NotaFechar),
             false => ui.texto_dir(&quanto, w - 17.0, y, 11.0, NORMAL, branco(0.42), 60.0),
+        }
+        // a pessoa sempre sabe quando a câmera está olhando
+        if est.gesto.ligada {
+            ui.icone(Ico::Camera, w - 23.0, y + 21.0, 13.0, cor(0x5BE37D, 0.95));
         }
         ui.texto(if mostra { &n.titulo } else { &n.nome }, 68.0, y, 13.5, FORTE, branco(1.0), w - 68.0 - 66.0);
         for (i, l) in self.mural.linhas.iter().enumerate() {

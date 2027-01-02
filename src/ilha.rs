@@ -37,7 +37,7 @@ const MARGEM: f32 = 44.0;
 const LARG_OBRA: f32 = 230.0;
 const MEIO_CLAUDE: f32 = 18.0;
 /// Chaves de ligar e desligar nos ajustes.
-const CHAVES: usize = 46;
+const CHAVES: usize = 47;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Painel {
@@ -117,6 +117,10 @@ pub enum Ajuste {
     Visao,
     Medidores,
     BarraDeMusica,
+    Gesto,
+    GestoSensivel,
+    GestoTestar,
+    GestoCamera,
     ClaudeLuz,
     ClaudeIlha,
     /// Instala no app do Claude o complemento com que ele avisa sozinho.
@@ -450,7 +454,7 @@ impl Ilha {
                     Aba::Dock => 722.0,
                     Aba::Janelas => 756.0,
                     Aba::Mouse => 588.0,
-                    Aba::Notas => 384.0,
+                    Aba::Notas => if est.cfg.gesto { 550.0 } else { 438.0 },
                     Aba::Widgets => 610.0,
                     Aba::Sons if est.cfg.sons => 264.0 + LINHA_SOM * sons::QUANTOS as f32,
                     Aba::Sons => 210.0,
@@ -639,6 +643,7 @@ impl Ilha {
             c.arquivos_menu,
             c.escolher,
             c.musica,
+            c.gesto,
         ]
     }
 
@@ -896,6 +901,7 @@ impl Ilha {
             A::Ajuste(Ajuste::CursorEspera) => est.cfg.cursor_espera = ESPERAS[(v * (ESPERAS.len() - 1) as f32).round() as usize],
             A::Ajuste(Ajuste::FaroTam) => est.cfg.faro_tam = ((0.7 + v) * 20.0).round() / 20.0,
             A::Ajuste(Ajuste::WidgetsTam) => est.cfg.widgets_tam = ((0.8 + v * 0.8) * 20.0).round() / 20.0,
+            A::Ajuste(Ajuste::GestoSensivel) => est.cfg.gesto_sensivel = (v * 20.0).round() / 20.0,
             A::Ajuste(Ajuste::NotasTempo) => est.cfg.notas_tempo = (3.0 + v * 12.0).round(),
             A::Ajuste(Ajuste::DockZoom) => est.cfg.dock_zoom = ((1.0 + v) * 20.0).round() / 20.0,
             A::Ajuste(Ajuste::MareTam) => est.cfg.mare_tam = ((0.6 + v * 0.75) * 20.0).round() / 20.0,
@@ -1079,7 +1085,24 @@ impl Ilha {
                     Ajuste::TrocaJeito(j) => est.cfg.troca_jeito = j,
                     Ajuste::Notas => est.cfg.notas ^= true,
                     Ajuste::NotasTexto => est.cfg.notas_texto ^= true,
-                    Ajuste::NotasTempo | Ajuste::WidgetsTam | Ajuste::FaroTam => {}
+                    Ajuste::NotasTempo | Ajuste::WidgetsTam | Ajuste::FaroTam | Ajuste::GestoSensivel => {}
+                    Ajuste::Gesto => {
+                        est.cfg.gesto ^= true;
+                        (est.gesto.teste, est.gesto.descansa) = (None, None);
+                        est.gesto.recado.clear();
+                    }
+                    Ajuste::GestoTestar => {
+                        (est.gesto.teste, est.gesto.descansa) = (Some(Instant::now() + Duration::from_secs(15)), None);
+                        est.gesto.recado = "Ligando a câmera...".into();
+                    }
+                    Ajuste::GestoCamera => {
+                        let v = &est.gesto.cameras;
+                        if !v.is_empty() {
+                            let i = v.iter().position(|n| *n == est.cfg.gesto_camera).unwrap_or(0);
+                            est.cfg.gesto_camera = v[(i + 1) % v.len()].clone();
+                            (est.gesto.teste, est.gesto.recado) = (None, est.cfg.gesto_camera.clone());
+                        }
+                    }
                     Ajuste::Widget(q) => est.cfg.widgets[q as usize].ligado ^= true,
                     Ajuste::BateriaMedio(m) => est.cfg.bateria_medio = m,
                     Ajuste::NotasQuieto => self.agir_nota(A::NotasQuieto, est, serv),
@@ -1709,6 +1732,7 @@ impl Ilha {
                 (22, Ajuste::Notas, "Notificações na ilha", "No lugar do aviso do Windows no canto da tela"),
                 (23, Ajuste::NotasTexto, "Mostrar o que elas dizem", "Desligado, aparece só de qual app é"),
                 (24, Ajuste::NotasQuieto, "Não incomodar", "O mesmo do Windows: elas vão direto para a lista"),
+                (46, Ajuste::Gesto, "Jogar a mão para cima recolhe", "A câmera liga só com um aviso na tela, e nada é gravado"),
             ],
             Aba::Mouse => &[
                 (13, Ajuste::Cursor, "Cursor do Cais", "Balança com o movimento, sem atrasar"),
@@ -1791,6 +1815,25 @@ impl Ilha {
             self.deslizante(ui, y + 144.0, "Brinca após", k as f32 / (ESPERAS.len() - 1) as f32, &format!("{:.0} s", c.cursor_espera), Ajuste::CursorEspera);
         } else if self.aba == Aba::Notas {
             self.deslizante(ui, y + 2.0, "Na tela por", (c.notas_tempo - 3.0) / 12.0, &format!("{:.0} s", c.notas_tempo), Ajuste::NotasTempo);
+            if c.gesto {
+                self.deslizante(ui, y + 36.0, "Sensibilidade", c.gesto_sensivel, &porcento(c.gesto_sensivel), Ajuste::GestoSensivel);
+                let duas = est.gesto.cameras.len() > 1;
+                let l = if duas { (w - 52.0) / 2.0 } else { w - 44.0 };
+                let mut botoes = vec![(22.0, "Testar a câmera", Ajuste::GestoTestar)];
+                if duas {
+                    botoes.push((30.0 + l, "Trocar de câmera", Ajuste::GestoCamera));
+                }
+                for (x, t, a) in botoes {
+                    let r = Ret::novo(x, y + 60.0, l, 34.0);
+                    let s = ui.zona(r, A::Ajuste(a));
+                    ui.caixa(r, 17.0, branco(if s { 0.24 } else { 0.15 }));
+                    ui.texto_meio(t, r.cx(), r.cy(), 13.0, FORTE, branco(0.96), l - 10.0);
+                }
+                let t = if est.gesto.recado.is_empty() { "Faça o teste uma vez, sentado onde você costuma ficar" } else { &est.gesto.recado };
+                for (i, l) in ui.tipos.quebrar(t, 12.0, NORMAL, w - 44.0, 2).iter().enumerate() {
+                    ui.texto(l, 22.0, y + 110.0 + 16.0 * i as f32, 12.0, NORMAL, branco(0.60), w - 44.0);
+                }
+            }
         } else if self.aba == Aba::Widgets {
             ui.texto("Formato da bateria", 22.0, y, 13.5, MEDIO, branco(0.96), 200.0);
             let o = [(Ajuste::BateriaMedio(false), "Quadrado", !c.bateria_medio), (Ajuste::BateriaMedio(true), "Em fila", c.bateria_medio)];

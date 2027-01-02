@@ -49,6 +49,12 @@ Quem não usa o app pode avisar por um arquivo: uma linha em `claude.txt`, na me
 
 Claude é uma marca da Anthropic, que não faz nem apoia o Cais. O ícone que aparece na ilha é o do app instalado no seu computador, o mesmo da barra de tarefas; ele não vai junto com o Cais.
 
+## Recolher o aviso com a mão
+
+Com uma notificação na tela, jogue a mão para cima na frente da câmera e ela se recolhe. Vem desligado: ligue em Ajustes, aba **Avisos**, e use **Testar a câmera** para acertar a sensibilidade.
+
+A câmera só liga enquanto há um aviso na tela, com um desenho verde de câmera nele, e desliga logo depois. O Cais olha apenas o que se mexeu na imagem: não grava, não envia e não reconhece ninguém. O aviso recolhido continua na lista.
+
 ## Barra de música
 
 Uma placa de vidro na lateral da tela, com um tocador próprio. Ela lê as músicas da sua pasta **Músicas** (MP3, M4A, FLAC, WAV, WMA, OGG e Opus), separa por pasta e por artista, e toca com capa, busca, misturar e repetir. O **+** ao lado de **Pastas** adiciona outra pasta.

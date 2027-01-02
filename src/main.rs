@@ -24,6 +24,7 @@ mod dialogo;
 mod dock;
 mod expediente;
 mod formas;
+mod gesto;
 mod grafico;
 mod icones;
 mod icones_dados;
@@ -120,6 +121,8 @@ const JUNTO: [HOT_KEY_MODIFIERS; 4] = [HOT_KEY_MODIFIERS(0), MOD_SHIFT, MOD_CONT
 
 /// Tudo o que aparece na tela, num lugar só.
 pub struct Estado {
+    /// A câmera que vê o gesto de recolher o aviso.
+    gesto: gesto::Estado,
     pub cfg: Config,
     pub midia: Midia,
     pub som: Option<(f32, bool)>,
@@ -164,6 +167,7 @@ pub struct Estado {
 impl Estado {
     fn novo() -> Estado {
         let mut e = Estado {
+            gesto: Default::default(),
             cfg: Config::ler(),
             midia: Midia::default(),
             som: None,
@@ -511,6 +515,10 @@ struct Cais {
     medidores: Option<medidores::Medidores>,
     /// A barra de música, quando a pessoa quer ela na tela.
     musica: Option<musica::Musica>,
+    /// A câmera, só enquanto há um aviso na tela ou um teste. E quando deixou de haver.
+    camera: Option<gesto::Camera>,
+    camera_sobra: Option<Instant>,
+    camera_vez: u32,
     /// O farolzinho, quando a pessoa quer ele na tela.
     faro: Option<mascote::Mascote>,
     /// De quais aparelhos ele já avisou que a bateria está no fim.
@@ -639,6 +647,9 @@ impl Cais {
             escolha_ate: Instant::now(),
             medidores: None,
             musica: None,
+            camera: None,
+            camera_sobra: None,
+            camera_vez: 0,
             faro: None,
             faro_avisou: vec![],
             atalho_ia: false,
@@ -932,6 +943,68 @@ impl Cais {
                 dialogo::esconder(h, false);
             }
         }
+    }
+
+    /// Liga a câmera quando há o que recolher, e desliga assim que não há mais.
+    fn rever_gesto(&mut self) {
+        let g = &mut self.est.gesto;
+        let agora = Instant::now();
+        if g.teste.is_some_and(|t| t < agora) {
+            g.teste = None;
+            g.recado = "Não vi o gesto. Tente mais perto da câmera, com mais luz, ou aumente a sensibilidade".into();
+            self.ilha.sujo = true;
+        }
+        let descansa = g.descansa.is_some_and(|t| t > agora);
+        let aviso = self.ilha.nota_na_tela() && self.ilha.cam.visivel() && self.mare.is_none();
+        let quer = self.est.cfg.gesto && (g.teste.is_some() || aviso && !descansa);
+        match (quer, &self.camera) {
+            (true, None) => {
+                self.camera_vez += 1;
+                let c = &self.est.cfg;
+                self.camera = Some(gesto::ligar(c.gesto_camera.clone(), c.gesto_sensivel, self.camera_vez, self.avisa.clone()));
+            }
+            (true, _) => self.camera_sobra = None,
+            // um aviso logo atrás do outro não faz ela piscar
+            (false, Some(_)) => {
+                let t = *self.camera_sobra.get_or_insert(agora);
+                if !self.est.cfg.gesto || t.elapsed() > Duration::from_millis(900) {
+                    (self.camera, self.camera_sobra) = (None, None);
+                    self.est.gesto.ligada = false;
+                    self.ilha.sujo = true;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn camera_viu(&mut self, vez: u32, v: gesto::Viu) {
+        if self.camera.as_ref().is_none_or(|c| c.vez != vez) {
+            return;
+        }
+        let g = &mut self.est.gesto;
+        match v {
+            gesto::Viu::Cameras(v) => g.cameras = v,
+            gesto::Viu::Ligou => {
+                g.ligada = true;
+                if g.teste.is_some() {
+                    (g.teste, g.recado) = (Some(Instant::now() + Duration::from_secs(12)), "Câmera ligada. Jogue a mão para cima, rápido".into());
+                }
+                self.ilha.nota_espera();
+            }
+            gesto::Viu::Jogou => {
+                registro::detalhar(|| format!("gesto: mão para cima, com aviso na tela: {}", self.ilha.nota_na_tela()));
+                if g.teste.take().is_some() {
+                    g.recado = "Peguei! Está funcionando".into();
+                }
+                self.ilha.nota_jogada();
+            }
+            gesto::Viu::Falhou(t) => {
+                (g.teste, g.ligada, g.recado) = (None, false, t);
+                g.descansa = Some(Instant::now() + Duration::from_secs(120));
+                self.camera = None;
+            }
+        }
+        self.ilha.sujo = true;
     }
 
     fn rever_musica(&mut self) {
@@ -1502,7 +1575,8 @@ impl Cais {
                 ouvindo = quer;
                 janela::ouvir_cliques(self.central, quer);
             }
-            let quer = !self.dormindo() && (self.ilha.precisa_batida(&self.est) || self.inicio.aberto || self.botoes.ocupado() || self.dock.precisa_batida() || self.troca.aberta || self.visao.aberta() || self.mudanca.is_some() || self.canto.esperando() || self.faro.as_ref().is_some_and(|f| f.precisa_batida()) || self.medidores.as_ref().is_some_and(|m| m.precisa_batida()) || self.musica.as_ref().is_some_and(|m| m.precisa_batida(&self.est)));
+            self.rever_gesto();
+            let quer = self.camera.is_some() || !self.dormindo() && (self.est.gesto.teste.is_some() || self.ilha.precisa_batida(&self.est) || self.inicio.aberto || self.botoes.ocupado() || self.dock.precisa_batida() || self.troca.aberta || self.visao.aberta() || self.mudanca.is_some() || self.canto.esperando() || self.faro.as_ref().is_some_and(|f| f.precisa_batida()) || self.medidores.as_ref().is_some_and(|m| m.precisa_batida()) || self.musica.as_ref().is_some_and(|m| m.precisa_batida(&self.est)));
             if quer != batendo {
                 batendo = quer;
                 unsafe {
@@ -2454,6 +2528,10 @@ impl Cais {
                     if let Some(m) = &mut self.medidores {
                         m.reler_gasto();
                     }
+                    continue;
+                }
+                Nova::Gesto(vez, v) => {
+                    self.camera_viu(vez, v);
                     continue;
                 }
                 Nova::Acervo(_) | Nova::Tocador(_) | Nova::Escolhido(..) | Nova::IconeDaMusica(..) if self.musica.is_none() => continue,
